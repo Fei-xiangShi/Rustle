@@ -16,6 +16,14 @@ pub struct NewDownload<'a> {
     pub quality: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, sqlx::FromRow, PartialEq, Eq)]
+pub struct RemovedMembership {
+    pub playlist_id: i64,
+    pub song_id: i64,
+    pub position: i64,
+    pub added_at: i64,
+}
+
 /// Song metadata stored in database
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct DbSong {

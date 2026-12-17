@@ -1288,6 +1288,7 @@ impl App {
                         playlist.total_duration = total_duration;
                         playlist.is_subscribed = detail.subscribed;
                     }
+                    self.ui.playlist_page.restore_scroll();
                     self.ui.playlist_page.ncm_cache_baseline = Some(detail.clone());
                     self.ui.playlist_page.ncm_replace_songs_on_chunk = false;
                     let mut cached_views =
@@ -1324,7 +1325,7 @@ impl App {
                             }
                             Err(error) => {
                                 error!("Failed to refresh NCM playlist metadata: {:?}", error);
-                                Message::NoOp
+                                Message::DetailLoadFailed(generation, internal_id, error.into())
                             }
                         },
                     );
@@ -1606,11 +1607,9 @@ impl App {
                 }
 
                 if *is_last {
-                    self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.0);
-                    Some(Task::none())
-                } else {
-                    Some(Task::none())
+                    self.ui.playlist_page.restore_scroll();
                 }
+                Some(Task::none())
             }
 
             Message::NcmPlaylistSongsReady(generation, playlist_id, song_views) => {
@@ -1648,8 +1647,7 @@ impl App {
                 self.ui.playlist_page.load_state =
                     crate::app::update::page_loader::PlaylistLoadState::Ready;
 
-                // Scroll to top
-                self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.0);
+                self.ui.playlist_page.restore_scroll();
                 Some(Task::none())
             }
 
@@ -2170,6 +2168,8 @@ impl App {
 
         let client = self.core.ncm_client.clone();
         let is_logged_in = self.core.is_logged_in;
+        self.ui.discover.guest = !is_logged_in;
+        self.ui.discover.failed_sections.clear();
         self.ui.discover.recommended_loading = is_logged_in;
         self.ui.discover.private_radar_loading = is_logged_in;
         self.ui.discover.hot_loading = true;
@@ -2182,20 +2182,20 @@ impl App {
                 {
                     let client = client.clone();
                     async move {
-                        if let Some(client) = client {
-                            match client.recommend_playlists().await {
-                                Ok(playlists) => playlists,
-                                Err(e) => {
-                                    error!("Failed to load recommended playlists: {:?}", e);
-                                    Vec::new()
-                                }
-                            }
-                        } else {
-                            Vec::new()
-                        }
+                        client?
+                            .recommend_playlists()
+                            .await
+                            .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
+                            .ok()
                     }
                 },
-                move |playlists| Message::RecommendedPlaylistsLoaded(generation, playlists),
+                move |result| match result {
+                    Some(playlists) => Message::RecommendedPlaylistsLoaded(generation, playlists),
+                    None => Message::DiscoverFailed(
+                        generation,
+                        crate::app::DiscoverViewMode::AllRecommended,
+                    ),
+                },
             ));
 
             tasks.push(Task::perform(
@@ -2272,40 +2272,36 @@ impl App {
             {
                 let client = client.clone();
                 async move {
-                    if let Some(client) = client {
-                        match client.hot_playlists("全部", 0, 30).await {
-                            Ok(playlists) => playlists,
-                            Err(e) => {
-                                error!("Failed to load hot playlists: {:?}", e);
-                                Vec::new()
-                            }
-                        }
-                    } else {
-                        Vec::new()
-                    }
+                    client?
+                        .hot_playlists("全部", 0, 30)
+                        .await
+                        .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
+                        .ok()
                 }
             },
-            move |playlists| Message::HotPlaylistsLoaded(generation, playlists),
+            move |result| match result {
+                Some(playlists) => Message::HotPlaylistsLoaded(generation, playlists),
+                None => Message::DiscoverFailed(generation, crate::app::DiscoverViewMode::AllHot),
+            },
         ));
 
         tasks.push(Task::perform(
             {
                 let client = client.clone();
                 async move {
-                    if let Some(client) = client {
-                        match client.high_quality_playlists("全部", None, 30).await {
-                            Ok(playlists) => playlists,
-                            Err(e) => {
-                                error!("Failed to load official playlists: {:?}", e);
-                                Vec::new()
-                            }
-                        }
-                    } else {
-                        Vec::new()
-                    }
+                    client?
+                        .high_quality_playlists("全部", None, 30)
+                        .await
+                        .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
+                        .ok()
                 }
             },
-            move |playlists| Message::OfficialPlaylistsLoaded(generation, playlists),
+            move |result| match result {
+                Some(playlists) => Message::OfficialPlaylistsLoaded(generation, playlists),
+                None => {
+                    Message::DiscoverFailed(generation, crate::app::DiscoverViewMode::AllOfficial)
+                }
+            },
         ));
 
         Task::batch(tasks)

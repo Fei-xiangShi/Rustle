@@ -61,10 +61,6 @@ static HEART_OUTLINE_ICON_HANDLE: LazyLock<svg::Handle> =
 static CLOCK_ICON_HANDLE: LazyLock<svg::Handle> =
     LazyLock::new(|| svg::Handle::from_memory(icons::CLOCK.as_bytes()));
 
-/// Maximum lengths for display text truncation
-const MAX_TITLE_LEN: usize = 28;
-const MAX_ARTIST_LEN: usize = 25;
-
 /// Song item data for display in the list
 /// All display strings and image handles are pre-computed for performance
 #[derive(Debug, Clone)]
@@ -84,11 +80,6 @@ pub struct SongItem {
     pub artist: String,
     /// Pre-normalized searchable text to avoid lowercasing on every view rebuild.
     search_text: String,
-    /// Pre-truncated display title
-    pub display_title: String,
-    /// Pre-truncated display artist
-    pub display_artist: String,
-    /// Pre-truncated display album
     pub display_album: String,
     pub duration: String,
     pub added_date: Option<i64>,
@@ -127,8 +118,6 @@ impl SongItem {
             added_date,
             source,
         } = data;
-        let display_title = truncate_string(&title, MAX_TITLE_LEN);
-        let display_artist = truncate_string(&artist, MAX_ARTIST_LEN);
         let display_album = album.clone();
         let index_str = index.to_string();
         let search_text = format!(
@@ -146,8 +135,6 @@ impl SongItem {
             title,
             artist,
             search_text,
-            display_title,
-            display_artist,
             display_album,
             duration,
             added_date,
@@ -159,6 +146,7 @@ impl SongItem {
 }
 
 pub struct SongListView<'a> {
+    pub selected: Option<&'a HashSet<i64>>,
     pub locale: Locale,
     pub songs: &'a [SongItem],
     pub filtered_indices: Option<Vec<usize>>,
@@ -169,19 +157,6 @@ pub struct SongListView<'a> {
     pub scroll_state: Rc<RefCell<VirtualListState>>,
     pub current_playing_id: Option<i64>,
     pub context: ResponsiveContext,
-}
-
-/// Truncate string with ellipsis if too long
-#[inline]
-fn truncate_string(s: &str, max_len: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count > max_len {
-        let mut result: String = s.chars().take(max_len).collect();
-        result.push('…');
-        result
-    } else {
-        s.to_string()
-    }
 }
 
 /// Configuration for playlist view columns
@@ -368,6 +343,7 @@ fn build_list_for_target<'a>(
     target: SmoothScrollTarget,
 ) -> Element<'a, Message> {
     let SongListView {
+        selected,
         locale,
         songs,
         filtered_indices,
@@ -416,6 +392,7 @@ fn build_list_for_target<'a>(
         let animation_progress = song_animations.get_progress(&song.id);
         container(build_song_row(
             SongRowStyle {
+                selected: selected.map(|ids| ids.contains(&song.id)),
                 locale,
                 columns,
                 tokens,
@@ -497,6 +474,7 @@ fn build_list_for_target<'a>(
 }
 
 struct SongRowStyle {
+    selected: Option<bool>,
     locale: Locale,
     columns: PlaylistColumns,
     tokens: UiTokens,
@@ -512,6 +490,7 @@ fn build_song_row(
     liked_songs: Option<&HashSet<u64>>,
 ) -> Element<'static, Message> {
     let SongRowStyle {
+        selected,
         locale,
         columns,
         tokens,
@@ -520,8 +499,8 @@ fn build_song_row(
 
     // Clone strings for 'static lifetime (these are pre-computed, so cheap)
     let index_str = song.index_str.clone();
-    let display_title = locale.track_title(&song.display_title).to_owned();
-    let display_artist = locale.track_artist(&song.display_artist).to_owned();
+    let display_title = locale.track_title(&song.title).to_owned();
+    let display_artist = locale.track_artist(&song.artist).to_owned();
     let display_album = locale.track_album(&song.display_album).to_owned();
     let duration = song.duration.clone();
     let added_date = if columns.show_added_date {
@@ -589,7 +568,6 @@ fn build_song_row(
         tokens,
     );
 
-    // --- Title info (use pre-truncated strings) ---
     let title = text(display_title)
         .size(tokens.text(TextRole::BodyLarge))
         .width(Fill)
@@ -808,7 +786,9 @@ fn build_song_row(
         .width(Fill)
         .padding(0)
         .style(move |theme, _status| {
-            let bg_color = if animation_progress > 0.001 {
+            let bg_color = if selected == Some(true) {
+                theme::accent(theme).scale_alpha(0.18)
+            } else if animation_progress > 0.001 {
                 theme::hover_bg_alpha(theme, 0.12 * animation_progress)
             } else {
                 Color::TRANSPARENT
@@ -825,7 +805,11 @@ fn build_song_row(
                 ..Default::default()
             }
         })
-        .on_press(Message::PlaySong(song_id));
+        .on_press(if selected.is_some() {
+            Message::SongPressed(song_id)
+        } else {
+            Message::PlaySong(song_id)
+        });
 
     // Hover is now handled by VirtualList's on_item_hover for reliable tracking
     mouse_area(btn)

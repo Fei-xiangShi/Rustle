@@ -49,12 +49,34 @@ pub fn verify_integrity(path: &Path) -> Result<()> {
 /// Download a song from URL, verify it, and write metadata tags.
 ///
 /// `on_progress(downloaded, total)` is called with byte counts during download.
+#[cfg(test)]
 pub async fn download_song(
     ncm_id: u64,
     song_url: &str,
     download_dir: &Path,
     meta: &crate::metadata::SongMetadata,
     lyrics: Option<String>,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<PathBuf> {
+    download_controlled(
+        ncm_id,
+        song_url,
+        download_dir,
+        meta,
+        lyrics,
+        tokio::sync::watch::channel(false).1,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn download_controlled(
+    ncm_id: u64,
+    song_url: &str,
+    download_dir: &Path,
+    meta: &crate::metadata::SongMetadata,
+    lyrics: Option<String>,
+    mut pause: tokio::sync::watch::Receiver<bool>,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<PathBuf> {
     // Ensure the download directory exists.
@@ -81,6 +103,14 @@ pub async fn download_song(
     }
 
     let total = response.content_length().unwrap_or(0);
+    if total > 0
+        && rustle_storage::cache::available_space(download_dir).is_ok_and(|bytes| bytes < total)
+    {
+        return Err(DownloadError::io(
+            "check download space",
+            std::io::ErrorKind::StorageFull.into(),
+        ));
+    }
     let mut file = fs::File::create_new(&tmp)
         .map_err(|error| DownloadError::io("create temporary download", error))?;
     let mut downloaded: u64 = 0;
@@ -88,6 +118,9 @@ pub async fn download_song(
 
     use futures_util::StreamExt;
     while let Some(chunk) = stream.next().await {
+        if *pause.borrow() {
+            let _ = pause.wait_for(|paused| !*paused).await;
+        }
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(error) => {
@@ -189,16 +222,46 @@ fn publish_unique(
         match fs::hard_link(source, &target) {
             Ok(()) => return Ok(target),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            Err(_) => match copy_exclusive(source, &target) {
+                Ok(()) => return Ok(target),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            },
         }
     }
     unreachable!()
 }
 
+fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create_new(target)?;
+    let result = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    result
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn fallback_never_truncates_an_existing_file() {
+        let dir = crate::cache::unique_temp_path(&std::env::temp_dir().join("copy"));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("source");
+        let target = dir.join("target");
+        fs::write(&source, b"first").unwrap();
+        copy_exclusive(&source, &target).unwrap();
+        fs::write(&source, b"second").unwrap();
+        assert_eq!(
+            copy_exclusive(&source, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(target).unwrap(), b"first");
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn simultaneous_publications_preserve_existing_and_new_files() {
         let dir = crate::cache::unique_temp_path(&std::env::temp_dir().join("publish"));
@@ -243,19 +306,27 @@ mod tests {
         let root = crate::cache::unique_temp_path(&std::env::temp_dir().join("cancel-download"));
         let directory = root.clone();
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (pause, signal) = tokio::sync::watch::channel(true);
         let download = tokio::spawn(async move {
-            download_song(
+            download_controlled(
                 1,
                 &url,
                 &directory,
                 &crate::metadata::SongMetadata::default(),
                 None,
+                signal,
                 |_, _| {
                     let _ = progress_tx.send(());
                 },
             )
             .await
         });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), progress_rx.recv())
+                .await
+                .is_err()
+        );
+        pause.send(false).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), progress_rx.recv())
             .await
             .unwrap()

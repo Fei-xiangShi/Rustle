@@ -41,9 +41,9 @@ impl App {
         let previous_route = self.ui.current_route.clone();
         self.close_route_overlays();
         self.ui.search.suggestions.close();
-        self.reset_route_transient_state();
-
         if previous_route != *route {
+            self.ui.playlist_page.remember_view(&previous_route);
+            self.reset_route_transient_state();
             self.ui.playlist_page.advance_load_generation();
             self.ui.playlist_page.load_state = super::page_loader::PlaylistLoadState::Idle;
             self.ui.playlist_page.current = None;
@@ -165,10 +165,43 @@ impl App {
                 self.collect_discover_image_tasks(),
                 self.start_personal_fm_route(),
             ]),
-            Route::Downloads => iced::widget::operation::snap_to(
-                iced::widget::Id::new("downloads_scroll"),
-                iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
-            ),
+            Route::Downloads => {
+                let paths: Vec<_> = self
+                    .core
+                    .download_manager
+                    .completed
+                    .iter()
+                    .filter_map(|task| match &task.status {
+                        crate::download::DownloadStatus::Completed(path) => {
+                            Some((task.song_id, path.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let check = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            paths
+                                .into_iter()
+                                .map(|(id, path)| {
+                                    let missing = !path.is_file();
+                                    (id, path, missing)
+                                })
+                                .collect()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::DownloadFilesChecked,
+                );
+                Task::batch([
+                    check,
+                    iced::widget::operation::snap_to(
+                        iced::widget::Id::new("downloads_scroll"),
+                        iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
+                    ),
+                ])
+            }
             Route::Settings(section) => {
                 let stats_task = self.refresh_cache_stats();
                 let target_y = self.section_scroll_position(*section);
@@ -302,10 +335,12 @@ impl App {
                 .replace_current(NavigationEntry::Route(route.clone()));
         }
 
+        let changed = self.ui.current_route != route;
         let should_reload_search = self.sync_route_state(&route);
-        Task::batch([
-            self.route_effects(&route, should_reload_search),
-            self.pump_image_downloads(),
-        ])
+        let effects = self.route_effects(&route, should_reload_search);
+        if changed {
+            self.ui.playlist_page.restore_view(&route);
+        }
+        Task::batch([effects, self.pump_image_downloads()])
     }
 }

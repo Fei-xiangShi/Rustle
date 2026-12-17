@@ -208,6 +208,9 @@ where
                         if (self.value - new_value).abs() > f32::EPSILON {
                             shell.publish((self.on_change)(new_value));
                             self.value = new_value;
+                            if let Some(release) = self.on_release.clone() {
+                                shell.publish(release);
+                            }
                         }
                         shell.capture_event();
                     }
@@ -216,6 +219,9 @@ where
                         if (self.value - new_value).abs() > f32::EPSILON {
                             shell.publish((self.on_change)(new_value));
                             self.value = new_value;
+                            if let Some(release) = self.on_release.clone() {
+                                shell.publish(release);
+                            }
                         }
                         shell.capture_event();
                     }

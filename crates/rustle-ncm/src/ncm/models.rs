@@ -470,6 +470,8 @@ pub struct UserDetail {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TrackUrl {
+    #[serde(default)]
+    pub is_trial: bool,
     pub id: u64,
     pub url: String,
     pub requested_level: NcmQualityLevel,

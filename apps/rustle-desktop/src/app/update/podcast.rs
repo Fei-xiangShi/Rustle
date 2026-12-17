@@ -191,6 +191,7 @@ impl App {
                                 )),
                             )
                         } else {
+                            self.ui.playlist_page.restore_scroll();
                             self.ui.playlist_page.load_state = PlaylistLoadState::Ready;
                             Some(Task::none())
                         }

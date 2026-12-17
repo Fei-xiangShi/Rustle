@@ -146,18 +146,40 @@ pub async fn get_playlist_songs_with_date(
     Ok(songs)
 }
 
-/// Remove song from playlist
-pub async fn remove_song_from_playlist(
+pub async fn take_membership(
     pool: &Pool<Sqlite>,
     playlist_id: i64,
     song_id: i64,
-) -> Result<()> {
-    sqlx::query("DELETE FROM playlist_songs WHERE playlist_id = ? AND song_id = ?")
-        .bind(playlist_id)
-        .bind(song_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+) -> Result<Option<crate::database::RemovedMembership>> {
+    let mut transaction = pool.begin().await?;
+    let removed=sqlx::query_as("DELETE FROM playlist_songs WHERE playlist_id=? AND song_id=? RETURNING playlist_id,song_id,position,added_at").bind(playlist_id).bind(song_id).fetch_optional(&mut *transaction).await?;
+    if removed.is_some() {
+        sqlx::query("UPDATE playlists SET updated_at=? WHERE id=?")
+            .bind(current_timestamp())
+            .bind(playlist_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(removed)
+}
+
+pub async fn restore_membership(
+    pool: &Pool<Sqlite>,
+    removed: crate::database::RemovedMembership,
+) -> Result<bool> {
+    let mut transaction = pool.begin().await?;
+    let inserted=sqlx::query("INSERT INTO playlist_songs (playlist_id,song_id,position,added_at) VALUES (?,?,?,?) ON CONFLICT(playlist_id,song_id) DO NOTHING").bind(removed.playlist_id).bind(removed.song_id).bind(removed.position).bind(removed.added_at).execute(&mut *transaction).await?.rows_affected()!=0;
+    if inserted {
+        sqlx::query("UPDATE playlist_songs SET position=position+1 WHERE playlist_id=? AND song_id<>? AND position>=? AND EXISTS(SELECT 1 FROM playlist_songs WHERE playlist_id=? AND song_id<>? AND position=?)").bind(removed.playlist_id).bind(removed.song_id).bind(removed.position).bind(removed.playlist_id).bind(removed.song_id).bind(removed.position).execute(&mut *transaction).await?;
+        sqlx::query("UPDATE playlists SET updated_at=? WHERE id=?")
+            .bind(current_timestamp())
+            .bind(removed.playlist_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(inserted)
 }
 
 /// Delete playlist

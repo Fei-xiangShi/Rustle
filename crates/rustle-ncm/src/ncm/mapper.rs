@@ -426,6 +426,7 @@ pub fn track_urls(value: &Value, requested_level: NcmQualityLevel) -> Result<Vec
                 .unwrap_or_default();
             let level = playback_quality(item)?;
             (!url.is_empty()).then(|| TrackUrl {
+                is_trial: item.get("freeTrialInfo").is_some_and(Value::is_object),
                 id,
                 url,
                 requested_level,
@@ -563,6 +564,7 @@ pub fn legacy_track_urls(value: &Value, requested_level: NcmQualityLevel) -> Res
                 .map(normalized_audio_url)
                 .unwrap_or_default();
             (!url.is_empty()).then(|| TrackUrl {
+                is_trial: item.get("freeTrialInfo").is_some_and(Value::is_object),
                 id,
                 url,
                 requested_level,
@@ -705,6 +707,23 @@ mod quality_tests {
         )
         .unwrap();
         assert_eq!(urls[0].level, NcmQualityLevel::Standard);
+    }
+
+    #[test]
+    fn retains_trial_marker_for_download_decisions() {
+        let response = json!({"code":200,"data":[
+            {"id":1,"level":"exhigh","url":"https://cdn/preview","freeTrialInfo":{"start":0,"end":30}},
+            {"id":2,"level":"exhigh","url":"https://cdn/full","freeTrialInfo":null}
+        ]});
+        for tracks in [
+            track_urls(&response, NcmQualityLevel::ExHigh),
+            legacy_track_urls(&response, NcmQualityLevel::Dolby),
+        ] {
+            let tracks = tracks.unwrap();
+            assert_eq!(tracks.len(), 2);
+            assert!(tracks[0].is_trial);
+            assert!(!tracks[1].is_trial);
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! Handles cache size calculation, cleanup, and automatic eviction.
 
+pub use fs4::available_space;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;

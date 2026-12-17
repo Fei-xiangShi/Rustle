@@ -69,6 +69,15 @@ pub fn view_edit_body(
     ]
     .width(Length::Fill);
 
+    let fields = if e.numbers().is_err() {
+        fields.push(
+            text(locale.get(Key::InvalidSongNumbers))
+                .size(tokens.text(TextRole::Caption))
+                .style(st(theme::danger)),
+        )
+    } else {
+        fields
+    };
     let cover = edit_cover_block(
         &e.cover_path,
         e.cover_handle.as_ref(),

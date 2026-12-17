@@ -322,6 +322,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn undo_restores_membership_order_and_date_without_duplicates() {
+        use crate::database::ops;
+        let database = TestDatabase::new("undo-track");
+        let pool = connection::connect(database.path.clone()).await.unwrap();
+        initialize(pool.clone(), database.path.clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO songs(id,file_path,title,last_modified,created_at) VALUES (1,'a','one',0,0),(2,'b','two',0,0),(3,'c','three',0,0)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'test',0,0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO playlist_songs(playlist_id,song_id,position,added_at) VALUES(1,1,0,100),(1,2,1,200)").execute(&pool).await.unwrap();
+        let removed = ops::take_membership(&pool, 1, 2).await.unwrap().unwrap();
+        assert!(ops::take_membership(&pool, 1, 2).await.unwrap().is_none());
+        ops::add_song_to_playlist(&pool, 1, 3).await.unwrap();
+        assert!(ops::restore_membership(&pool, removed).await.unwrap());
+        assert!(!ops::restore_membership(&pool, removed).await.unwrap());
+        assert_eq!(
+            ops::get_playlist_songs(&pool, 1)
+                .await
+                .unwrap()
+                .iter()
+                .map(|song| song.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            ops::take_membership(&pool, 1, 2).await.unwrap(),
+            Some(removed)
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn moving_a_track_is_atomic_and_keeps_its_identity() {
         use crate::database::ops;
         let database = TestDatabase::new("move-track");

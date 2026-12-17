@@ -20,6 +20,60 @@ impl App {
         let locale = self.core.locale;
 
         match message {
+            Message::ToggleDownloads => {
+                self.core.download_manager.toggle_pause();
+                Some(self.fill_download_slots())
+            }
+            Message::RetryDownloads => Some(Task::done(Message::DownloadEnqueue(
+                self.core
+                    .download_manager
+                    .failed
+                    .iter()
+                    .map(|task| (task.ncm_id, task.metadata.clone()))
+                    .collect(),
+            ))),
+            Message::DownloadFilesChecked(files) => {
+                let results: std::collections::HashMap<_, _> = files
+                    .iter()
+                    .map(|(id, path, missing)| (*id, (path, *missing)))
+                    .collect();
+                for task in &mut self.core.download_manager.completed {
+                    if let Some((path, missing)) = results.get(&task.song_id)
+                        && matches!(&task.status,super::DownloadStatus::Completed(current) if current==*path)
+                    {
+                        task.missing = *missing;
+                    }
+                }
+                Some(Task::none())
+            }
+            Message::RevealDownload(id) => {
+                let path = self
+                    .core
+                    .download_manager
+                    .completed
+                    .iter()
+                    .find(|task| task.song_id == *id)
+                    .and_then(|task| match &task.status {
+                        super::DownloadStatus::Completed(path) => Some(path.clone()),
+                        _ => None,
+                    })?;
+                Some(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            path.is_file() && crate::platform::open_in_file_manager(&path).is_ok()
+                        })
+                        .await
+                        .unwrap_or(false)
+                    },
+                    move |ok| {
+                        if ok {
+                            Message::Noop
+                        } else {
+                            Message::ShowErrorToast(locale.get(Key::CannotReveal).into())
+                        }
+                    },
+                ))
+            }
             Message::DownloadSong(song_id) => self.download_single(*song_id),
             Message::DownloadPlaylist(id) => self.download_playlist(*id),
             Message::DownloadEnqueue(items) => {
@@ -28,6 +82,12 @@ impl App {
                 }
                 let quality = self.core.settings.storage.download_quality;
                 let dir = self.core.settings.storage.effective_download_dir();
+                let manager = &mut self.core.download_manager;
+                if manager.pending.is_empty() && manager.active.is_empty() {
+                    manager.skipped = 0;
+                    manager.finished = 0;
+                    manager.errors = 0;
+                }
                 let mut count = 0;
                 for (id, meta) in items {
                     if let Ok(song_id) = i64::try_from(*id)
@@ -43,6 +103,7 @@ impl App {
                         count += 1;
                     }
                 }
+                self.core.download_manager.skipped += items.len() - count;
                 let notice = if count == 0 {
                     locale.get(Key::AlreadyQueued).to_owned()
                 } else if items.len() == 1 {
@@ -178,16 +239,18 @@ impl App {
 
     fn download_single(&mut self, song_id: i64) -> Option<Task<crate::app::Message>> {
         let locale = self.core.locale;
-        let ncm_id = if song_id < 0 {
-            song_id.unsigned_abs()
-        } else {
-            return None;
-        };
         if let Some(task) = self
             .core
             .download_manager
             .failed
             .iter()
+            .chain(
+                self.core
+                    .download_manager
+                    .completed
+                    .iter()
+                    .filter(|task| task.missing),
+            )
             .find(|task| task.song_id == song_id)
         {
             return Some(Task::done(Message::DownloadEnqueue(vec![(
@@ -195,6 +258,10 @@ impl App {
                 task.metadata.clone(),
             )])));
         }
+        if song_id >= 0 {
+            return None;
+        }
+        let ncm_id = song_id.unsigned_abs();
         let song_info = self.current_ncm_track(ncm_id);
         let Some(info) = song_info else {
             return Some(Self::toast_error(locale.get(Key::NoDownloads)));
@@ -228,7 +295,17 @@ impl App {
             return Task::none();
         };
         let mut tasks = Vec::new();
-        while let Some(task) = self.core.download_manager.schedule() {
+        let scheduled: Vec<_> =
+            std::iter::from_fn(|| self.core.download_manager.schedule()).collect();
+        let batch = std::sync::Arc::new(tokio::sync::OnceCell::new());
+        let ids: Vec<_> = scheduled.iter().map(|task| task.ncm_id).collect();
+        let shared = scheduled.first().is_some_and(|first| {
+            scheduled.len() > 1 && scheduled.iter().all(|task| task.quality == first.quality)
+        });
+        for task in scheduled {
+            let batch = batch.clone();
+            let ids = ids.clone();
+            let mut pause = self.core.download_manager.pause_signal().subscribe();
             let attempt = task.attempt;
             let client = client.clone();
             let quality = crate::api::NcmQualityLevel::from_api_rate(task.quality.to_api_rate())
@@ -242,11 +319,30 @@ impl App {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let (download_task, handle) = Task::perform(
                 async move {
-                    let resolved = client
-                        .resolve_track_url(ncm_id, quality)
-                        .await
-                        .map_err(AppError::from)?;
-                    if resolved.url.is_empty() {
+                    let _ = pause.wait_for(|paused| !*paused).await;
+                    let prefetched = if shared && quality != crate::api::NcmQualityLevel::Dolby {
+                        batch
+                            .get_or_init(|| async {
+                                client
+                                    .resolve_track_urls(&ids, quality)
+                                    .await
+                                    .unwrap_or_default()
+                            })
+                            .await
+                            .iter()
+                            .find(|track| track.id == ncm_id)
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    let resolved = match prefetched {
+                        Some(track) => track,
+                        None => client
+                            .resolve_track_url(ncm_id, quality)
+                            .await
+                            .map_err(AppError::from)?,
+                    };
+                    if resolved.is_trial || resolved.url.is_empty() {
                         return Err(AppError::new(
                             crate::error::ErrorCode::AudioSourceUnavailable,
                             "Missing download URL",
@@ -273,12 +369,13 @@ impl App {
                             })
                     };
                     let mut sample = None;
-                    let path = task::download_song(
+                    let path = task::download_controlled(
                         ncm_id,
                         &resolved.url,
                         &download_dir,
                         &meta,
                         lyrics,
+                        pause,
                         |downloaded, total| {
                             let now = std::time::Instant::now();
                             if sample.is_none_or(|last| now.duration_since(last).as_millis() >= 150)

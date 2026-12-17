@@ -28,6 +28,27 @@ impl App {
     /// Handle discover page related messages
     pub fn handle_discover(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
+            Message::RetryDiscover => {
+                let state = &self.ui.discover;
+                if state.hot_loading || state.official_loading || state.recommended_loading {
+                    return Some(Task::none());
+                }
+                Some(self.load_discover_data())
+            }
+            Message::DiscoverFailed(generation, section) => {
+                use crate::app::DiscoverViewMode::*;
+                let state = &mut self.ui.discover;
+                if state.load_generation == *generation {
+                    match section {
+                        AllRecommended => state.recommended_loading = false,
+                        AllHot => state.hot_loading = false,
+                        AllOfficial => state.official_loading = false,
+                        Overview => return Some(Task::none()),
+                    }
+                    state.failed_sections.push(*section);
+                }
+                Some(Task::none())
+            }
             Message::RecommendedPlaylistsLoaded(generation, playlists) => {
                 if *generation != self.ui.discover.load_generation {
                     return Some(Task::none());

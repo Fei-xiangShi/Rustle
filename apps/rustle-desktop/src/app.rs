@@ -266,6 +266,9 @@ impl App {
         let window_hidden = self.core.is_window_hidden();
         let keyboard_sub = if !window_hidden {
             keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::ModifiersChanged(modifiers) => {
+                    Some(Message::ListModifiers(modifiers))
+                }
                 keyboard::Event::KeyPressed { key, modifiers, .. } => {
                     Some(Message::KeyPressed(key, modifiers))
                 }

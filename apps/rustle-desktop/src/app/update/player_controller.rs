@@ -825,6 +825,7 @@ impl App {
         use_preload: bool,
         intent: TransportIntent,
     ) -> Task<Message> {
+        self.playback.retry_entry = None;
         let Some(mut target) = self.queue_target(idx) else {
             return Task::none();
         };
@@ -886,6 +887,7 @@ impl App {
     /// Design: Skip failed songs and continue to next, show toast after MAX_CONSECUTIVE_FAILURES
     pub fn handle_playback_failure(&mut self, failed_idx: usize, error: &str) -> Task<Message> {
         let locale = self.core.locale;
+        self.playback.retry_entry = self.playback.queue.entry(failed_idx).map(|entry| entry.0);
         self.playback.consecutive_failures += 1;
 
         tracing::warn!(
@@ -993,7 +995,18 @@ impl App {
         if !pending.target.origin.is_fm() && self.leave_personal_fm_queue() {
             queue_index = self.playback.current_index;
         }
-        let song = pending.target.song;
+        let mut song = pending.target.song;
+        let duration = self.playback_info().duration.as_secs() as i64;
+        if song.duration_secs <= 0 && duration > 0 {
+            song.duration_secs = duration;
+            if let Some(index) = queue_index
+                && let Some(entry) = self.playback.queue.get_mut(index)
+                && entry.file_path == song.file_path
+            {
+                entry.duration_secs = duration;
+            }
+        }
+        self.playback.retry_entry = None;
         let task = self.commit_current_song_playback_state(queue_index, song.clone(), playing);
         if pending.kind == PendingPlaybackKind::RestartCurrent {
             return task;

@@ -29,6 +29,8 @@ pub struct DownloadTask {
     pub ncm_id: u64,
     pub attempt: u64,
     pub downloaded: u64,
+    pub missing: bool,
+    pub eta: Option<u64>,
     sample: Option<(std::time::Instant, u64)>,
     pub quality: MusicQuality,
     pub download_dir: PathBuf,
@@ -44,6 +46,10 @@ pub struct DownloadTask {
 #[derive(Debug, Default)]
 pub struct DownloadManager {
     next_attempt: u64,
+    pause: Option<tokio::sync::watch::Sender<bool>>,
+    pub skipped: usize,
+    pub finished: usize,
+    pub errors: usize,
     pub pending: VecDeque<DownloadTask>,
     pub active: Vec<DownloadTask>,
     pub completed: Vec<DownloadTask>,
@@ -53,6 +59,19 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
+    pub fn local_song(&self, id: i64) -> Option<crate::database::DbSong> {
+        let task = self
+            .completed
+            .iter()
+            .find(|task| task.song_id == id && !task.missing)?;
+        let DownloadStatus::Completed(path) = &task.status else {
+            return None;
+        };
+        let mut song = task.metadata.to_db_song(id);
+        song.file_path = path.to_string_lossy().into_owned();
+        song.file_size = task.file_size as i64;
+        Some(song)
+    }
     pub fn enqueue_song(
         &mut self,
         song_id: i64,
@@ -90,6 +109,8 @@ impl DownloadManager {
             ncm_id,
             attempt: 0,
             downloaded: 0,
+            missing: false,
+            eta: None,
             sample: None,
             quality,
             download_dir,
@@ -107,9 +128,27 @@ impl DownloadManager {
             .any(|task| task.song_id == song_id && task.attempt == attempt)
     }
 
+    pub fn paused(&self) -> bool {
+        self.pause.as_ref().is_some_and(|signal| *signal.borrow())
+    }
+    fn pause_signal(&mut self) -> &tokio::sync::watch::Sender<bool> {
+        self.pause
+            .get_or_insert_with(|| tokio::sync::watch::channel(false).0)
+    }
+    fn toggle_pause(&mut self) {
+        let paused = !self.paused();
+        self.pause_signal().send_replace(paused);
+        for task in &mut self.active {
+            task.sample = None;
+            task.eta = None;
+            if let DownloadStatus::Active { speed, .. } = &mut task.status {
+                speed.clear();
+            }
+        }
+    }
     pub fn schedule(&mut self) -> Option<DownloadTask> {
         let active_running = self.active.len();
-        if active_running >= 3 {
+        if self.paused() || active_running >= 3 {
             return None;
         }
         self.pending.pop_front().map(|task| {
@@ -128,6 +167,7 @@ impl DownloadManager {
     pub fn complete(&mut self, song_id: i64, path: PathBuf) {
         if let Some(pos) = self.active.iter().position(|t| t.song_id == song_id) {
             let mut task = self.active.remove(pos);
+            self.finished += 1;
             task.status = DownloadStatus::Completed(path);
             task.downloaded_at = Some(current_timestamp());
             self.completed
@@ -140,6 +180,7 @@ impl DownloadManager {
     pub fn fail(&mut self, song_id: i64, error: crate::error::AppError) {
         if let Some(pos) = self.active.iter().position(|t| t.song_id == song_id) {
             let mut task = self.active.remove(pos);
+            self.errors += 1;
             task.status = DownloadStatus::Failed(error);
             self.failed.push(task);
         }
@@ -153,6 +194,9 @@ impl DownloadManager {
         self.pending.retain(|t| t.song_id != song_id);
         self.active.retain(|t| t.song_id != song_id);
         self.failed.retain(|t| t.song_id != song_id);
+        if self.pending.is_empty() && self.active.is_empty() && self.paused() {
+            self.toggle_pause();
+        }
     }
 
     pub fn restore_from_rows(
@@ -169,7 +213,7 @@ impl DownloadManager {
             if !path.is_absolute() {
                 path = dir.join(path);
             }
-            if !path.is_file() || !seen.insert(row.song_id) {
+            if !seen.insert(row.song_id) {
                 continue;
             }
             self.completed.push(DownloadTask {
@@ -177,6 +221,8 @@ impl DownloadManager {
                 ncm_id: row.ncm_id.max(0) as u64,
                 attempt: 0,
                 downloaded: 0,
+                missing: !path.is_file(),
+                eta: None,
                 sample: None,
                 quality: parse_quality(&row.quality),
                 download_dir: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
@@ -220,10 +266,17 @@ impl DownloadTask {
             let (start, bytes) = *self.sample.get_or_insert((now, downloaded));
             let elapsed = now.saturating_duration_since(start).as_secs_f64();
             if elapsed >= 0.5 {
-                *speed = format!(
-                    "{:.1} MB/s",
-                    (downloaded - bytes) as f64 / 1_048_576. / elapsed
-                );
+                let rate = (downloaded - bytes) as f64 / elapsed;
+                self.eta = (rate > 0. && total > downloaded)
+                    .then(|| ((total - downloaded) as f64 / rate).ceil() as u64);
+                *speed = if rate < 104857.6 {
+                    format!("{:.1} KB/s", rate / 1024.)
+                } else {
+                    format!(
+                        "{:.1} MB/s",
+                        (downloaded - bytes) as f64 / 1_048_576. / elapsed
+                    )
+                };
                 self.sample = Some((now, downloaded));
             }
         }
@@ -233,6 +286,78 @@ impl DownloadTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_records_remain_retryable_and_local_records_resolve_without_an_online_page() {
+        let mut manager = DownloadManager::default();
+        let path = crate::cache::unique_temp_path(&std::env::temp_dir().join("record"));
+        std::fs::write(&path, b"test").unwrap();
+        let record = |id: i64, file: &std::path::Path| crate::database::DownloadRow {
+            song_id: -id,
+            ncm_id: id,
+            title: "sample".into(),
+            artist: String::new(),
+            file_path: file.to_string_lossy().into_owned(),
+            file_size: 4,
+            quality: "High".into(),
+            downloaded_at: 1,
+        };
+        manager.restore_from_rows(
+            vec![record(1, &path), record(2, &path.with_extension("missing"))],
+            std::path::Path::new(""),
+        );
+        assert_eq!(manager.completed.len(), 2);
+        assert_eq!(
+            manager.local_song(-1).unwrap().file_path,
+            path.to_string_lossy()
+        );
+        assert!(manager.local_song(-2).is_none());
+        assert!(manager.enqueue_song(
+            -2,
+            2,
+            MusicQuality::High,
+            PathBuf::new(),
+            Default::default()
+        ));
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn cancelling_the_last_paused_download_does_not_stall_the_next_batch() {
+        let mut manager = DownloadManager::default();
+        manager.enqueue_song(
+            -1,
+            1,
+            MusicQuality::High,
+            PathBuf::new(),
+            Default::default(),
+        );
+        manager.toggle_pause();
+        manager.cancel(-1);
+        assert!(!manager.paused());
+    }
+    #[test]
+    fn pause_gates_queue_and_resets_estimates() {
+        let mut manager = DownloadManager::default();
+        manager.enqueue_song(
+            -1,
+            1,
+            MusicQuality::High,
+            PathBuf::new(),
+            Default::default(),
+        );
+        let signal = manager.pause_signal().subscribe();
+        manager.toggle_pause();
+        assert!(*signal.borrow());
+        assert!(manager.schedule().is_none());
+        manager.toggle_pause();
+        manager.schedule().unwrap();
+        let now = std::time::Instant::now();
+        manager.active[0].progress(10, 110, now);
+        manager.active[0].progress(30, 110, now + std::time::Duration::from_secs(1));
+        assert_eq!(manager.active[0].eta, Some(4));
+        manager.toggle_pause();
+        assert_eq!(manager.active[0].eta, None);
+        assert_eq!(manager.active[0].downloaded, 30);
+    }
     #[test]
     fn cancellation_invalidates_late_results_and_frees_capacity() {
         let mut manager = DownloadManager::default();

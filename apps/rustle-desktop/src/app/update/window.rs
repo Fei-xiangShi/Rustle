@@ -279,6 +279,8 @@ impl App {
             }
 
             Message::WindowUnfocused => {
+                self.ui.playlist_page.modifiers = Default::default();
+                self.ui.hover_seek = None;
                 self.core.window_focused = false;
                 self.sync_audio_analysis_state();
                 Some(Task::none())

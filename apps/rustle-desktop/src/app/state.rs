@@ -1934,6 +1934,9 @@ impl App {
             audio.set_volume(volume);
         }
         self.playback.runtime.info.volume = volume;
+        if let Some(saved) = &mut self.playback.saved_state {
+            saved.volume = volume as f64;
+        }
     }
 
     pub(crate) fn persist_output_volume(&self, volume: f32) {
@@ -2093,6 +2096,7 @@ pub struct LibraryState {
 /// single home for queue ownership, preload state, and resume bookkeeping.
 #[derive(Default)]
 pub struct PlaybackSessionState {
+    pub retry_entry: Option<super::playback_machine::QueueEntryId>,
     /// Current playing song reflected in UI/system integrations.
     pub current_song: Option<DbSong>,
     /// Current playing song's artist id when available from NCM metadata.
@@ -2454,6 +2458,9 @@ pub struct UiState {
     pub search_query: String,
     pub toast: Option<Toast>,
     pub toast_visible: bool,
+    pub toast_generation: u64,
+    pub undo_removal: Option<crate::database::RemovedMembership>,
+    pub hover_seek: Option<f32>,
 
     /// Overlay stack — LIFO: last = topmost rendered overlay
     pub overlay_stack: Vec<OverlayEntry>,
@@ -2547,6 +2554,7 @@ pub struct ContextMenuState {
 /// Song edit dialog state
 #[derive(Debug, Clone)]
 pub struct SongEditDialogState {
+    pub saving: bool,
     pub cover_handle: Option<iced::widget::image::Handle>,
     pub song_id: i64,
     pub title: String,
@@ -2565,6 +2573,9 @@ impl UiState {
             search_query: String::new(),
             toast: None,
             toast_visible: false,
+            toast_generation: 0,
+            undo_removal: None,
+            hover_seek: None,
             overlay_stack: Vec::new(),
             nav_history: {
                 let mut history = NavigationHistory::default();
@@ -2611,32 +2622,7 @@ impl UiState {
             download_tab: Default::default(),
             image_state: ImageState::default(),
 
-            playlist_page: PlaylistPageState {
-                current: None,
-                viewing_recently_played: false,
-                song_animations: Default::default(),
-                icon_animations: Default::default(),
-                search_expanded: false,
-                search_query: String::new(),
-                search_animation: Default::default(),
-                gradient_animation: SingleHoverAnimation::with_duration(
-                    std::time::Duration::from_millis(450),
-                ),
-                gradient_palette_key: None,
-                gradient_source: None,
-                retained_gradient: None,
-                scroll_state: std::rc::Rc::new(std::cell::RefCell::new(
-                    crate::ui::widgets::VirtualListState::default(),
-                )),
-                load_state: Default::default(),
-                description_expanded: false,
-                ncm_cache_baseline: None,
-                ncm_replace_songs_on_chunk: false,
-                ncm_load_generation: 0,
-                podcast_request: None,
-                online_tracks: Vec::new(),
-                online_track_owner: None,
-            },
+            playlist_page: PlaylistPageState::default(),
 
             lyrics: LyricsState {
                 is_open: false,
@@ -2819,7 +2805,19 @@ pub struct PlaylistTrackOwner {
     pub generation: u64,
 }
 
+struct PlaylistViewState {
+    route: Route,
+    query: String,
+    expanded: bool,
+    row_offset: f32,
+}
+
 pub struct PlaylistPageState {
+    pub selected: std::collections::HashSet<i64>,
+    pub anchor: Option<i64>,
+    pub modifiers: iced::keyboard::Modifiers,
+    saved_views: std::collections::VecDeque<PlaylistViewState>,
+    pending_scroll: Option<f32>,
     pub current: Option<pages::PlaylistView>,
     pub viewing_recently_played: bool,
     pub song_animations: HoverAnimations<i64>,
@@ -2866,6 +2864,11 @@ impl Default for PlaylistPageState {
     fn default() -> Self {
         Self {
             current: None,
+            selected: Default::default(),
+            anchor: None,
+            modifiers: Default::default(),
+            saved_views: Default::default(),
+            pending_scroll: None,
             viewing_recently_played: false,
             song_animations: Default::default(),
             icon_animations: Default::default(),
@@ -2894,6 +2897,78 @@ impl Default for PlaylistPageState {
 }
 
 impl PlaylistPageState {
+    pub fn remember_view(&mut self, route: &Route) {
+        if self.current.is_none() {
+            return;
+        }
+        self.saved_views.retain(|view| view.route != *route);
+        let list = self.scroll_state.borrow();
+        self.saved_views.push_front(PlaylistViewState {
+            route: route.clone(),
+            query: self.search_query.clone(),
+            expanded: self.search_expanded,
+            row_offset: self
+                .pending_scroll
+                .unwrap_or(list.scroll_offset / list.item_height.max(1.0)),
+        });
+        self.saved_views.truncate(32);
+    }
+    pub fn restore_view(&mut self, route: &Route) {
+        self.selected.clear();
+        self.anchor = None;
+        self.pending_scroll = None;
+        if let Some(view) = self.saved_views.iter().find(|view| view.route == *route) {
+            self.search_query = view.query.clone();
+            self.search_expanded = view.expanded;
+            self.pending_scroll = Some(view.row_offset);
+        }
+        self.search_animation
+            .settle_at(if self.search_expanded { 1.0 } else { 0.0 });
+    }
+    pub fn restore_scroll(&mut self) {
+        if let Some(offset) = self.pending_scroll.take() {
+            let mut list = self.scroll_state.borrow_mut();
+            list.scroll_offset = offset * list.item_height;
+        }
+    }
+    pub fn visible_ids(&self) -> Vec<i64> {
+        let Some(page) = self.current.as_ref() else {
+            return vec![];
+        };
+        match crate::ui::components::playlist_view::filter_song_indices(
+            &page.songs,
+            &self.search_query,
+        ) {
+            Some(indices) => indices
+                .into_iter()
+                .map(|index| page.songs[index].id)
+                .collect(),
+            None => page.songs.iter().map(|song| song.id).collect(),
+        }
+    }
+    pub fn select(&mut self, id: i64) {
+        if self.modifiers.shift()
+            && let Some(anchor) = self.anchor
+        {
+            let visible = self.visible_ids();
+            if let (Some(start), Some(end)) = (
+                visible.iter().position(|item| *item == anchor),
+                visible.iter().position(|item| *item == id),
+            ) {
+                if !self.modifiers.command() {
+                    self.selected.clear();
+                }
+                self.selected
+                    .extend(&visible[start.min(end)..=start.max(end)]);
+                return;
+            }
+        }
+        self.anchor = Some(id);
+        if !self.selected.insert(id) {
+            self.selected.remove(&id);
+        }
+    }
+
     pub fn advance_load_generation(&mut self) -> u64 {
         self.cancel_podcast_request();
         self.ncm_load_generation = self.ncm_load_generation.wrapping_add(1);
@@ -3442,6 +3517,8 @@ impl Default for SearchPageState {
 const DISCOVER_CARD_HOVER_DURATION: Duration = Duration::from_millis(240);
 
 pub struct DiscoverPageState {
+    pub guest: bool,
+    pub failed_sections: Vec<DiscoverViewMode>,
     /// Current view mode
     pub view_mode: DiscoverViewMode,
     /// Identity of the latest discover-page request batch.
@@ -3478,6 +3555,8 @@ impl Default for DiscoverPageState {
     fn default() -> Self {
         Self {
             view_mode: DiscoverViewMode::default(),
+            guest: true,
+            failed_sections: Vec::new(),
             load_generation: 0,
             recommended_playlists: Vec::new(),
             daily_recommend_preview: None,

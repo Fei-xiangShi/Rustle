@@ -48,6 +48,9 @@ impl DownloadError {
             Self::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied => {
                 ErrorCode::StoragePermissionDenied
             }
+            Self::Io { source, .. } if source.kind() == io::ErrorKind::StorageFull => {
+                ErrorCode::StorageInsufficientSpace
+            }
             Self::Io { .. } => ErrorCode::StorageQueryFailed,
             Self::MediaRead(_) => ErrorCode::MediaReadFailed,
             Self::UnsupportedFormat => ErrorCode::MediaUnsupportedFormat,

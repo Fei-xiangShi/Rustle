@@ -16,6 +16,9 @@ impl App {
             Message::KeyPressed(key, modifiers) => {
                 // Escape key: dismiss topmost overlay if escape_close allows it
                 if *key == Key::Named(iced::keyboard::key::Named::Escape) && modifiers.is_empty() {
+                    if self.ui.context_menu.is_some() {
+                        return Some(Task::done(Message::CloseContextMenu));
+                    }
                     let can_dismiss = self
                         .ui
                         .overlay_stack
@@ -28,6 +31,15 @@ impl App {
                         return Some(Task::done(Message::DismissTopModal));
                     }
 
+                    if self.ui.queue_visible {
+                        return Some(Task::done(Message::ToggleQueue));
+                    }
+                    if !self.ui.playlist_page.selected.is_empty() {
+                        return Some(Task::done(Message::ClearSelection));
+                    }
+                    if self.ui.playlist_page.search_expanded && !self.ui.lyrics.is_open {
+                        return Some(Task::done(Message::TogglePlaylistSearch));
+                    }
                     if self.ui.sidebar_drawer_visible() {
                         return Some(Task::done(Message::CloseSidebarDrawer));
                     }
@@ -99,7 +111,21 @@ impl App {
                     });
 
                 action
-                    .map(|action| self.execute_action(action))
+                    .map(|action| {
+                        if !self.core.window_focused || self.core.is_window_hidden() {
+                            return self.execute_action(action);
+                        }
+                        iced_runtime::task::widget(
+                            iced::advanced::widget::operation::focusable::count(),
+                        )
+                        .map(move |count| {
+                            if count.focused.is_some() {
+                                Message::Noop
+                            } else {
+                                Message::ExecuteAction(action)
+                            }
+                        })
+                    })
                     .or_else(|| {
                         tracing::warn!(id, "Ignoring unknown global hotkey event");
                         Some(Task::none())

@@ -211,10 +211,11 @@ fn build_queue_item(
     is_current: bool,
     tokens: crate::ui::responsive::UiTokens,
 ) -> Element<'static, Message> {
-    let duration_secs = song.duration_secs as u64;
-    let mins = duration_secs / 60;
-    let secs = duration_secs % 60;
-    let duration_str = format!("{}:{:02}", mins, secs);
+    let duration_str = if song.duration_secs > 0 {
+        crate::utils::format_time(song.duration_secs as f32)
+    } else {
+        "–:––".to_owned()
+    };
 
     let indicator: Element<'static, Message> = if is_current {
         svg(svg::Handle::from_memory(icons::PLAYING.as_bytes()))

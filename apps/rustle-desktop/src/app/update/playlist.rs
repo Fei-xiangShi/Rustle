@@ -98,6 +98,69 @@ impl App {
     pub fn handle_playlist(&mut self, message: &Message) -> Option<Task<Message>> {
         let locale = self.core.locale;
         match message {
+            Message::ListModifiers(value) => {
+                self.ui.playlist_page.modifiers = *value;
+                Some(Task::none())
+            }
+            Message::ClearSelection => {
+                self.ui.playlist_page.selected.clear();
+                self.ui.playlist_page.anchor = None;
+                Some(Task::none())
+            }
+            Message::SongPressed(id) => {
+                let page = &mut self.ui.playlist_page;
+                if page.modifiers.command() || page.modifiers.shift() {
+                    page.select(*id);
+                    Some(Task::none())
+                } else {
+                    page.selected.clear();
+                    page.anchor = Some(*id);
+                    Some(self.update(Message::PlaySong(*id)))
+                }
+            }
+            Message::LocatePlaying => {
+                let page = &self.ui.playlist_page;
+                if let Some(song) = &self.playback.current_song
+                    && let Some(index) = page.visible_ids().iter().position(|id| *id == song.id)
+                {
+                    let mut list = page.scroll_state.borrow_mut();
+                    let offset =
+                        (index as f32 + 0.5) * list.item_height - list.viewport_height / 2.;
+                    list.jump_to(offset);
+                }
+                Some(Task::none())
+            }
+            Message::QueueSelection | Message::DownloadSelection => {
+                let page = &mut self.ui.playlist_page;
+                let ids: Vec<_> = page
+                    .visible_ids()
+                    .into_iter()
+                    .filter(|id| page.selected.contains(id))
+                    .collect();
+                page.selected.clear();
+                page.anchor = None;
+                if matches!(message, Message::QueueSelection) {
+                    return Some(self.insert_songs_next(&ids));
+                }
+                let items = ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.current_ncm_track(id.unsigned_abs())
+                            .map(|track| (track.id, crate::metadata::SongMetadata::from(track)))
+                    })
+                    .collect();
+                Some(Task::done(Message::DownloadEnqueue(items)))
+            }
+            Message::RetryDetail => {
+                let route = self.ui.current_route.clone();
+                if matches!(
+                    self.ui.playlist_page.load_state,
+                    super::page_loader::PlaylistLoadState::Loading
+                ) {
+                    return Some(Task::none());
+                }
+                Some(self.navigate_to_route(route, false))
+            }
             Message::OpenPlaylist(id) => {
                 let route = Route::Playlist(*id);
                 if self.ui.current_route != route {
@@ -239,12 +302,7 @@ impl App {
                 tracing::info!("Playlist view loaded: {}", view.name);
                 self.store_image_paths(payload.images.iter().cloned());
                 self.ui.playlist_page.current = Some(view.clone());
-                if matches!(
-                    self.ui.playlist_page.load_state,
-                    crate::app::update::page_loader::PlaylistLoadState::Loading
-                ) {
-                    self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.0);
-                }
+                self.ui.playlist_page.restore_scroll();
                 self.ui.playlist_page.load_state =
                     crate::app::update::page_loader::PlaylistLoadState::Ready;
                 Some(Task::none())
@@ -495,6 +553,9 @@ impl App {
             }
 
             Message::PlaylistSearchChanged(query) => {
+                self.ui.playlist_page.selected.clear();
+                self.ui.playlist_page.anchor = None;
+                self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.);
                 self.ui.playlist_page.search_query = query.clone();
                 Some(Task::none())
             }
@@ -502,17 +563,6 @@ impl App {
             Message::PlaylistSearchSubmit => {
                 // Search is already applied via filtering in view
                 // This just handles the Enter key press
-                Some(Task::none())
-            }
-
-            Message::PlaylistSearchBlur => {
-                // If search query is empty and input loses focus, collapse the search
-                if self.ui.playlist_page.search_query.is_empty()
-                    && self.ui.playlist_page.search_expanded
-                {
-                    self.ui.playlist_page.search_expanded = false;
-                    self.ui.playlist_page.search_animation.stop();
-                }
                 Some(Task::none())
             }
 

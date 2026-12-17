@@ -112,6 +112,8 @@ pub struct PlayerBarView<'a> {
     pub current_artists: &'a [ArtistSummary],
     pub is_playing: bool,
     pub position: f32,
+    pub retry: bool,
+    pub hover_seek: Option<f32>,
     pub duration_secs: f32,
     pub volume: f32,
     pub play_mode: PlayMode,
@@ -134,6 +136,8 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
         current_artists,
         is_playing,
         position,
+        retry,
+        hover_seek,
         duration_secs,
         volume,
         play_mode,
@@ -184,6 +188,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
             is_first_song,
             current_song_cover.as_ref(),
             current_quality.as_ref(),
+            retry,
             &current_time,
             &total_time,
             tokens,
@@ -194,15 +199,38 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
     .height(Fill);
 
     let progress_bar_height = tokens.size(8.0);
-    let top_progress = container(widgets::progress_slider::view(
-        position,
-        download_progress,
-        SliderSize::Edge,
-        progress_colors,
-        tokens,
-        Message::SeekPreview,
-        Message::SeekRelease,
-    ))
+    let top_progress = container(
+        responsive(move |size| {
+            let slider = widgets::progress_slider::view(
+                position,
+                download_progress,
+                SliderSize::Edge,
+                progress_colors,
+                tokens,
+                Message::SeekPreview,
+                Message::SeekRelease,
+            );
+            if duration_secs <= 0. {
+                return iced::widget::opaque(slider);
+            }
+            let area = iced::widget::mouse_area(slider)
+                .on_move(move |point| {
+                    Message::HoverSeek(Some((point.x / size.width.max(1.)).clamp(0., 1.)))
+                })
+                .on_exit(Message::HoverSeek(None));
+            iced::widget::tooltip(
+                area,
+                text(utils::format_time(
+                    hover_seek.unwrap_or(position) * duration_secs,
+                ))
+                .size(tokens.text(TextRole::Label)),
+                iced::widget::tooltip::Position::FollowCursor,
+            )
+            .padding(tokens.space(6.))
+            .into()
+        })
+        .height(progress_bar_height),
+    )
     .width(Fill)
     .height(progress_bar_height)
     .style(|theme| iced::widget::container::Style {
@@ -248,6 +276,7 @@ fn build_body(
     is_first_song: bool,
     current_song_cover: Option<&iced::widget::image::Handle>,
     current_quality: Option<&crate::app::ResolvedAudioQuality>,
+    retry: bool,
     current_time: &str,
     total_time: &str,
     tokens: UiTokens,
@@ -263,6 +292,26 @@ fn build_body(
         tokens,
     );
 
+    let song_info = if retry {
+        button(text(locale.get(Key::PlaybackRetry)).size(tokens.text(TextRole::Label)))
+            .style(button::secondary)
+            .on_press(Message::RetryPlayback)
+            .into()
+    } else if is_buffering || (!is_playing && current_song.is_some()) {
+        iced::widget::tooltip(
+            song_info,
+            text(locale.get(if is_buffering {
+                Key::BufferingAudio
+            } else {
+                Key::PlaybackPaused
+            }))
+            .size(tokens.text(TextRole::Label)),
+            iced::widget::tooltip::Position::Top,
+        )
+        .into()
+    } else {
+        song_info
+    };
     let left_section = container(song_info)
         .width(layout.left_width)
         .align_y(Alignment::Center)
@@ -456,16 +505,24 @@ fn build_song_info(
     if show_quality && let Some(quality) = current_quality {
         artist_items.push(Space::new().width(tokens.space(8.0)).into());
         artist_items.push(
-            text(locale.quality_badge(quality.actual))
-                .size(tokens.text(TextRole::Body))
-                .line_height(iced::widget::text::LineHeight::Relative(1.0))
-                .height(metadata_height)
-                .align_y(iced::alignment::Vertical::Center)
-                .wrapping(Wrapping::None)
-                .style(|_theme| text::Style {
-                    color: Some(theme::accent(_theme)),
-                })
-                .into(),
+            text(if quality.actual == quality.requested {
+                locale.quality_badge(quality.actual).to_owned()
+            } else {
+                format!(
+                    "{} → {}",
+                    locale.quality_badge(quality.requested),
+                    locale.quality_badge(quality.actual)
+                )
+            })
+            .size(tokens.text(TextRole::Body))
+            .line_height(iced::widget::text::LineHeight::Relative(1.0))
+            .height(metadata_height)
+            .align_y(iced::alignment::Vertical::Center)
+            .wrapping(Wrapping::None)
+            .style(|_theme| text::Style {
+                color: Some(theme::accent(_theme)),
+            })
+            .into(),
         );
     }
 
@@ -503,7 +560,14 @@ fn build_right_section(
 ) -> Element<'static, Message> {
     let volume_area: Element<'static, Message> = match volume_layout {
         VolumeLayout::Horizontal { width } => {
-            let volume_icon = volume_icon(tokens);
+            let volume_icon = iced::widget::tooltip(
+                button(volume_icon(tokens, volume))
+                    .padding(0)
+                    .style(button::text)
+                    .on_press(Message::ExecuteAction(crate::features::Action::VolumeMute)),
+                text(format!("{:.0}%", volume * 100.)).size(tokens.text(TextRole::Caption)),
+                iced::widget::tooltip::Position::Top,
+            );
             iced::widget::mouse_area(
                 row![
                     volume_icon,
@@ -524,7 +588,7 @@ fn build_right_section(
         VolumeLayout::Vertical => {
             let anchor = iced::widget::mouse_area(
                 widgets::hover_surface(
-                    container(volume_icon(tokens))
+                    container(volume_icon(tokens, volume))
                         .width(tokens.target(crate::ui::responsive::TargetRole::Icon))
                         .height(tokens.target(crate::ui::responsive::TargetRole::Icon))
                         .align_x(Alignment::Center)
@@ -544,15 +608,23 @@ fn build_right_section(
                 }),
             )
             .on_scroll(move |delta| Message::SetVolume(volume_after_scroll(volume, delta)))
+            .on_press(Message::ExecuteAction(crate::features::Action::VolumeMute))
             .interaction(mouse::Interaction::Pointer);
 
             let popup = iced::widget::mouse_area(
-                container(widgets::progress_slider::vertical_volume_slider(
-                    volume,
-                    tokens.size(VERTICAL_VOLUME_SLIDER_HEIGHT),
-                    tokens,
-                    Message::SetVolume,
-                ))
+                container(
+                    column![
+                        text(format!("{:.0}%", volume * 100.)).size(tokens.text(TextRole::Caption)),
+                        widgets::progress_slider::vertical_volume_slider(
+                            volume,
+                            tokens.size(VERTICAL_VOLUME_SLIDER_HEIGHT),
+                            tokens,
+                            Message::SetVolume,
+                        )
+                    ]
+                    .align_x(Alignment::Center)
+                    .spacing(tokens.space(5.)),
+                )
                 .padding(
                     Padding::new(tokens.space(10.0))
                         .left(tokens.space(12.0))
@@ -650,8 +722,13 @@ fn build_right_section(
         .into()
 }
 
-fn volume_icon(tokens: UiTokens) -> iced::widget::Svg<'static, iced::Theme> {
-    svg(svg::Handle::from_memory(icons::VOLUME.as_bytes()))
+fn volume_icon(tokens: UiTokens, volume: f32) -> iced::widget::Svg<'static, iced::Theme> {
+    let icon = if volume <= 0.0 {
+        icons::VOLUME_MUTED
+    } else {
+        icons::VOLUME
+    };
+    svg(svg::Handle::from_memory(icon.as_bytes()))
         .width(tokens.icon(IconRole::Large))
         .height(tokens.icon(IconRole::Large))
         .style(|theme, _status| svg::Style {

@@ -145,7 +145,17 @@ impl Database {
     }
 
     pub async fn remove_song_from_playlist(&self, playlist_id: i64, song_id: i64) -> Result<()> {
-        ops::remove_song_from_playlist(&self.pool, playlist_id, song_id).await
+        self.take_membership(playlist_id, song_id).await.map(|_| ())
+    }
+    pub async fn take_membership(
+        &self,
+        playlist_id: i64,
+        song_id: i64,
+    ) -> Result<Option<RemovedMembership>> {
+        ops::take_membership(&self.pool, playlist_id, song_id).await
+    }
+    pub async fn restore_membership(&self, removed: RemovedMembership) -> Result<bool> {
+        ops::restore_membership(&self.pool, removed).await
     }
 
     pub async fn delete_playlist(&self, id: i64) -> Result<()> {

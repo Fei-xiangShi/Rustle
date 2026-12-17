@@ -83,12 +83,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     } else {
         None
     });
-    let back_btn = tooltip(
-        animated_nav_button(back_button.into(), can_go_back, control_radius),
-        text(locale.get(Key::Back)).size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let back_btn = animated_nav_button(back_button.into(), can_go_back, control_radius);
 
     let forward_button = button(widgets::centered_button_content(
         svg(svg::Handle::from_memory(FORWARD_ICON.as_bytes()))
@@ -113,12 +108,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     } else {
         None
     });
-    let forward_btn = tooltip(
-        animated_nav_button(forward_button.into(), can_go_forward, control_radius),
-        text(locale.get(Key::Forward)).size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let forward_btn = animated_nav_button(forward_button.into(), can_go_forward, control_radius);
 
     // Keep back and forward as separate circular controls.
     let nav_buttons = container(
@@ -255,12 +245,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     .padding(0)
     .style(move |theme, status| window_button_style(theme, status, control_radius))
     .on_press(Message::OpenSettings);
-    let settings_btn = tooltip(
-        animated_window_button(settings_button.into(), control_radius),
-        text(locale.get(Key::Settings)).size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let settings_btn = animated_window_button(settings_button.into(), control_radius);
 
     let minimize_button = button(widgets::centered_button_content(
         svg(svg::Handle::from_memory(MINIMIZE_ICON.as_bytes()))
@@ -276,12 +261,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     .padding(0)
     .style(move |theme, status| window_button_style(theme, status, control_radius))
     .on_press(Message::WindowMinimize);
-    let minimize_btn = tooltip(
-        animated_window_button(minimize_button.into(), control_radius),
-        text(locale.get(Key::Minimize)).size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let minimize_btn = animated_window_button(minimize_button.into(), control_radius);
 
     let maximize_button = button(widgets::centered_button_content(
         svg(svg::Handle::from_memory(
@@ -299,17 +279,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     .padding(0)
     .style(move |theme, status| window_button_style(theme, status, control_radius))
     .on_press(Message::WindowMaximize);
-    let maximize_btn = tooltip(
-        animated_window_button(maximize_button.into(), control_radius),
-        text(locale.get(if is_maximized {
-            Key::Restore
-        } else {
-            Key::Maximize
-        }))
-        .size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let maximize_btn = animated_window_button(maximize_button.into(), control_radius);
 
     let close_button = button(widgets::centered_button_content(
         svg(svg::Handle::from_memory(CLOSE_ICON.as_bytes()))
@@ -325,12 +295,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     .padding(0)
     .style(move |theme, status| close_button_style(theme, status, control_radius))
     .on_press(Message::RequestClose);
-    let close_btn = tooltip(
-        animated_close_button(close_button.into(), control_radius),
-        text(locale.get(Key::Close)).size(tokens.text(TextRole::Caption)),
-        tooltip::Position::Bottom,
-    )
-    .padding(tokens.space(5.0));
+    let close_btn = animated_close_button(close_button.into(), control_radius);
 
     // Search bar (left, after nav buttons)
     let desktop_search_bar = search_bar::view(

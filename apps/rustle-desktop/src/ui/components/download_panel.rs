@@ -41,6 +41,49 @@ pub fn download_panel(
     let active_count = manager.active.len() + manager.pending.len();
     let completed_count = manager.completed.len();
     let failed_count = manager.failed.len();
+    let mut controls = row![].spacing(tokens.space(10.)).align_y(Alignment::Center);
+    if active_count > 0 {
+        controls = controls.push(
+            button(
+                text(locale.get(if manager.paused() {
+                    Key::ResumeAll
+                } else {
+                    Key::PauseAll
+                }))
+                .size(tokens.text(TextRole::Label)),
+            )
+            .style(button::secondary)
+            .on_press(Message::ToggleDownloads),
+        );
+    }
+    if failed_count > 0 {
+        controls = controls.push(
+            button(text(locale.get(Key::RetryAll)).size(tokens.text(TextRole::Label)))
+                .style(button::secondary)
+                .on_press(Message::RetryDownloads),
+        );
+    }
+    let done = manager.finished + manager.errors;
+    let mut header = header;
+    if done + active_count > 0 {
+        header = header.push(
+            text(format!(
+                "{}/{}    {} {} · {} {} · {} {}",
+                done,
+                done + active_count,
+                locale.get(Key::DownloadCompleted),
+                manager.finished,
+                locale.get(Key::DownloadFailed),
+                manager.errors,
+                locale.get(Key::Skipped),
+                manager.skipped
+            ))
+            .size(tokens.text(TextRole::Caption)),
+        );
+    }
+    if active_count + failed_count > 0 {
+        header = header.push(controls);
+    }
     let tab_active = make_tab_button(
         format!("{} ({})", locale.get(Key::DownloadActive), active_count),
         tab == DownloadTab::Active,
@@ -351,6 +394,18 @@ fn build_active_card(
         Space::new().height(tokens.space(4.0)),
     ]
     .spacing(tokens.space(2.0));
+    let progress_info = if let Some(seconds) = task.eta {
+        progress_info.push(
+            text(format!(
+                "{} {}",
+                locale.get(Key::RemainingTime),
+                crate::utils::format_time(seconds as f32)
+            ))
+            .size(tokens.text(TextRole::Caption)),
+        )
+    } else {
+        progress_info
+    };
     let progress_info = if task.file_size == 0 {
         progress_info
     } else {
@@ -487,7 +542,11 @@ fn build_completed_card(
     let title = locale.track_title(&task.metadata.title).to_owned();
     let artist = locale.track_artist(&task.metadata.artist).to_owned();
     let quality = task.quality;
-    let size_str = format_size(task.file_size);
+    let size_str = if task.missing {
+        locale.get(Key::MissingFile).into()
+    } else {
+        format_size(task.file_size)
+    };
     let song_id = task.song_id;
     let downloaded_time = task
         .downloaded_at
@@ -540,21 +599,39 @@ fn build_completed_card(
     .spacing(tokens.space(8.0))
     .align_y(Alignment::Center);
 
-    // Action buttons using SVG icons
-    let actions = row![
-        svg_btn(crate::ui::icons::PLAY, Message::PlaySong(song_id), tokens),
-        svg_btn(
-            crate::ui::icons::EDIT,
-            Message::EditSongTags(song_id),
-            tokens
-        ),
-        svg_btn(
-            crate::ui::icons::TRASH,
-            Message::DeleteDownloadHistory(song_id),
-            tokens,
-        ),
-    ]
-    .spacing(tokens.space(4.0));
+    let actions = if task.missing {
+        row![
+            button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
+                .style(button::secondary)
+                .on_press_maybe((task.ncm_id > 0).then_some(Message::DownloadSong(song_id)))
+        ]
+    } else {
+        row![
+            svg_btn(crate::ui::icons::PLAY, Message::PlaySong(song_id), tokens),
+            svg_btn(
+                crate::ui::icons::EDIT,
+                Message::EditSongTags(song_id),
+                tokens
+            ),
+            svg_btn(
+                crate::ui::icons::FOLDER,
+                Message::RevealDownload(song_id),
+                tokens
+            )
+        ]
+    };
+    let actions = actions
+        .push(iced::widget::tooltip(
+            svg_btn(
+                crate::ui::icons::TRASH,
+                Message::DeleteDownloadHistory(song_id),
+                tokens,
+            ),
+            text(locale.get(Key::RemoveHistory)).size(tokens.text(TextRole::Caption)),
+            iced::widget::tooltip::Position::Top,
+        ))
+        .spacing(tokens.space(4.))
+        .align_y(Alignment::Center);
 
     let (cover_kind, cover_id) = (ImageKind::SongCover, task.ncm_id);
     let cover = download_cover(image_state.get(cover_kind, cover_id), cover_kind, tokens);

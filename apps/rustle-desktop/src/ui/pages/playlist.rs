@@ -150,6 +150,8 @@ pub enum ArtistPageTab {
 pub type PlaylistSongView = SongItem;
 
 pub struct DetailPageView<'a> {
+    pub selected: &'a HashSet<i64>,
+    pub loading: bool,
     pub detail: &'a PlaylistView,
     pub image_state: &'a ImageState,
     pub song_animations: &'a crate::ui::animation::HoverAnimations<i64>,
@@ -175,6 +177,8 @@ pub fn view<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
 
 fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
     let DetailPageView {
+        selected,
+        loading,
         detail: playlist,
         image_state,
         song_animations,
@@ -192,6 +196,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         gradient_progress,
         context,
     } = view;
+    let tokens = context.tokens;
     let controls = build_controls(DetailControls {
         playlist,
         icon_animations,
@@ -233,7 +238,54 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
     let song_list_header = playlist_view::build_header(locale, columns, context);
 
     // Use virtual list for song rows
+    let selectable = playlist.kind != DetailPageKind::Podcast;
+    let action = |key, message| {
+        button(text(locale.get(key)).size(tokens.text(TextRole::Label)))
+            .padding(tokens.space(6.))
+            .on_press(message)
+            .style(button::secondary)
+    };
+    let mut tools = row![].align_y(Alignment::Center).spacing(tokens.space(8.));
+    if !selected.is_empty() {
+        tools = tools
+            .push(text(selected.len().to_string()).size(tokens.text(TextRole::Label)))
+            .push(action(Key::ContextMenuPlayNext, Message::QueueSelection));
+        if !playlist.is_local && selected.iter().all(|id| *id < 0) {
+            tools = tools.push(action(
+                Key::DownloadPlaylistConfirmBtn,
+                Message::DownloadSelection,
+            ));
+        }
+        tools = tools.push(action(Key::Cancel, Message::ClearSelection));
+    } else if current_playing_id.is_some_and(|id| playlist.songs.iter().any(|song| song.id == id))
+        && search_query.is_empty()
+    {
+        tools = tools.push(action(Key::LocatePlaying, Message::LocatePlaying));
+    }
+    if matches!(
+        playlist.total_duration,
+        DetailSummary::Error(Key::PodcastLogin)
+    ) {
+        tools = tools.push(action(Key::ClickToLogin, Message::ToggleLoginPopup));
+    } else if matches!(
+        playlist.total_duration,
+        DetailSummary::Failed(_) | DetailSummary::EpisodesFailed(_) | DetailSummary::Error(_)
+    ) {
+        tools = tools.push(action(Key::DownloadRetry, Message::RetryDetail));
+    } else if playlist.songs.is_empty() {
+        tools = tools.push(
+            text(locale.get(if loading {
+                Key::Loading
+            } else {
+                Key::PlaylistNoSongs
+            }))
+            .size(tokens.text(TextRole::Label)),
+        );
+    } else if filtered_indices.as_ref().is_some_and(Vec::is_empty) {
+        tools = tools.push(action(Key::Cancel, Message::TogglePlaylistSearch));
+    }
     let song_list = playlist_view::build_list(playlist_view::SongListView {
+        selected: selectable.then_some(selected),
         locale,
         songs: &playlist.songs,
         filtered_indices,
@@ -246,7 +298,20 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         context,
     });
 
-    let content = column![gradient_section, song_list_header, song_list,]
+    let header_slot = if selected.is_empty() {
+        column![
+            container(tools).padding([0., tokens.space(16.)]),
+            song_list_header
+        ]
+    } else {
+        column![
+            container(tools)
+                .height(tokens.size(54.))
+                .align_y(Alignment::Center)
+                .padding([0., tokens.space(16.)])
+        ]
+    };
+    let content = column![gradient_section, header_slot, song_list,]
         .spacing(0)
         .width(Fill);
 
@@ -1283,8 +1348,7 @@ pub(crate) fn build_controls<'a>(view: DetailControls<'a>) -> Element<'a, Messag
         .padding(0)
         .on_press(Message::TogglePlaylistSearch);
 
-        // Text input - only show when animation is far enough
-        let input_element: Element<'a, Message> = if search_progress > 0.3 {
+        let input_element: Element<'a, Message> = if search_expanded {
             text_input("", search_query_owned)
                 .id(iced::widget::Id::new("playlist_search_input"))
                 .on_input(Message::PlaylistSearchChanged)
@@ -1337,10 +1401,7 @@ pub(crate) fn build_controls<'a>(view: DetailControls<'a>) -> Element<'a, Messag
                 ..Default::default()
             });
 
-        // Wrap in mouse_area to detect when mouse leaves - triggers blur check
-        mouse_area(search_container)
-            .on_exit(Message::PlaylistSearchBlur)
-            .into()
+        search_container.into()
     } else {
         // Collapsed - just show search button
         mouse_area(

@@ -142,6 +142,7 @@ fn view_for_context<'a>(
                     let columns = PlaylistColumns::online().for_context(context);
                     let table_header = playlist_view::build_header(locale, columns, context);
                     let virtual_list = playlist_view::build_search_list(SongListView {
+                        selected: None,
                         locale,
                         songs: &state.song_views,
                         filtered_indices: None,

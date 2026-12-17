@@ -45,23 +45,16 @@ pub fn view<'a>(
             image_state,
             locale,
             Key::DiscoverRecommended,
-            &state.recommended_playlists,
             context,
         ),
-        DiscoverViewMode::AllHot => view_all_playlists(
-            state,
-            image_state,
-            locale,
-            Key::DiscoverHot,
-            &state.hot_playlists,
-            context,
-        ),
+        DiscoverViewMode::AllHot => {
+            view_all_playlists(state, image_state, locale, Key::DiscoverHot, context)
+        }
         DiscoverViewMode::AllOfficial => view_all_playlists(
             state,
             image_state,
             locale,
             Key::DiscoverOfficialPicks,
-            &state.official_playlists,
             context,
         ),
     }
@@ -99,11 +92,12 @@ fn view_overview<'a>(
             tokens,
         ),
         Space::new().height(tokens.space(16.0)),
-        playlist_grid::view_single_row(
-            &state.recommended_playlists,
+        section_body(
+            state,
             image_state,
-            &state.card_animations,
-            context,
+            locale,
+            DiscoverViewMode::AllRecommended,
+            context
         ),
         Space::new().height(tokens.space(40.0)),
         section_header::view(
@@ -113,11 +107,12 @@ fn view_overview<'a>(
             tokens,
         ),
         Space::new().height(tokens.space(16.0)),
-        playlist_grid::view_single_row(
-            &state.hot_playlists,
+        section_body(
+            state,
             image_state,
-            &state.card_animations,
-            context,
+            locale,
+            DiscoverViewMode::AllHot,
+            context
         ),
         Space::new().height(tokens.space(40.0)),
         section_header::view(
@@ -127,11 +122,12 @@ fn view_overview<'a>(
             tokens,
         ),
         Space::new().height(tokens.space(16.0)),
-        playlist_grid::view_single_row(
-            &state.official_playlists,
+        section_body(
+            state,
             image_state,
-            &state.card_animations,
-            context,
+            locale,
+            DiscoverViewMode::AllOfficial,
+            context
         ),
         Space::new().height(tokens.space(40.0)),
     ]
@@ -260,12 +256,73 @@ fn feature_cards_fit(available_width: f32, context: ResponsiveContext) -> bool {
     calculate_grid_columns_clamped(available_width, metrics.width, metrics.gap, 3) == 3
 }
 
+fn section_body<'a>(
+    state: &'a DiscoverPageState,
+    images: &'a ImageState,
+    locale: Locale,
+    section: DiscoverViewMode,
+    context: ResponsiveContext,
+) -> Element<'a, Message> {
+    use DiscoverViewMode::*;
+    let tokens = context.tokens;
+    let (items, loading) = match section {
+        AllRecommended => (&state.recommended_playlists, state.recommended_loading),
+        AllHot => (&state.hot_playlists, state.hot_loading),
+        AllOfficial => (&state.official_playlists, state.official_loading),
+        Overview => return Space::new().into(),
+    };
+    let mut body = column![].spacing(tokens.space(12.));
+    if section == AllRecommended && state.guest {
+        return iced::widget::button(
+            text(locale.get(Key::ClickToLogin)).size(tokens.text(TextRole::Label)),
+        )
+        .on_press(Message::ToggleLoginPopup)
+        .style(iced::widget::button::secondary)
+        .into();
+    }
+    if state.failed_sections.contains(&section) {
+        body = body.push(
+            iced::widget::button(
+                text(locale.get(Key::OfflineNotice)).size(tokens.text(TextRole::Label)),
+            )
+            .style(iced::widget::button::secondary)
+            .on_press_maybe(
+                (!state.hot_loading && !state.official_loading && !state.recommended_loading)
+                    .then_some(Message::RetryDiscover),
+            ),
+        );
+    } else if items.is_empty() && loading {
+        return row((0..3).map(|_| {
+            container(Space::new().height(tokens.size(108.)))
+                .width(Fill)
+                .style(|theme| container::Style {
+                    background: Some(theme::surface_container(theme).into()),
+                    ..Default::default()
+                })
+                .into()
+        }))
+        .spacing(tokens.space(16.))
+        .into();
+    } else if items.is_empty() {
+        return text(locale.get(Key::ProfileNoPlaylists))
+            .size(tokens.text(TextRole::Label))
+            .into();
+    }
+    if !items.is_empty() {
+        body = body.push(if state.view_mode == Overview {
+            playlist_grid::view_single_row(items, images, &state.card_animations, context)
+        } else {
+            playlist_grid::view(items, images, &state.card_animations, None, context)
+        });
+    }
+    body.into()
+}
+
 fn view_all_playlists<'a>(
     state: &'a DiscoverPageState,
     image_state: &'a ImageState,
     locale: Locale,
     title: Key,
-    playlists: &'a [crate::api::PlaylistSummary],
     context: ResponsiveContext,
 ) -> Element<'a, Message> {
     let tokens = context.tokens;
@@ -273,13 +330,7 @@ fn view_all_playlists<'a>(
         Space::new().height(top_bar_height(&context) + tokens.space(4.0)),
         text(locale.get(title)).size(tokens.text(TextRole::Title)),
         Space::new().height(tokens.space(24.0)),
-        playlist_grid::view(
-            playlists,
-            image_state,
-            &state.card_animations,
-            None,
-            context,
-        ),
+        section_body(state, image_state, locale, state.view_mode, context),
         Space::new().height(tokens.space(40.0)),
     ]
     .padding(page_padding(tokens));

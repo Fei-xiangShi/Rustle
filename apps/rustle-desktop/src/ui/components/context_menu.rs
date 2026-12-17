@@ -183,10 +183,15 @@ pub fn view(
     ));
 
     let panel = container(
-        column(items)
-            .spacing(0)
-            .padding(tokens.space(PANEL_PADDING)),
+        iced::widget::scrollable(
+            column(items)
+                .spacing(0)
+                .padding(tokens.space(PANEL_PADDING)),
+        )
+        .height(Length::Shrink)
+        .width(Length::Fill),
     )
+    .height(Length::Shrink.max(menu_height))
     .width(menu_width)
     .style(move |t| container::Style {
         background: Some(Background::Color(glass(t))),
@@ -339,8 +344,7 @@ fn divider_padding(tokens: crate::ui::responsive::UiTokens) -> Padding {
 // ── Theme-aware helpers ────────────────────────────
 
 fn glass(t: &iced::Theme) -> Color {
-    let s = theme::surface(t);
-    rustle_ui::color::with_alpha(s, 0.92)
+    theme::opaque_color(theme::surface(t))
 }
 
 fn glass_border(t: &iced::Theme) -> Color {

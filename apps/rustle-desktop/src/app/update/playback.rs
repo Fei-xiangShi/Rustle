@@ -47,6 +47,30 @@ impl App {
         match message {
             Message::PlaySong(id) => {
                 tracing::info!("Playing song id: {}", id);
+                if matches!(self.ui.current_route, crate::app::Route::Downloads)
+                    && let Some(song) = self.core.download_manager.local_song(*id)
+                {
+                    let existing =
+                        self.playback.queue.iter().position(|entry| {
+                            entry.file_path == song.file_path || entry.id == song.id
+                        });
+                    let index = if let Some(index) = existing {
+                        if let Some(entry) = self.playback.queue.get_mut(index) {
+                            entry.file_path = song.file_path;
+                            entry.is_missing = false;
+                        }
+                        index
+                    } else {
+                        self.clear_shuffle_cache();
+                        self.playback.queue.push(song);
+                        self.persist_queue_snapshot();
+                        self.playback.queue.len() - 1
+                    };
+                    self.playback
+                        .queue
+                        .set_origin(index, PlaybackOrigin::Normal);
+                    return Some(self.play_song_at_index(index));
+                }
                 // Find song in queue or add it
                 if let Some(idx) = self.playback.queue.iter().position(|s| s.id == *id) {
                     self.playback.queue.set_origin(idx, PlaybackOrigin::Normal);
@@ -124,6 +148,19 @@ impl App {
 
             Message::PrevSong => Some(self.play_prev_song()),
 
+            Message::HoverSeek(value) => {
+                self.ui.hover_seek = *value;
+                Some(Task::none())
+            }
+            Message::RetryPlayback => {
+                let entry = self.playback.retry_entry.take();
+                self.playback.consecutive_failures = 0;
+                Some(
+                    entry
+                        .and_then(|entry| self.playback.queue.index_of(entry))
+                        .map_or_else(Task::none, |index| self.play_song_at_index(index)),
+                )
+            }
             Message::SeekPreview(position) => {
                 self.ui.seek_preview_position = Some(*position);
                 Some(Task::none())

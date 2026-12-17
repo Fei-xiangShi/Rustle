@@ -162,6 +162,11 @@ impl App {
                 if let Some(playlist) = &self.ui.playlist_page.current {
                     pages::playlist::view(pages::playlist::DetailPageView {
                         detail: playlist,
+                        selected: &self.ui.playlist_page.selected,
+                        loading: matches!(
+                            self.ui.playlist_page.load_state,
+                            super::update::page_loader::PlaylistLoadState::Loading
+                        ),
                         image_state: &self.ui.image_state,
                         song_animations: &self.ui.playlist_page.song_animations,
                         icon_animations: &self.ui.playlist_page.icon_animations,
@@ -201,6 +206,11 @@ impl App {
                 if let Some(playlist) = &self.ui.playlist_page.current {
                     pages::artist::view(pages::playlist::DetailPageView {
                         detail: playlist,
+                        selected: &self.ui.playlist_page.selected,
+                        loading: matches!(
+                            self.ui.playlist_page.load_state,
+                            super::update::page_loader::PlaylistLoadState::Loading
+                        ),
                         image_state: &self.ui.image_state,
                         song_animations: &self.ui.playlist_page.song_animations,
                         icon_animations: &self.ui.playlist_page.icon_animations,
@@ -320,12 +330,7 @@ impl App {
                     .as_ref()
                     .map(|s| s.position_secs as f32)
                     .unwrap_or(0.0);
-                let saved_vol = self
-                    .playback
-                    .saved_state
-                    .as_ref()
-                    .map(|s| s.volume as f32)
-                    .unwrap_or(1.0);
+                let saved_vol = runtime.info.volume;
                 let song_duration = self
                     .playback
                     .current_song
@@ -384,7 +389,16 @@ impl App {
             current_artists: &self.playback.current_artists,
             is_playing,
             position: display_position,
-            duration_secs: duration,
+            hover_seek: self.ui.seek_preview_position.or(self.ui.hover_seek),
+            retry: self
+                .playback
+                .retry_entry
+                .is_some_and(|entry| self.playback.queue.index_of(entry).is_some()),
+            duration_secs: if self.playback.current_song.is_some() {
+                duration
+            } else {
+                0.
+            },
             volume,
             play_mode: self.core.settings.play_mode,
             current_favorite,
@@ -479,11 +493,22 @@ impl App {
         // Build overlays - always use consistent stack structure to preserve scroll
 
         // Toast overlay (empty space if not visible)
-        // Intentionally pointer-transparent: notifications should not disturb controls beneath.
         let toast_overlay: Element<'_, Message> = if self.ui.toast_visible {
             if let Some(toast) = &self.ui.toast {
                 let toast_widget = widgets::view_toast(toast, context.tokens);
-                container(toast_widget)
+                let mut notice = row![toast_widget]
+                    .align_y(Alignment::Center)
+                    .spacing(context.tokens.space(6.));
+                if self.ui.undo_removal.is_some() {
+                    notice = notice.push(
+                        button(
+                            text(self.core.locale.get(crate::i18n::Key::Undo))
+                                .size(context.tokens.text(TextRole::Label)),
+                        )
+                        .on_press(Message::UndoRemoval(self.ui.toast_generation)),
+                    );
+                }
+                container(notice)
                     .width(Fill)
                     .padding(context.tokens.space(20.0))
                     .align_x(Alignment::Center)
@@ -541,7 +566,9 @@ impl App {
                                                 locale
                                                     .get(crate::i18n::Key::SongEditSave)
                                                     .to_string(),
-                                                Message::SaveSongEdits(edit.song_id),
+                                                (!edit.saving && edit.numbers().is_ok()).then_some(
+                                                    Message::SaveSongEdits(edit.song_id),
+                                                ),
                                                 context,
                                             ),
                                         ],
@@ -648,7 +675,7 @@ impl App {
                                             cancel_btn(locale, context),
                                             accent_btn(
                                                 confirm_label,
-                                                Message::ConfirmDownloadPlaylist,
+                                                Some(Message::ConfirmDownloadPlaylist),
                                                 context,
                                             ),
                                         ],
@@ -891,12 +918,12 @@ impl App {
             main_layout,
             sidebar_drawer_overlay,
             lyrics_overlay,
-            toast_overlay,
             login_popup_overlay,
             modal_slot(0, context),
             modal_slot(1, context),
             modal_slot(2, context),
             context_menu_overlay,
+            toast_overlay,
             resize_handles,
         ]
         .width(Fill)
@@ -1078,10 +1105,11 @@ fn minimize_btn(
 
 fn accent_btn(
     label: String,
-    msg: Message,
+    msg: Option<Message>,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     let tokens = context.tokens;
+    let enabled = msg.is_some();
     let button = button(text(label).size(tokens.text(TextRole::BodyLarge)))
         .height(tokens.target(TargetRole::Control))
         .padding([tokens.space(8.0), tokens.space(20.0)])
@@ -1090,14 +1118,14 @@ fn accent_btn(
             text_color: theme::on_accent(_theme),
             ..Default::default()
         })
-        .on_press(msg);
+        .on_press_maybe(msg);
     widgets::hover_surface(button)
         .style(move |_theme, progress| container::Style {
-            background: Some(iced::Background::Color(theme::lerp_color(
-                theme::accent(_theme),
-                theme::accent_hover(_theme),
-                progress,
-            ))),
+            background: Some(iced::Background::Color(if !enabled {
+                theme::disabled(_theme)
+            } else {
+                theme::lerp_color(theme::accent(_theme), theme::accent_hover(_theme), progress)
+            })),
             border: iced::Border {
                 radius: tokens.radius(RadiusRole::Medium).into(),
                 ..Default::default()

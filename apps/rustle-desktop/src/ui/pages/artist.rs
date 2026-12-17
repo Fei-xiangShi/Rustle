@@ -41,6 +41,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
         gradient_source,
         gradient_progress,
         context,
+        ..
     } = view;
     let controls = playlist::build_controls(playlist::DetailControls {
         playlist: artist,
@@ -82,6 +83,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
             let columns = PlaylistColumns::online().for_context(context);
             let song_list_header = playlist_view::build_header(locale, columns, context);
             let song_list = playlist_view::build_list(playlist_view::SongListView {
+                selected: None,
                 locale,
                 songs: &artist.songs,
                 filtered_indices,

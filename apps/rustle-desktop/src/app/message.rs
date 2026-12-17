@@ -271,8 +271,24 @@ pub enum Message {
     ShowWarningToast(String),
     /// Show error toast notification
     ShowErrorToast(String),
-    /// Hide toast notification
-    HideToast,
+    ToggleDownloads,
+    RetryDownloads,
+    RevealDownload(i64),
+    DownloadFilesChecked(Vec<(i64, std::path::PathBuf, bool)>),
+    HoverSeek(Option<f32>),
+    RetryPlayback,
+    RetryDiscover,
+    DiscoverFailed(u64, crate::app::DiscoverViewMode),
+    RetryDetail,
+    SongPressed(i64),
+    ListModifiers(iced::keyboard::Modifiers),
+    LocatePlaying,
+    QueueSelection,
+    DownloadSelection,
+    ClearSelection,
+    SongRemoved(crate::database::RemovedMembership),
+    UndoRemoval(u64),
+    HideToast(u64),
     /// Local import playlist has been created and scanning can begin.
     ImportPlaylistPrepared(Result<(std::path::PathBuf, i64), String>),
 
@@ -321,8 +337,6 @@ pub enum Message {
     PlaylistSearchChanged(String),
     /// Submit playlist search (Enter key)
     PlaylistSearchSubmit,
-    /// Playlist search input lost focus
-    PlaylistSearchBlur,
     /// Toggle playlist description expand/collapse
     ToggleDescriptionExpand,
 
@@ -1130,7 +1144,24 @@ impl std::fmt::Debug for Message {
             Self::ShowSuccessToast(_) => simple!("ShowSuccessToast"),
             Self::ShowWarningToast(_) => simple!("ShowWarningToast"),
             Self::ShowErrorToast(_) => simple!("ShowErrorToast"),
-            Self::HideToast => simple!("HideToast"),
+            Self::ToggleDownloads => simple!("ToggleDownloads"),
+            Self::RetryDownloads => simple!("RetryDownloads"),
+            Self::RevealDownload(..) => simple!("RevealDownload"),
+            Self::DownloadFilesChecked(..) => simple!("DownloadFilesChecked"),
+            Self::HoverSeek(..) => simple!("HoverSeek"),
+            Self::RetryPlayback => simple!("RetryPlayback"),
+            Self::RetryDiscover => simple!("RetryDiscover"),
+            Self::DiscoverFailed(..) => simple!("DiscoverFailed"),
+            Self::RetryDetail => simple!("RetryDetail"),
+            Self::SongPressed(..) => simple!("SongPressed"),
+            Self::ListModifiers(..) => simple!("ListModifiers"),
+            Self::LocatePlaying => simple!("LocatePlaying"),
+            Self::QueueSelection => simple!("QueueSelection"),
+            Self::DownloadSelection => simple!("DownloadSelection"),
+            Self::ClearSelection => simple!("ClearSelection"),
+            Self::SongRemoved(..) => simple!("SongRemoved"),
+            Self::UndoRemoval(..) => simple!("UndoRemoval"),
+            Self::HideToast(..) => simple!("HideToast"),
             Self::ImportPlaylistPrepared(result) => {
                 simple!("ImportPlaylistPrepared", "success={}", result.is_ok())
             }
@@ -1151,7 +1182,6 @@ impl std::fmt::Debug for Message {
             Self::TogglePlaylistSearch => simple!("TogglePlaylistSearch"),
             Self::PlaylistSearchChanged(_) => simple!("PlaylistSearchChanged"),
             Self::PlaylistSearchSubmit => simple!("PlaylistSearchSubmit"),
-            Self::PlaylistSearchBlur => simple!("PlaylistSearchBlur"),
             Self::ToggleDescriptionExpand => simple!("ToggleDescriptionExpand"),
 
             // Edit dialog
