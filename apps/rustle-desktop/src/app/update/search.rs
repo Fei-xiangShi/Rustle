@@ -19,6 +19,7 @@ impl App {
 
     /// Handle search-related messages
     pub fn handle_search(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::SearchChanged(query) => {
                 self.ui.search_query = query.clone();
@@ -206,7 +207,9 @@ impl App {
                 self.ui.search.loading = false;
                 self.ui.search.error = Some(error.error.clone());
                 tracing::error!("Search failed: {}", error.error);
-                Some(Self::toast_error(format!("搜索失败: {}", error.error)))
+                Some(Self::toast_error(
+                    locale.search_error(locale.error_summary(&error.error)),
+                ))
             }
 
             Message::SearchPageInputChanged(value) => {
@@ -219,10 +222,7 @@ impl App {
                 let total = self.ui.search.total_count.div_ceil(PAGE_SIZE);
                 let Some(page) = parse_page_jump(&self.ui.search.page_input, total) else {
                     self.ui.search.page_input = (self.ui.search.current_page + 1).to_string();
-                    return Some(Self::toast_warning(format!(
-                        "请输入 1–{} 之间的页码",
-                        total.max(1)
-                    )));
+                    return Some(Self::toast_warning(locale.page_range(total.max(1))));
                 };
                 self.ui.search.page_input = (page + 1).to_string();
                 Some(
@@ -328,7 +328,42 @@ impl App {
 
         let client = client.clone();
         let search_type = tab.to_search_type();
-        let offset = page * PAGE_SIZE;
+        if tab == SearchTab::Songs
+            && let Some(id) = keyword
+                .strip_prefix("rustle://song/")
+                .and_then(|raw| raw.parse::<u64>().ok())
+        {
+            let context = SearchRequestContext {
+                generation,
+                keyword,
+                tab,
+                page,
+            };
+            return Task::perform(
+                async move { client.track_detail(&[id]).await },
+                move |result| match result {
+                    Ok(mut tracks) => {
+                        tracks.retain(|track| track.id == id);
+                        tracks.truncate(1);
+                        Message::SearchResultsLoaded(SearchResultsPayload {
+                            context,
+                            total_count: tracks.len() as u32,
+                            tracks,
+                            albums: vec![],
+                            artists: vec![],
+                            playlists: vec![],
+                            videos: vec![],
+                            radios: vec![],
+                        })
+                    }
+                    Err(error) => Message::SearchFailed(SearchErrorPayload {
+                        context,
+                        error: error.into(),
+                    }),
+                },
+            );
+        }
+        let offset = page.saturating_mul(PAGE_SIZE);
 
         Task::perform(
             async move {
@@ -427,6 +462,7 @@ impl App {
     }
 
     fn pick_search_suggestion(&mut self, index: usize) -> Task<Message> {
+        let locale = self.core.locale;
         if !self.ui.search.suggestions.open {
             return Task::none();
         }
@@ -450,9 +486,10 @@ impl App {
                             tracks.truncate(1);
                             Message::PlaybackSelectionLoaded(selection, tracks)
                         }
-                        Err(error) => {
-                            Message::PlaybackSelectionFailed(selection, error.to_string())
-                        }
+                        Err(error) => Message::PlaybackSelectionFailed(
+                            selection,
+                            locale.error_summary(&error.into()).to_owned(),
+                        ),
                     },
                 )
             }

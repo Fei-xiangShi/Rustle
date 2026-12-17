@@ -44,7 +44,9 @@ impl App {
         self.reset_route_transient_state();
 
         if previous_route != *route {
-            self.ui.playlist_page.cancel_podcast_request();
+            self.ui.playlist_page.advance_load_generation();
+            self.ui.playlist_page.load_state = super::page_loader::PlaylistLoadState::Idle;
+            self.ui.playlist_page.current = None;
             self.ui.image_state.cancel_pending_and_inflight();
             self.ui.smooth_scroll.cancel_all();
 
@@ -202,12 +204,13 @@ impl App {
             Route::Album(id) => self.open_album_route(*id),
             Route::Podcast(id) => self.open_podcast_route(*id),
             Route::RecentlyPlayed => {
+                let generation = self.ui.playlist_page.ncm_load_generation;
                 if let Some(db) = &self.core.db {
                     let db = db.clone();
                     Task::perform(
                         async move {
                             match db.get_recently_played(200).await {
-                                Ok(songs) => Message::RecentlyPlayedLoaded(songs),
+                                Ok(songs) => Message::RecentlyPlayedLoaded(generation, songs),
                                 Err(e) => {
                                     tracing::error!("Failed to load recently played: {}", e);
                                     Message::Noop

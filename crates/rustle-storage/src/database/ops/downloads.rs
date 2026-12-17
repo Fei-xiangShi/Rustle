@@ -7,6 +7,19 @@ pub async fn insert_download(
     download: NewDownload<'_>,
 ) -> Result<(), sqlx::Error> {
     let now = super::current_timestamp();
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM downloads WHERE song_id = ?")
+        .bind(download.song_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE songs SET file_path = ?, last_modified = ?, is_missing = 0 WHERE file_path = ?",
+    )
+    .bind(download.file_path)
+    .bind(now)
+    .bind(format!("ncm://{}", download.ncm_id))
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO downloads (song_id, ncm_id, title, artist, file_path, file_size, quality, downloaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -18,8 +31,9 @@ pub async fn insert_download(
     .bind(download.file_size as i64)
     .bind(download.quality)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 

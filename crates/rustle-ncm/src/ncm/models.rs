@@ -257,6 +257,8 @@ pub struct PlaylistSummary {
     pub cover_url: String,
     pub creator: UserSummary,
     pub subscribed: bool,
+    #[serde(default)]
+    pub is_liked_songs: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]

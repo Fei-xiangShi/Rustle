@@ -18,21 +18,27 @@ impl App {
     }
 
     fn dispatch_uri(&mut self, uri: &str) -> Task<Message> {
+        let locale = self.core.locale;
         match uri::parse_rustle_uri(uri) {
             Ok(action) => self.dispatch_protocol_action(action),
             Err(err) => {
                 tracing::warn!("Invalid URI '{}': {}", uri, err);
-                Task::done(Message::ShowWarningToast(format!("无效链接: {}", err)))
+                Task::done(Message::ShowWarningToast(locale.invalid_link(err)))
             }
         }
     }
 
     fn dispatch_protocol_action(&mut self, action: ProtocolAction) -> Task<Message> {
+        let locale = self.core.locale;
         match action {
-            ProtocolAction::NavigateToSong(id) => {
-                // TODO: navigate to song detail page (NcmPlaylist shows song context)
-                self.navigate_to_route(Route::NcmPlaylist(id), true)
-            }
+            ProtocolAction::NavigateToSong(id) => self.navigate_to_route(
+                Route::Search {
+                    keyword: format!("rustle://song/{id}"),
+                    tab: SearchTab::Songs,
+                    page: 0,
+                },
+                true,
+            ),
             ProtocolAction::NavigateToPlaylist(target) => match target {
                 PlaylistTarget::Local(id) => self.navigate_to_route(Route::Playlist(id), true),
                 PlaylistTarget::Ncm(id) => self.navigate_to_route(Route::NcmPlaylist(id), true),
@@ -50,7 +56,9 @@ impl App {
             ProtocolAction::PlaySong(id) => {
                 self.invalidate_open_files_autoplay();
                 let Some(client) = self.core.ncm_client.clone() else {
-                    return Task::done(Message::ShowWarningToast("未登录".to_string()));
+                    return Task::done(Message::ShowWarningToast(
+                        locale.get(crate::i18n::Key::NotLoggedIn).to_string(),
+                    ));
                 };
                 let Some(selection) = self.begin_playback_selection(false) else {
                     return Task::none();
@@ -62,15 +70,18 @@ impl App {
                             tracks.truncate(1);
                             Message::PlaybackSelectionLoaded(selection, tracks)
                         }
-                        Err(error) => {
-                            Message::PlaybackSelectionFailed(selection, error.to_string())
-                        }
+                        Err(error) => Message::PlaybackSelectionFailed(
+                            selection,
+                            locale.error_summary(&error.into()).to_owned(),
+                        ),
                     },
                 )
             }
 
             ProtocolAction::PlaybackControl(cmd) => {
                 let msg = match cmd {
+                    PlaybackCmd::Play if self.playback_is_playing() => return Task::none(),
+                    PlaybackCmd::Pause if !self.playback_is_playing() => return Task::none(),
                     PlaybackCmd::Play | PlaybackCmd::Pause | PlaybackCmd::Toggle => {
                         Message::TogglePlayback
                     }

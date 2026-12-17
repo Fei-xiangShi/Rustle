@@ -2,6 +2,7 @@
 //! Playback control message handlers
 
 use crate::app::playback_machine::PlaybackOrigin;
+use crate::i18n::Key;
 use iced::Task;
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ fn manual_output_request_matches(
 impl App {
     /// Handle playback-related messages
     pub fn handle_playback(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::PlaySong(id) => {
                 tracing::info!("Playing song id: {}", id);
@@ -66,7 +68,7 @@ impl App {
                     else {
                         tracing::warn!(song_id = *id, "playlist_song_id_invalid");
                         return Some(Self::toast_warning(
-                            "无法识别这首歌曲，请刷新页面后重试".to_string(),
+                            locale.get(Key::UnknownSong).to_string(),
                         ));
                     };
                     if let Some(song_info) = resolve_online_track(
@@ -106,7 +108,7 @@ impl App {
                         "playlist_song_resolution_failed"
                     );
                     return Some(Self::toast_warning(
-                        "当前页面的歌曲数据尚未就绪，请稍后重试".to_string(),
+                        locale.get(Key::SongsNotReady).to_string(),
                     ));
                 }
 
@@ -138,9 +140,7 @@ impl App {
 
             Message::CyclePlayMode => {
                 if self.is_fm_mode() {
-                    return Some(Self::toast_error(
-                        "私人FM模式下无法更改播放模式".to_string(),
-                    ));
+                    return Some(Self::toast_error(locale.get(Key::FmModeLocked).to_string()));
                 }
 
                 self.core.settings.play_mode = self.core.settings.play_mode.next();
@@ -294,6 +294,7 @@ impl App {
     }
 
     pub fn handle_audio_event(&mut self, event: AudioEvent) -> Task<Message> {
+        let locale = self.core.locale;
         if let AudioEvent::PreloadFailed { identity, error } = &event {
             tracing::warn!("Preload failed: identity={:?}, error={}", identity, error);
             self.playback
@@ -369,7 +370,7 @@ impl App {
             AudioEvent::SeekFailed { error, .. } => {
                 tracing::warn!("Seek failed: {}", error);
                 if matches!(error, crate::audio::PlaybackError::SeekUnsupported(_)) {
-                    return Self::toast_warning("该格式不支持拖动进度条".to_string());
+                    return Self::toast_warning(locale.get(Key::SeekUnsupported).to_string());
                 }
                 if matches!(
                     error,
@@ -386,10 +387,7 @@ impl App {
                             (buffer.buffered_ahead().min(target) * 100 / target) as u32
                         })
                         .unwrap_or(0);
-                    return Self::toast_info(format!(
-                        "正在缓冲中 ({}%)，请稍候再拖动进度",
-                        progress
-                    ));
+                    return Self::toast_info(locale.buffering(progress));
                 }
             }
             AudioEvent::SeekStarted {
@@ -520,8 +518,10 @@ impl App {
                     %error,
                     "Audio output recovery failed"
                 );
-                let safe_summary = crate::error::AppError::from(error)
-                    .user_summary()
+                let safe_summary = self
+                    .core
+                    .locale
+                    .error_summary(&crate::error::AppError::from(error))
                     .to_owned();
                 if manual_output_request_matches(
                     &self.core.pending_audio_output_device,

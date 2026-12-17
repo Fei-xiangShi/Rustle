@@ -8,6 +8,7 @@ use crate::api::ArtistSummary;
 use crate::app::Message;
 use crate::database::DbSong;
 use crate::features::PlayMode;
+use crate::i18n::{Key, Locale};
 use crate::ui::responsive::{ChromeRole, IconRole, ResponsiveContext, TextRole, UiTokens};
 use crate::ui::theme::BOLD_WEIGHT;
 use crate::ui::widgets::{self, ControlSize, PlayModeButtonSize, SliderSize};
@@ -105,6 +106,7 @@ impl PlayerBarLayout {
 }
 
 pub struct PlayerBarView<'a> {
+    pub locale: Locale,
     pub context: ResponsiveContext,
     pub current_song: Option<&'a DbSong>,
     pub current_artists: &'a [ArtistSummary],
@@ -126,6 +128,7 @@ pub struct PlayerBarView<'a> {
 /// Build the player bar
 pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
     let PlayerBarView {
+        locale,
         context,
         current_song,
         current_artists,
@@ -169,6 +172,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
 
     let body = responsive(move |size| {
         build_body(
+            locale,
             current_song.as_ref(),
             &current_artists,
             is_playing,
@@ -232,6 +236,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
     reason = "private renderer receives the already-normalized player-bar snapshot; remove when PlayerBarBodyView owns this derived layout state"
 )]
 fn build_body(
+    locale: Locale,
     current_song: Option<&DbSong>,
     current_artists: &[ArtistSummary],
     is_playing: bool,
@@ -249,6 +254,7 @@ fn build_body(
     layout: PlayerBarLayout,
 ) -> Element<'static, Message> {
     let song_info = build_song_info(
+        locale,
         current_song,
         current_artists,
         current_song_cover,
@@ -264,7 +270,13 @@ fn build_body(
 
     // The responsive allocator protects this lane before either side is
     // allowed to consume it.
-    let mode_button = play_mode_button(play_mode, PlayModeButtonSize::Small, tokens, is_fm_mode);
+    let mode_button = play_mode_button(
+        locale,
+        play_mode,
+        PlayModeButtonSize::Small,
+        tokens,
+        is_fm_mode,
+    );
     let prev_action = (!is_first_song || !is_fm_mode).then_some(Message::PrevSong);
     let favorite_state = current_favorite.map(|(_, liked)| liked);
     let favorite_action = current_favorite.map(|(song_id, _)| Message::ToggleFavorite(song_id));
@@ -320,6 +332,7 @@ fn build_body(
 }
 
 fn build_song_info(
+    locale: Locale,
     current_song: Option<&DbSong>,
     current_artists: &[ArtistSummary],
     current_song_cover: Option<&iced::widget::image::Handle>,
@@ -329,7 +342,7 @@ fn build_song_info(
 ) -> Element<'static, Message> {
     let Some(song) = current_song else {
         let placeholder = column![
-            text("No song playing")
+            text(locale.get(Key::NoSong))
                 .size(tokens.text(TextRole::BodyLarge))
                 .width(Fill)
                 .wrapping(Wrapping::None)
@@ -337,7 +350,7 @@ fn build_song_info(
                 .style(|theme| text::Style {
                     color: Some(theme::text_muted(theme))
                 }),
-            text("Select a song to play")
+            text(locale.get(Key::SelectSong))
                 .size(tokens.text(TextRole::Body))
                 .width(Fill)
                 .wrapping(Wrapping::None)
@@ -418,7 +431,7 @@ fn build_song_info(
         })
         .on_press(Message::OpenLyricsPage);
 
-    let title = text(song.title.clone())
+    let title = text(locale.track_title(&song.title).to_owned())
         .size(tokens.text(TextRole::BodyLarge))
         .width(Fill)
         .height(tokens.size(22.0))
@@ -431,7 +444,7 @@ fn build_song_info(
 
     let metadata_height = tokens.size(20.0);
     let mut artist_items = super::artist_links::items(
-        &song.artist,
+        locale.track_artist(&song.artist),
         current_artists,
         tokens.text(TextRole::Body),
         Some(metadata_height),
@@ -443,7 +456,7 @@ fn build_song_info(
     if show_quality && let Some(quality) = current_quality {
         artist_items.push(Space::new().width(tokens.space(8.0)).into());
         artist_items.push(
-            text(quality.actual.short_name().to_string())
+            text(locale.quality_badge(quality.actual))
                 .size(tokens.text(TextRole::Body))
                 .line_height(iced::widget::text::LineHeight::Relative(1.0))
                 .height(metadata_height)

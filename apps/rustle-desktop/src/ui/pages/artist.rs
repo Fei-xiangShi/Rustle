@@ -82,6 +82,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
             let columns = PlaylistColumns::online().for_context(context);
             let song_list_header = playlist_view::build_header(locale, columns, context);
             let song_list = playlist_view::build_list(playlist_view::SongListView {
+                locale,
                 songs: &artist.songs,
                 filtered_indices,
                 image_state,
@@ -142,7 +143,7 @@ fn build_header<'a>(
 
     let stats_text = artist
         .profile_stats
-        .clone()
+        .map(|stats| stats.label(locale))
         .unwrap_or_else(|| artist.like_count.clone())
         .trim()
         .to_string();

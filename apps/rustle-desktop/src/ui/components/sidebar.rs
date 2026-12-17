@@ -414,7 +414,7 @@ fn full_view(props: &SidebarView<'_>, rendered_width: f32) -> Element<'static, M
         // Helper to render a playlist button
         let render_playlist_btn =
             |playlist: &crate::api::PlaylistSummary| -> Element<'static, Message> {
-                let name = playlist.name.clone();
+                let name = locale.playlist_label(playlist);
                 let id = playlist.id;
                 let is_active =
                     matches!(current_route, Route::NcmPlaylist(current_id) if *current_id == id);
@@ -640,7 +640,7 @@ fn rail_view(props: &SidebarView<'_>) -> Element<'static, Message> {
                 cover_handle: image_state.get(ImageKind::PlaylistCover, id),
                 image_kind: ImageKind::PlaylistCover,
                 importing: None,
-                label: playlist.name.clone(),
+                label: locale.playlist_label(playlist),
                 is_active: matches!(current_route, Route::NcmPlaylist(current_id) if *current_id == id),
                 hover_progress: sidebar_animations.get_progress(&SidebarId::UserPlaylist(id)),
                 metrics,

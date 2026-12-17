@@ -47,36 +47,68 @@ pub async fn add_song_to_playlist(
     pool: &Pool<Sqlite>,
     playlist_id: i64,
     song_id: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let now = current_timestamp();
 
-    // Get next position
-    let max_pos: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(position) FROM playlist_songs WHERE playlist_id = ?")
+    let mut tx = pool.begin().await?;
+    let inserted = insert_membership(&mut tx, playlist_id, song_id, now).await?;
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+async fn insert_membership(
+    connection: &mut sqlx::SqliteConnection,
+    playlist_id: i64,
+    song_id: i64,
+    now: i64,
+) -> Result<bool> {
+    let inserted=sqlx::query(
+        "INSERT INTO playlist_songs (playlist_id, song_id, position, added_at)
+         VALUES (?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_songs WHERE playlist_id = ?), ?)
+         ON CONFLICT(playlist_id, song_id) DO NOTHING"
+    ).bind(playlist_id).bind(song_id).bind(playlist_id).bind(now).execute(&mut *connection).await?.rows_affected()!=0;
+    if inserted {
+        sqlx::query("UPDATE playlists SET updated_at = ? WHERE id = ?")
+            .bind(now)
             .bind(playlist_id)
-            .fetch_one(pool)
+            .execute(connection)
             .await?;
+    }
+    Ok(inserted)
+}
 
-    let position = max_pos.unwrap_or(-1) + 1;
-
-    sqlx::query(
-        "INSERT OR IGNORE INTO playlist_songs (playlist_id, song_id, position, added_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(playlist_id)
-    .bind(song_id)
-    .bind(position)
-    .bind(now)
-    .execute(pool)
-    .await?;
-
-    // Update playlist timestamp
+pub async fn move_watched_song(
+    pool: &Pool<Sqlite>,
+    old_path: &str,
+    new_path: &str,
+    old_id: i64,
+    new_id: i64,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let now = current_timestamp();
+    let song_id=sqlx::query_scalar::<_,i64>("UPDATE songs SET file_path = ?, last_modified = ?, is_missing = 0 WHERE file_path = ? RETURNING id").bind(new_path).bind(now).bind(old_path).fetch_optional(&mut *tx).await?;
+    let Some(song_id) = song_id else {
+        return Ok(false);
+    };
+    insert_membership(&mut tx, new_id, song_id, now).await?;
+    sqlx::query("DELETE FROM playlist_songs WHERE playlist_id = ? AND song_id = ?")
+        .bind(old_id)
+        .bind(song_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("UPDATE playlists SET updated_at = ? WHERE id = ?")
         .bind(now)
-        .bind(playlist_id)
-        .execute(pool)
+        .bind(old_id)
+        .execute(&mut *tx)
         .await?;
-
-    Ok(())
+    sqlx::query("UPDATE watched_folders SET last_scanned = ? WHERE playlist_id IN (?, ?)")
+        .bind(now)
+        .bind(old_id)
+        .bind(new_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Get songs in playlist
@@ -130,10 +162,19 @@ pub async fn remove_song_from_playlist(
 
 /// Delete playlist
 pub async fn delete_playlist(pool: &Pool<Sqlite>, id: i64) -> Result<()> {
-    sqlx::query("DELETE FROM playlists WHERE id = ?")
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM watched_folders WHERE playlist_id = ?")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    let deleted = sqlx::query("DELETE FROM playlists WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -144,15 +185,27 @@ pub async fn update_playlist_full(
     name: &str,
     description: Option<&str>,
     cover_path: Option<&str>,
+    watch_enabled: Option<bool>,
 ) -> Result<()> {
+    let mut tx = pool.begin().await?;
     let now = current_timestamp();
-    sqlx::query("UPDATE playlists SET name = ?, description = ?, cover_path = ?, updated_at = ? WHERE id = ?")
+    let updated=sqlx::query("UPDATE playlists SET name = ?, description = ?, cover_path = ?, updated_at = ? WHERE id = ?")
         .bind(name)
         .bind(description)
         .bind(cover_path)
         .bind(now)
         .bind(id)
-        .execute(pool)
-        .await?;
+        .execute(&mut *tx).await?;
+    if updated.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
+    if let Some(enabled) = watch_enabled {
+        sqlx::query("UPDATE watched_folders SET enabled = ? WHERE playlist_id = ?")
+            .bind(enabled)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

@@ -15,12 +15,12 @@ use crate::i18n::{Language, Locale};
 pub use message::{
     ContextMenuAction, IconId, Message, PlaylistViewPayload, SettingsSection, SidebarId,
 };
-pub(crate) use state::ImageEntry;
 pub use state::{
     App, ContextMenuState, CoreState, DiscoverPageState, DiscoverViewMode, DownloadTab, ImageState,
     LibraryState, LyricsDisplayMode, PlaybackSessionState, Route, SEARCH_PAGE_SIZE,
     SearchPageState, SearchSuggestionsState, SearchTab, SongEditDialogState, UiState, UserInfo,
 };
+pub(crate) use state::{ImageEntry, ProxyDraft};
 pub use update::song_resolver::ResolvedAudioQuality;
 
 mod subscription_logic {

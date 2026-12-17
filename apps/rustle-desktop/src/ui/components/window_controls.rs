@@ -171,7 +171,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
                     .into()
             }
         } else {
-            text("未登录")
+            text(locale.get(Key::NotLoggedIn))
                 .size(tokens.text(TextRole::BodyLarge))
                 .style(|theme| text::Style {
                     color: Some(theme::text_muted(theme)),
@@ -179,7 +179,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
                 .into()
         }
     } else {
-        text("未登录")
+        text(locale.get(Key::NotLoggedIn))
             .size(tokens.text(TextRole::BodyLarge))
             .style(|theme| text::Style {
                 color: Some(theme::text_muted(theme)),

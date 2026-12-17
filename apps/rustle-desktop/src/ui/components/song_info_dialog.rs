@@ -48,24 +48,24 @@ pub fn view_edit_body(
         ),
         spacer(tokens, 2.0),
         row![
-            inp2(
-                "年份",
-                &e.year.map_or_else(String::new, |y| y.to_string()),
-                id,
-                "year",
-                tokens,
-            ),
+            inp2(locale.get(Key::SongInfoYear), &e.year, id, "year", tokens,),
             spacer(tokens, 16.0),
             inp2(
-                "曲目号",
-                &e.track_number.map_or_else(String::new, |n| n.to_string()),
+                locale.get(Key::SongInfoTrackNumber),
+                &e.track_number,
                 id,
                 "track_number",
                 tokens,
             ),
         ],
         spacer(tokens, 2.0),
-        inp("流派", &e.genre, id, "genre", tokens),
+        inp(
+            locale.get(Key::SongInfoGenre),
+            &e.genre,
+            id,
+            "genre",
+            tokens
+        ),
     ]
     .width(Length::Fill);
 

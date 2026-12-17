@@ -6,11 +6,12 @@ use iced::Task;
 use std::time::Duration;
 use tracing::{debug, error};
 
-use crate::api::{ArtistSummary, LoginInfo, NcmClient, PRIVATE_RADAR_PLAYLIST_ID, PlaylistSummary};
+use crate::api::{ArtistSummary, NcmClient, PRIVATE_RADAR_PLAYLIST_ID, PlaylistSummary};
 use crate::app::message::QrLoginStatus;
 use crate::app::state::UserInfo;
 use crate::app::{App, Message, Route};
 use crate::i18n::Key;
+use crate::ui::pages::playlist::ProfileStats;
 
 use super::discover::is_login_only_feature_playlist;
 
@@ -46,14 +47,6 @@ fn user_page_id(user_id: u64) -> i64 {
 
 fn album_page_id(album_id: u64) -> i64 {
     (i64::MIN / 4) + album_id as i64
-}
-
-fn format_social_count(value: u64) -> String {
-    if value >= 10_000 {
-        format!("{:.1}万", value as f64 / 10_000.0)
-    } else {
-        value.to_string()
-    }
 }
 
 fn exact_artist_id(keyword: &str, artists: &[ArtistSummary]) -> Option<u64> {
@@ -156,7 +149,7 @@ fn fetch_ncm_playlist_chunks(
                         Ok(tracks) => tracks,
                         Err(error) => {
                             error!("Failed to load NCM playlist tracks: {:?}", error);
-                            yield Message::NcmPlaylistLoadFailed(
+                            yield Message::DetailLoadFailed(
                                 generation,
                                 playlist_id,
                                 error.into(),
@@ -281,6 +274,7 @@ impl App {
             return Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string());
         };
         self.invalidate_open_files_autoplay();
+        let locale = self.core.locale;
         let Some(id) = self.begin_playback_selection(true) else {
             return Task::none();
         };
@@ -292,12 +286,16 @@ impl App {
             async move { client.personal_fm_tracks().await },
             move |result| match result {
                 Ok(tracks) => Message::PlaybackSelectionLoaded(id, tracks),
-                Err(error) => Message::PlaybackSelectionFailed(id, error.to_string()),
+                Err(error) => Message::PlaybackSelectionFailed(
+                    id,
+                    locale.error_summary(&error.into()).to_owned(),
+                ),
             },
         )
     }
 
     pub(super) fn open_ncm_playlist_route(&mut self, playlist_id: u64) -> Task<Message> {
+        let locale = self.core.locale;
         let is_daily_recommend = playlist_id == 0;
 
         if !is_daily_recommend && self.is_viewing_ncm_playlist(playlist_id) {
@@ -322,7 +320,6 @@ impl App {
         let generation = self.ui.playlist_page.ncm_load_generation;
 
         let (name, owner) = if is_daily_recommend {
-            let locale = &self.core.locale;
             (
                 locale
                     .get(crate::i18n::Key::DiscoverDailyRecommend)
@@ -337,8 +334,8 @@ impl App {
                 .user_playlists
                 .iter()
                 .find(|p| p.id == playlist_id)
-                .map(|p| (p.name.clone(), p.creator.nickname.clone()))
-                .unwrap_or_else(|| ("加载中...".to_string(), String::new()))
+                .map(|p| (locale.playlist_label(p), p.creator.nickname.clone()))
+                .unwrap_or_else(|| (locale.get(Key::Loading).to_string(), String::new()))
         };
 
         let internal_id = if is_daily_recommend {
@@ -362,7 +359,7 @@ impl App {
             owner_avatar_path: None,
             creator_id: 0,
             song_count: 0,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -388,7 +385,6 @@ impl App {
 
         let client = client.clone();
         if is_daily_recommend {
-            let locale = &self.core.locale;
             let name = locale
                 .get(crate::i18n::Key::DiscoverDailyRecommend)
                 .to_string();
@@ -432,9 +428,7 @@ impl App {
                 },
                 move |result| match result {
                     Ok(detail) => Message::NcmPlaylistDetailLoaded(generation, detail),
-                    Err(message) => {
-                        Message::NcmPlaylistLoadFailed(generation, internal_id, message)
-                    }
+                    Err(message) => Message::DetailLoadFailed(generation, internal_id, message),
                 },
             )
         } else {
@@ -446,18 +440,14 @@ impl App {
     }
 
     pub(super) fn open_album_route(&mut self, album_id: u64) -> Task<Message> {
+        let locale = self.core.locale;
         let route = Route::Album(album_id);
         if self.ui.current_route != route {
             return self.navigate_to_route(route, true);
         }
 
         let page_id = album_page_id(album_id);
-        if self.ui.playlist_page.current.as_ref().map(|page| page.id) == Some(page_id)
-            && !matches!(
-                self.ui.playlist_page.load_state,
-                crate::app::update::page_loader::PlaylistLoadState::Loading
-            )
-        {
+        if self.is_viewing_playlist(page_id) {
             debug!("Already viewing album {}, skipping load", album_id);
             return Task::none();
         }
@@ -503,7 +493,7 @@ impl App {
             });
 
         let (name, owner, owner_artist_id) =
-            preview.unwrap_or_else(|| ("加载中...".to_string(), String::new(), None));
+            preview.unwrap_or_else(|| (locale.get(Key::Loading).to_string(), String::new(), None));
 
         debug!("Opening album page: {}", album_id);
         self.reset_playlist_page_state();
@@ -524,7 +514,7 @@ impl App {
             owner_avatar_path: None,
             creator_id: 0,
             song_count: 0,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -544,21 +534,19 @@ impl App {
         if let Some(client) = &self.core.ncm_client {
             let client = client.clone();
             return Task::perform(
-                async move { client.album_detail(album_id).await.ok() },
-                move |result| {
-                    if let Some(detail) = result {
-                        Message::AlbumDetailLoaded(generation, detail)
-                    } else {
-                        Message::ShowErrorToast("加载专辑失败".to_string())
-                    }
+                async move { client.album_detail(album_id).await },
+                move |result| match result {
+                    Ok(detail) => Message::AlbumDetailLoaded(generation, detail),
+                    Err(error) => Message::DetailLoadFailed(generation, page_id, error.into()),
                 },
             );
         }
-
+        self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
         Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
     }
 
     pub(super) fn open_artist_route(&mut self, artist_id: u64) -> Task<Message> {
+        let locale = self.core.locale;
         let route = Route::Artist(artist_id);
         if self.ui.current_route != route {
             return self.navigate_to_route(route, true);
@@ -580,19 +568,19 @@ impl App {
         let skeleton_view = crate::ui::pages::PlaylistView {
             kind: crate::ui::pages::playlist::DetailPageKind::Artist,
             id: internal_id,
-            name: "加载中...".to_string(),
+            name: locale.get(Key::Loading).to_string(),
             description: None,
-            profile_stats: Some("歌手".to_string()),
+            profile_stats: None,
             artist_tab: crate::ui::pages::playlist::ArtistPageTab::TopSongs,
             artist_albums: Vec::new(),
             user_playlists: Vec::new(),
             cover_path: None,
-            owner: "网易云音乐".to_string(),
+            owner: locale.get(Key::DiscoverDailyRecommendCreator).to_string(),
             owner_artist_id: Some(artist_id),
             owner_avatar_path: None,
             creator_id: 0,
             song_count: 0,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -612,21 +600,19 @@ impl App {
         if let Some(client) = &self.core.ncm_client {
             let client = client.clone();
             return Task::perform(
-                async move { client.artist_detail(artist_id).await.ok() },
-                move |result| {
-                    if let Some(detail) = result {
-                        Message::ArtistDetailLoaded(generation, detail)
-                    } else {
-                        Message::ShowErrorToast("加载歌手失败".to_string())
-                    }
+                async move { client.artist_detail(artist_id).await },
+                move |result| match result {
+                    Ok(detail) => Message::ArtistDetailLoaded(generation, detail),
+                    Err(error) => Message::DetailLoadFailed(generation, internal_id, error.into()),
                 },
             );
         }
-
+        self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
         Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
     }
 
     pub(super) fn open_user_route(&mut self, user_id: u64) -> Task<Message> {
+        let locale = self.core.locale;
         let route = Route::User(user_id);
         if self.ui.current_route != route {
             return self.navigate_to_route(route, true);
@@ -648,19 +634,19 @@ impl App {
         let skeleton_view = crate::ui::pages::PlaylistView {
             kind: crate::ui::pages::playlist::DetailPageKind::User,
             id: page_id,
-            name: "加载中...".to_string(),
+            name: locale.get(Key::Loading).to_string(),
             description: None,
-            profile_stats: Some("关注 0 · 粉丝 0".to_string()),
+            profile_stats: None,
             artist_tab: crate::ui::pages::playlist::ArtistPageTab::TopSongs,
             artist_albums: Vec::new(),
             user_playlists: Vec::new(),
             cover_path: None,
-            owner: "网易云用户".to_string(),
+            owner: locale.get(Key::CloudUser).to_string(),
             owner_artist_id: None,
             owner_avatar_path: None,
             creator_id: user_id,
             song_count: 0,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -680,28 +666,52 @@ impl App {
         if let Some(client) = &self.core.ncm_client {
             let client = client.clone();
             return Task::perform(
-                async move {
-                    client
-                        .user_detail(user_id)
-                        .await
-                        .ok()
-                        .map(|detail| (page_id, detail))
-                },
-                move |result| {
-                    if let Some((page_id, detail)) = result {
-                        Message::UserPageDetailLoaded(generation, page_id, detail)
-                    } else {
-                        Message::ShowErrorToast("加载用户失败".to_string())
-                    }
+                async move { client.user_detail(user_id).await },
+                move |result| match result {
+                    Ok(detail) => Message::UserPageDetailLoaded(generation, page_id, detail),
+                    Err(error) => Message::DetailLoadFailed(generation, page_id, error.into()),
                 },
             );
         }
-
+        self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
         Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
     }
 
     /// Handle NCM-related messages
     pub fn handle_ncm(&mut self, message: &Message) -> Option<Task<Message>> {
+        if matches!(
+            message,
+            Message::RequestQrCode | Message::Logout | Message::TryAutoLogin(_)
+        ) || (matches!(message, Message::ToggleLoginPopup) && self.ui.home.login_popup_open)
+        {
+            self.core.session_generation = self.core.session_generation.wrapping_add(1);
+            self.ui.home.qr_unikey = None;
+            self.ui.home.qr_code_path = None;
+            self.ui.home.qr_status = None;
+        }
+        let task = self.handle_ncm_action(message)?;
+        if matches!(
+            message,
+            Message::TryAutoLogin(_)
+                | Message::AutoLoginResult(..)
+                | Message::RequestQrCode
+                | Message::CheckQrStatus(_)
+                | Message::QrLoginResult(_)
+                | Message::LoginSuccess(_)
+                | Message::Logout
+                | Message::ToggleFavorite(_)
+                | Message::AddToNcmPlaylist(..)
+                | Message::TogglePlaylistSubscribe(_)
+        ) {
+            let generation = self.core.session_generation;
+            Some(task.map(move |result| Message::SessionResult(generation, Box::new(result))))
+        } else {
+            Some(task)
+        }
+    }
+
+    fn handle_ncm_action(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::TryAutoLogin(retry_count) => {
                 let retry = *retry_count;
@@ -775,29 +785,9 @@ impl App {
                     user_info.vip = login_info.vip.clone();
                     self.core.user_info = Some(user_info);
 
-                    let client = self.core.ncm_client.clone();
-                    let user_id = login_info.user_id;
-
                     Some(Task::batch([
                         self.load_discover_data(),
-                        Task::perform(
-                            {
-                                let client = client.clone();
-                                async move {
-                                    if let Some(client) = client
-                                        && let Ok(song_ids) =
-                                            client.user_song_id_list(user_id).await
-                                    {
-                                        let mut user_info = UserInfo::new(user_id, String::new());
-                                        user_info.like_songs = song_ids.into_iter().collect();
-                                        return user_info;
-                                    }
-                                    UserInfo::new(user_id, String::new())
-                                }
-                            },
-                            Message::UserInfoLoaded,
-                        ),
-                        self.load_user_playlists(),
+                        self.load_account_data(),
                     ]))
                 }
                 Err(error) => {
@@ -850,7 +840,7 @@ impl App {
 
             Message::RequestQrCode => {
                 self.ui.home.login_popup_open = true;
-                self.ui.home.qr_status = Some("正在生成二维码...".to_string());
+                self.ui.home.qr_status = Some(Key::LoginGeneratingQr);
                 // Clear old QR code data to force refresh
                 self.ui.home.qr_code_path = None;
                 self.ui.home.qr_unikey = None;
@@ -867,11 +857,11 @@ impl App {
                             }
                         }
                     },
-                    |result| {
+                    move |result| {
                         if let Some((path, unikey)) = result {
                             Message::QrCodeReady(path, unikey)
                         } else {
-                            Message::ShowErrorToast("生成二维码失败".to_string())
+                            Message::ShowErrorToast(locale.get(Key::QrFailed).to_string())
                         }
                     },
                 ))
@@ -880,7 +870,7 @@ impl App {
             Message::QrCodeReady(path, unikey) => {
                 self.ui.home.qr_code_path = Some(path.clone());
                 self.ui.home.qr_unikey = Some(unikey.clone());
-                self.ui.home.qr_status = Some("请使用网易云音乐App扫码登录".to_string());
+                self.ui.home.qr_status = Some(Key::LoginInstructions);
 
                 let unikey = unikey.clone();
                 Some(Task::done(Message::CheckQrStatus(unikey)))
@@ -920,7 +910,7 @@ impl App {
 
             Message::QrLoginResult(status) => match status {
                 QrLoginStatus::WaitingForScan => {
-                    self.ui.home.qr_status = Some("等待扫码...".to_string());
+                    self.ui.home.qr_status = Some(Key::QrWaiting);
                     let unikey = self.ui.home.qr_unikey.clone();
                     if let Some(unikey) = unikey {
                         Some(Task::perform(
@@ -935,7 +925,7 @@ impl App {
                     }
                 }
                 QrLoginStatus::WaitingForConfirm => {
-                    self.ui.home.qr_status = Some("已扫码，请在App中确认登录".to_string());
+                    self.ui.home.qr_status = Some(Key::QrScanned);
                     let unikey = self.ui.home.qr_unikey.clone();
                     if let Some(unikey) = unikey {
                         Some(Task::perform(
@@ -950,42 +940,43 @@ impl App {
                     }
                 }
                 QrLoginStatus::Expired => {
-                    self.ui.home.qr_status = Some("二维码已过期，请刷新".to_string());
+                    self.ui.home.qr_status = Some(Key::QrRefresh);
                     self.ui.home.login_popup_open = false;
-                    Some(Self::toast_error("二维码已过期".to_string()))
+                    Some(Self::toast_error(locale.get(Key::QrExpired).to_string()))
                 }
                 QrLoginStatus::Success => {
-                    self.ui.home.qr_status = Some("登录成功！".to_string());
+                    self.ui.home.qr_status = Some(Key::LoginSuccess);
 
                     if let Some(client) = &self.core.ncm_client {
                         let client = client.clone();
                         return Some(Task::perform(
-                            async move {
-                                match client.login_status().await {
-                                    Ok(login_info) => {
-                                        client.save_cookie_to_file();
-                                        login_info
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to get login status: {:?}", e);
-                                        LoginInfo::default()
-                                    }
+                            async move { client.authenticated_login_status().await },
+                            |result| match result {
+                                Ok(info) => Message::LoginSuccess(info),
+                                Err(error) => {
+                                    Message::QrLoginResult(QrLoginStatus::Error(error.into()))
                                 }
                             },
-                            Message::LoginSuccess,
                         ));
                     }
                     Some(Task::none())
                 }
                 QrLoginStatus::Error(err) => {
-                    self.ui.home.qr_status = Some(format!("登录错误: {}", err));
+                    self.ui.home.qr_status = Some(Key::LoginFailed);
                     self.ui.home.login_popup_open = false;
-                    Some(Self::toast_error(format!("登录失败: {}", err)))
+                    Some(Self::toast_error(
+                        locale.login_failed(locale.error_summary(err)),
+                    ))
                 }
             },
 
             Message::LoginSuccess(login_info) => {
-                debug!("Login successful: {:?}", login_info);
+                if let Some(client) = &self.core.ncm_client {
+                    client.save_cookie_to_file();
+                }
+                self.ui.home.qr_unikey = None;
+                self.ui.home.qr_code_path = None;
+                self.ui.home.user_playlists.clear();
                 self.core.is_logged_in = true;
                 self.ui.home.login_popup_open = false;
 
@@ -995,9 +986,9 @@ impl App {
                 self.core.user_info = Some(user_info);
 
                 Some(Task::batch([
-                    Self::toast_success("登录成功！".to_string()),
+                    Self::toast_success(locale.get(Key::LoginSuccess).to_string()),
                     self.load_discover_data(),
-                    self.load_user_playlists(),
+                    self.load_account_data(),
                 ]))
             }
 
@@ -1019,14 +1010,16 @@ impl App {
                 self.ui.home.user_playlists.clear();
                 let mut tasks = vec![self.load_discover_data()];
                 match result {
-                    Ok(()) => tasks.push(Self::toast_success("已退出登录".to_string())),
+                    Ok(()) => {
+                        tasks.push(Self::toast_success(locale.get(Key::LoggedOut).to_string()))
+                    }
                     Err(error) => {
                         tracing::warn!(
                             error_code = %error.code(),
                             "ncm_logout_session_finalize_failed"
                         );
                         tasks.push(Self::toast_warning(
-                            "已退出登录，但本地会话状态保存失败".to_string(),
+                            locale.get(Key::LogoutSaveFailed).to_string(),
                         ));
                     }
                 }
@@ -1034,10 +1027,10 @@ impl App {
             }
 
             Message::UserInfoLoaded(user_info) => {
-                if let Some(existing) = &mut self.core.user_info {
+                if let Some(existing) = &mut self.core.user_info
+                    && existing.user_id == user_info.user_id
+                {
                     existing.like_songs = user_info.like_songs.clone();
-                } else {
-                    self.core.user_info = Some(user_info.clone());
                 }
                 Some(Task::none())
             }
@@ -1081,7 +1074,9 @@ impl App {
                             if let Some(liked) = result {
                                 Message::FavoriteStatusChanged(song_id, liked)
                             } else {
-                                Message::ShowErrorToast("操作失败".to_string())
+                                Message::ShowErrorToast(
+                                    locale.get(Key::OperationFailed).to_string(),
+                                )
                             }
                         },
                     ))
@@ -1139,7 +1134,7 @@ impl App {
                 let intent = self.playback.machine.intent;
                 if tracks.is_empty() {
                     return Some(Task::batch([
-                        Self::toast_warning("没有可播放的歌曲".to_string()),
+                        Self::toast_warning(locale.get(Key::NoPlayableSongs).to_string()),
                         self.recover_failed_playback_selection(*id),
                     ]));
                 }
@@ -1170,7 +1165,7 @@ impl App {
                     // of the FM queue and retry on the next one; only surface
                     // a failure when playback is actually waiting for it.
                     Err(error) if refill.play => {
-                        return Some(Self::toast_error(error.to_string()));
+                        return Some(Self::toast_error(locale.error_summary(error)));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "Background personal FM refill failed");
@@ -1245,11 +1240,13 @@ impl App {
                                 .ok()
                                 .and_then(|response| exact_artist_id(&keyword, &response.artists))
                         },
-                        |result| {
+                        move |result| {
                             if let Some(artist_id) = result {
                                 Message::OpenArtist(artist_id)
                             } else {
-                                Message::ShowWarningToast("未找到对应歌手".to_string())
+                                Message::ShowWarningToast(
+                                    locale.get(Key::ArtistNotFound).to_string(),
+                                )
                             }
                         },
                     ))
@@ -1277,12 +1274,8 @@ impl App {
 
                 if let Some(detail) = cached {
                     let total_secs: u64 = detail.tracks.iter().map(|s| s.duration_ms / 1000).sum();
-                    let total_mins = total_secs / 60;
-                    let total_duration = if total_mins / 60 > 0 {
-                        format!("约 {} 小时 {} 分钟", total_mins / 60, total_mins % 60)
-                    } else {
-                        format!("{} 分钟", total_mins)
-                    };
+                    let total_duration =
+                        crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
                     if let Some(playlist) = &mut self.ui.playlist_page.current
                         && playlist.id == internal_id
                     {
@@ -1346,11 +1339,7 @@ impl App {
                             }
                             Err(error) => {
                                 error!("Failed to load NCM playlist metadata: {:?}", error);
-                                Message::NcmPlaylistLoadFailed(
-                                    generation,
-                                    internal_id,
-                                    error.into(),
-                                )
+                                Message::DetailLoadFailed(generation, internal_id, error.into())
                             }
                         },
                     ))
@@ -1378,7 +1367,7 @@ impl App {
                     playlist.description =
                         (!detail.description.is_empty()).then(|| detail.description.clone());
                     playlist.owner = if detail.creator.nickname.is_empty() {
-                        "网易云音乐".to_string()
+                        locale.get(Key::DiscoverDailyRecommendCreator).to_string()
                     } else {
                         detail.creator.nickname.clone()
                     };
@@ -1450,14 +1439,8 @@ impl App {
 
                 // Calculate total duration
                 let total_secs: u64 = detail.tracks.iter().map(|s| s.duration_ms / 1000).sum();
-                let total_mins = total_secs / 60;
-                let total_hours = total_mins / 60;
-                let remaining_mins = total_mins % 60;
-                let total_duration = if total_hours > 0 {
-                    format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-                } else {
-                    format!("{} 分钟", total_mins)
-                };
+                let total_duration =
+                    crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
                 // Update existing PlaylistView with full details (keep cover_path if already loaded)
                 if let Some(playlist) = &mut self.ui.playlist_page.current
@@ -1470,7 +1453,7 @@ impl App {
                         Some(detail.description.clone())
                     };
                     playlist.owner = if detail.creator.nickname.is_empty() {
-                        "网易云音乐".to_string()
+                        locale.get(Key::DiscoverDailyRecommendCreator).to_string()
                     } else {
                         detail.creator.nickname.clone()
                     };
@@ -1521,7 +1504,7 @@ impl App {
                 Some(Task::batch([tracks_task, creator_detail_task]))
             }
 
-            Message::NcmPlaylistLoadFailed(generation, playlist_id, message) => {
+            Message::DetailLoadFailed(generation, playlist_id, message) => {
                 if *generation != self.ui.playlist_page.ncm_load_generation
                     || !self
                         .ui
@@ -1534,7 +1517,11 @@ impl App {
                 }
                 self.ui.playlist_page.load_state =
                     crate::app::update::page_loader::PlaylistLoadState::Idle;
-                Some(Self::toast_error(message.user_summary().to_owned()))
+                if let Some(page) = self.ui.playlist_page.current.as_mut() {
+                    page.total_duration =
+                        crate::ui::pages::playlist::DetailSummary::Failed(message.clone());
+                }
+                Some(Self::toast_error(locale.error_summary(message).to_owned()))
             }
 
             Message::NcmPlaylistSongsChunk(
@@ -1690,14 +1677,8 @@ impl App {
                     .iter()
                     .map(|song| song.duration_ms / 1000)
                     .sum();
-                let total_mins = total_secs / 60;
-                let total_hours = total_mins / 60;
-                let remaining_mins = total_mins % 60;
-                let total_duration = if total_hours > 0 {
-                    format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-                } else {
-                    format!("{} 分钟", total_mins)
-                };
+                let total_duration =
+                    crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
                 if let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == page_id
@@ -1708,7 +1689,7 @@ impl App {
                         .then_some(detail.description.clone());
                     let artist_name = detail.artist_names();
                     playlist.owner = if artist_name.trim().is_empty() {
-                        "网易云音乐".to_string()
+                        locale.get(Key::DiscoverDailyRecommendCreator).to_string()
                     } else {
                         artist_name
                     };
@@ -1762,23 +1743,11 @@ impl App {
                 );
 
                 let total_secs: u64 = detail.top_tracks.iter().map(|s| s.duration_ms / 1000).sum();
-                let total_mins = total_secs / 60;
-                let total_hours = total_mins / 60;
-                let remaining_mins = total_mins % 60;
-                let total_duration = if total_hours > 0 {
-                    format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-                } else {
-                    format!("{} 分钟", total_mins)
-                };
+                let total_duration =
+                    crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
-                let description = if detail.description.trim().is_empty() {
-                    Some(format!(
-                        "{} 首热门单曲 · {} 张专辑",
-                        detail.track_count, detail.album_count
-                    ))
-                } else {
-                    Some(detail.description.clone())
-                };
+                let description =
+                    (!detail.description.trim().is_empty()).then(|| detail.description.clone());
 
                 if let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == page_id
@@ -1786,15 +1755,15 @@ impl App {
                     playlist.kind = crate::ui::pages::playlist::DetailPageKind::Artist;
                     playlist.name = detail.name.clone();
                     playlist.description = description;
-                    playlist.profile_stats = Some(format!(
-                        "{} 首热门单曲 · {} 张专辑",
-                        detail.track_count, detail.album_count
-                    ));
-                    playlist.owner = "歌手热门作品".to_string();
+                    playlist.profile_stats = Some(ProfileStats::Artist {
+                        tracks: detail.track_count,
+                        albums: detail.album_count,
+                    });
+                    playlist.owner = locale.get(Key::ArtistPopularWorks).to_string();
                     playlist.owner_artist_id = Some(detail.id);
                     playlist.song_count = detail.top_tracks.len() as u32;
                     playlist.total_duration = total_duration;
-                    playlist.like_count = format!("{} 张专辑", detail.album_count);
+                    playlist.like_count = locale.album_count(detail.album_count);
                 }
 
                 self.ui.playlist_page.replace_online_tracks(
@@ -1822,21 +1791,14 @@ impl App {
                     let client = client.clone();
                     let artist_id = detail.id;
                     Task::perform(
-                        async move {
-                            client
-                                .artist_albums(artist_id, 50)
-                                .await
-                                .ok()
-                                .map(|mut albums| {
-                                    albums.sort_by(|a, b| a.name.cmp(&b.name));
-                                    (page_id, albums)
-                                })
-                        },
-                        move |result| {
-                            if let Some((page_id, albums)) = result {
-                                Message::ArtistAlbumsLoaded(page_id, albums)
-                            } else {
-                                Message::ArtistAlbumsLoaded(page_id, Vec::new())
+                        async move { client.artist_albums(artist_id, 50).await },
+                        move |result| match result {
+                            Ok(mut albums) => {
+                                albums.sort_by(|left, right| left.name.cmp(&right.name));
+                                Message::ArtistAlbumsLoaded(generation, page_id, albums)
+                            }
+                            Err(error) => {
+                                Message::DetailLoadFailed(generation, page_id, error.into())
                             }
                         },
                     )
@@ -1847,8 +1809,9 @@ impl App {
                 Some(Task::batch([tracks_task, albums_task]))
             }
 
-            Message::ArtistAlbumsLoaded(page_id, albums) => {
-                if let Some(playlist) = &mut self.ui.playlist_page.current
+            Message::ArtistAlbumsLoaded(generation, page_id, albums) => {
+                if *generation == self.ui.playlist_page.ncm_load_generation
+                    && let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == *page_id
                 {
                     playlist.artist_albums = albums.clone();
@@ -1869,13 +1832,8 @@ impl App {
                     return Some(Task::none());
                 }
                 let generation = *generation;
-                let description = if !detail.signature.trim().is_empty() {
-                    Some(detail.signature.clone())
-                } else if detail.artist_id != 0 {
-                    Some("网易云音乐人".to_string())
-                } else {
-                    Some(format!("网易云用户 {}", detail.nickname))
-                };
+                let description =
+                    (!detail.signature.trim().is_empty()).then(|| detail.signature.clone());
 
                 if let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == page_id
@@ -1883,13 +1841,12 @@ impl App {
                     playlist.kind = crate::ui::pages::playlist::DetailPageKind::User;
                     playlist.name = detail.nickname.clone();
                     playlist.description = description;
-                    playlist.profile_stats = Some(format!(
-                        "关注 {} · 粉丝 {}",
-                        format_social_count(detail.follows),
-                        format_social_count(detail.followeds)
-                    ));
+                    playlist.profile_stats = Some(ProfileStats::User {
+                        following: detail.follows,
+                        followers: detail.followeds,
+                    });
                     playlist.owner = if detail.artist_name.trim().is_empty() {
-                        "网易云用户".to_string()
+                        locale.get(Key::CloudUser).to_string()
                     } else {
                         detail.artist_name.clone()
                     };
@@ -1903,18 +1860,13 @@ impl App {
                         let client = client.clone();
                         let artist_id = detail.artist_id;
                         Task::perform(
-                            async move {
-                                client
-                                    .artist_detail(artist_id)
-                                    .await
-                                    .ok()
-                                    .map(|detail| (page_id, detail))
-                            },
-                            move |result| {
-                                if let Some((page_id, detail)) = result {
+                            async move { client.artist_detail(artist_id).await },
+                            move |result| match result {
+                                Ok(detail) => {
                                     Message::UserArtistDetailLoaded(generation, page_id, detail)
-                                } else {
-                                    Message::NoOp
+                                }
+                                Err(error) => {
+                                    Message::DetailLoadFailed(generation, page_id, error.into())
                                 }
                             },
                         )
@@ -1931,12 +1883,13 @@ impl App {
                     let client = client.clone();
                     let user_id = detail.user_id;
                     Task::perform(
-                        async move { client.user_playlists(user_id, 0, 30).await.ok() },
-                        move |result| {
-                            if let Some(playlists) = result {
-                                Message::UserPagePlaylistsLoaded(page_id, playlists)
-                            } else {
-                                Message::UserPagePlaylistsLoaded(page_id, Vec::new())
+                        async move { client.user_playlists(user_id, 0, 30).await },
+                        move |result| match result {
+                            Ok(playlists) => {
+                                Message::UserPagePlaylistsLoaded(generation, page_id, playlists)
+                            }
+                            Err(error) => {
+                                Message::DetailLoadFailed(generation, page_id, error.into())
                             }
                         },
                     )
@@ -1947,8 +1900,9 @@ impl App {
                 Some(Task::batch([artist_task, playlist_task]))
             }
 
-            Message::UserPagePlaylistsLoaded(page_id, playlists) => {
-                if let Some(playlist) = &mut self.ui.playlist_page.current
+            Message::UserPagePlaylistsLoaded(generation, page_id, playlists) => {
+                if *generation == self.ui.playlist_page.ncm_load_generation
+                    && let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == *page_id
                 {
                     playlist.user_playlists = playlists.clone();
@@ -1971,47 +1925,23 @@ impl App {
                 }
                 let generation = *generation;
                 let total_secs: u64 = detail.top_tracks.iter().map(|s| s.duration_ms / 1000).sum();
-                let total_mins = total_secs / 60;
-                let total_hours = total_mins / 60;
-                let remaining_mins = total_mins % 60;
-                let total_duration = if total_hours > 0 {
-                    format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-                } else {
-                    format!("{} 分钟", total_mins)
-                };
+                let total_duration =
+                    crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
                 if let Some(playlist) = &mut self.ui.playlist_page.current
                     && playlist.id == page_id
                 {
-                    if playlist
-                        .description
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty()
-                    {
-                        playlist.description = Some(format!(
-                            "{} 首热门单曲 · {} 张专辑",
-                            detail.track_count, detail.album_count
-                        ));
+                    if playlist.profile_stats.is_none() {
+                        playlist.profile_stats = Some(ProfileStats::Artist {
+                            tracks: detail.track_count,
+                            albums: detail.album_count,
+                        });
                     }
-                    if playlist
-                        .profile_stats
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty()
-                    {
-                        playlist.profile_stats = Some(format!(
-                            "{} 首热门单曲 · {} 张专辑",
-                            detail.track_count, detail.album_count
-                        ));
-                    }
-                    playlist.owner = "热门作品".to_string();
+                    playlist.owner = locale.get(Key::ArtistPopularWorks).to_string();
                     playlist.owner_artist_id = Some(detail.id);
                     playlist.song_count = detail.top_tracks.len() as u32;
                     playlist.total_duration = total_duration;
-                    playlist.like_count = format!("{} 张专辑", detail.album_count);
+                    playlist.like_count = locale.album_count(detail.album_count);
                 }
 
                 self.ui.playlist_page.replace_online_tracks(
@@ -2084,11 +2014,13 @@ impl App {
                                 }
                             }
                         },
-                        |result| {
+                        move |result| {
                             if let Some((id, subscribed)) = result {
                                 Message::PlaylistSubscribeChanged(id, subscribed)
                             } else {
-                                Message::ShowErrorToast("操作失败".to_string())
+                                Message::ShowErrorToast(
+                                    locale.get(Key::OperationFailed).to_string(),
+                                )
                             }
                         },
                     ))
@@ -2105,27 +2037,43 @@ impl App {
                     playlist.is_subscribed = *subscribed;
                 }
                 let msg = if *subscribed {
-                    "已收藏歌单"
+                    locale.get(Key::Subscribed)
                 } else {
-                    "已取消收藏"
+                    locale.get(Key::Unsubscribed)
                 };
                 Some(Self::toast_success(msg.to_string()))
             }
 
             Message::AddToNcmPlaylist(song_id, playlist_id) => {
                 require_logged_in!(self);
-                // If targeting the liked songs playlist (always first in user_playlists),
-                // toggle the like status instead of adding to the playlist.
                 let is_liked_songs_playlist = self
                     .ui
                     .home
                     .user_playlists
-                    .first()
-                    .map(|pl| pl.id == *playlist_id)
-                    .unwrap_or(false);
+                    .iter()
+                    .any(|playlist| playlist.id == *playlist_id && playlist.is_liked_songs);
                 if is_liked_songs_playlist {
+                    require_ncm_client!(self);
+                    let client = self.core.ncm_client.clone()?;
+                    let song_id = *song_id;
+                    if self
+                        .core
+                        .user_info
+                        .as_ref()
+                        .is_some_and(|user| user.like_songs.contains(&song_id))
+                    {
+                        return Some(Self::toast_info(locale.get(Key::AlreadyAdded)));
+                    }
                     self.ui.overlay_stack.pop();
-                    return Some(Task::done(Message::ToggleFavorite(*song_id)));
+                    return Some(Task::perform(
+                        async move { client.like_song(song_id, true).await },
+                        move |result| match result {
+                            Ok(result) => Message::FavoriteStatusChanged(song_id, result.liked),
+                            Err(error) => Message::ShowErrorToast(
+                                locale.error_summary(&error.into()).to_owned(),
+                            ),
+                        },
+                    ));
                 }
                 if let Some(client) = &self.core.ncm_client {
                     let client = client.clone();
@@ -2150,62 +2098,66 @@ impl App {
                 Some(Task::none())
             }
 
-            Message::NcmPlaylistAddResult(_song_id, _playlist_id, result) => {
-                self.ui.overlay_stack.pop();
-                match result {
-                    Ok(()) => {
-                        let msg = self.core.locale.get(crate::i18n::Key::SongAddedToPlaylist);
-                        Some(Self::toast_success(msg.to_string()))
+            Message::NcmPlaylistAddResult(song_id, _playlist_id, result) => match result {
+                Ok(()) => {
+                    use crate::ui::overlay::{ModalKind, OverlayKind};
+                    if let Some(entry) = self.ui.overlay_stack.last()
+                        && let OverlayKind::Modal(
+                            ModalKind::PlaylistPicker {
+                                song_id: selected, ..
+                            },
+                            _,
+                        ) = &entry.kind
+                        && selected.unsigned_abs() == *song_id
+                    {
+                        self.ui.overlay_stack.pop();
                     }
-                    Err(e) => Some(Self::toast_error(format!(
-                        "{}: {}",
-                        self.core.locale.get(crate::i18n::Key::SongEditFailed),
-                        e
-                    ))),
+                    let msg = self.core.locale.get(Key::SongAddedToPlaylist);
+                    Some(Self::toast_success(msg.to_string()))
                 }
-            }
+                Err(e) => Some(Self::toast_error(format!(
+                    "{}: {}",
+                    locale.get(Key::OperationFailed),
+                    locale.error_summary(e)
+                ))),
+            },
 
             _ => None,
         }
     }
 
-    /// Load user playlists (liked songs + collected playlists)
-    fn load_user_playlists(&self) -> Task<Message> {
-        let client = self.core.ncm_client.clone();
-        let uid = self.core.user_info.as_ref().map(|u| u.user_id).unwrap_or(0);
-        let nickname = self
-            .core
-            .user_info
-            .as_ref()
-            .map(|u| u.nickname.clone())
-            .unwrap_or_default();
-
-        if uid == 0 {
+    fn load_account_data(&self) -> Task<Message> {
+        let (Some(user), Some(client)) = (&self.core.user_info, self.core.ncm_client.clone())
+        else {
             return Task::none();
-        }
-
-        Task::perform(
-            async move {
-                if let Some(client) = client {
-                    match client.user_playlists(uid, 0, 100).await {
-                        Ok(mut playlists) => {
-                            // First playlist is "liked songs", rename it
-                            if let Some(first) = playlists.first_mut() {
-                                first.name = format!("{} 喜欢的音乐", nickname);
-                            }
-                            playlists
-                        }
-                        Err(e) => {
-                            error!("Failed to load user playlists: {:?}", e);
-                            Vec::new()
-                        }
+        };
+        let uid = user.user_id;
+        let likes = client.clone();
+        let locale = self.core.locale;
+        Task::batch([
+            Task::perform(
+                async move { client.user_playlists(uid, 0, 100).await },
+                move |result| match result {
+                    Ok(playlists) => Message::UserPlaylistsLoaded(playlists),
+                    Err(error) => {
+                        Message::ShowErrorToast(locale.error_summary(&error.into()).to_owned())
                     }
-                } else {
-                    Vec::new()
-                }
-            },
-            Message::UserPlaylistsLoaded,
-        )
+                },
+            ),
+            Task::perform(
+                async move { likes.user_song_id_list(uid).await },
+                move |result| match result {
+                    Ok(ids) => {
+                        let mut info = UserInfo::new(uid, String::new());
+                        info.like_songs = ids.into_iter().collect();
+                        Message::UserInfoLoaded(info)
+                    }
+                    Err(error) => {
+                        Message::ShowErrorToast(locale.error_summary(&error.into()).to_owned())
+                    }
+                },
+            ),
+        ])
     }
 
     /// Load the redesigned home data.
@@ -2297,6 +2249,7 @@ impl App {
                                 cover_url: detail.cover_url,
                                 creator: detail.creator,
                                 subscribed: detail.subscribed,
+                                is_liked_songs: false,
                             }),
                             Err(e) => {
                                 error!("Failed to load Private Radar metadata: {:?}", e);

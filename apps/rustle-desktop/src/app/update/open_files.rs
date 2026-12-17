@@ -86,6 +86,7 @@ impl App {
 
     /// Handle local file open messages
     pub(super) fn handle_open_files(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::OpenLocalFiles(paths) => {
                 if paths.is_empty() || !self.cancel_playback_transaction() {
@@ -125,9 +126,9 @@ impl App {
                 let mut tasks = Vec::new();
                 if *skipped > 0 {
                     let text = if songs.is_empty() {
-                        "无法打开所选文件：格式不受支持或文件不可读".to_string()
+                        locale.get(crate::i18n::Key::CannotOpenFiles).to_string()
                     } else {
-                        format!("已跳过 {skipped} 个无法打开的文件")
+                        locale.skipped_files(skipped)
                     };
                     tasks.push(Self::toast_warning(text));
                 }

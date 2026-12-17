@@ -61,6 +61,16 @@ impl Database {
         ops::mark_song_available_by_path(&self.pool, path).await
     }
 
+    pub async fn move_watched_song(
+        &self,
+        old_path: &str,
+        new_path: &str,
+        old_id: i64,
+        new_id: i64,
+    ) -> Result<bool> {
+        ops::move_watched_song(&self.pool, old_path, new_path, old_id, new_id).await
+    }
+
     pub async fn update_song_path(&self, old_path: &str, new_path: &str) -> Result<()> {
         ops::update_song_path(&self.pool, old_path, new_path).await
     }
@@ -119,7 +129,7 @@ impl Database {
         ops::get_playlist(&self.pool, id).await
     }
 
-    pub async fn add_song_to_playlist(&self, playlist_id: i64, song_id: i64) -> Result<()> {
+    pub async fn add_song_to_playlist(&self, playlist_id: i64, song_id: i64) -> Result<bool> {
         ops::add_song_to_playlist(&self.pool, playlist_id, song_id).await
     }
 
@@ -149,7 +159,20 @@ impl Database {
         description: Option<&str>,
         cover_path: Option<&str>,
     ) -> Result<()> {
-        ops::update_playlist_full(&self.pool, id, name, description, cover_path).await
+        self.edit_playlist(id, name, description, cover_path, None)
+            .await
+    }
+
+    pub async fn edit_playlist(
+        &self,
+        id: i64,
+        name: &str,
+        description: Option<&str>,
+        cover_path: Option<&str>,
+        watch_enabled: Option<bool>,
+    ) -> Result<()> {
+        ops::update_playlist_full(&self.pool, id, name, description, cover_path, watch_enabled)
+            .await
     }
 
     // ============ Queue Operations ============

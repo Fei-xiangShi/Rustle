@@ -95,6 +95,7 @@ pub struct PlaylistViewPayload {
 pub enum Message {
     /// No-op message for event interception (modal backdrop clicks)
     Noop,
+    SessionResult(u64, Box<Message>),
     AudioIndexReady(Option<Arc<crate::utils::audio_index::AudioIndex>>),
     AudioIndexRefresh,
     AudioFilesChanged(Arc<[PathBuf]>),
@@ -242,7 +243,7 @@ pub enum Message {
     PlaybackSelectionFailed(u64, String),
     FmRefillLoaded(u64, Result<Vec<Track>, crate::error::AppError>),
     /// Recently played loaded
-    RecentlyPlayedLoaded(Vec<DbSong>),
+    RecentlyPlayedLoaded(u64, Vec<DbSong>),
     /// Watched local library folders restored from database
     WatchedFoldersLoaded(Vec<DbWatchedFolder>),
 
@@ -261,6 +262,7 @@ pub enum Message {
     WatcherEvent(WatchEvent),
     /// Background watcher mutation completed for a local playlist
     WatchedFolderSyncCompleted(Option<i64>),
+    WatchedFileMoved(PathBuf, PathBuf, Option<i64>, Option<i64>),
     /// Show info toast notification
     ShowInfoToast(String),
     /// Show success toast notification
@@ -284,7 +286,7 @@ pub enum Message {
     /// Playlist deleted confirmation
     PlaylistDeleted(i64),
     /// Playlist view loaded from database
-    PlaylistViewLoaded(PlaylistViewPayload),
+    PlaylistViewLoaded(u64, PlaylistViewPayload),
     /// NCM playlist songs converted for display.
     NcmPlaylistSongsReady(u64, i64, Vec<crate::ui::pages::PlaylistSongView>),
     /// A batch of NCM playlist songs converted for display.
@@ -341,6 +343,8 @@ pub enum Message {
     SavePlaylistEdits,
     /// Playlist updated in database (with playlist id to reload)
     PlaylistUpdated(i64),
+    MembershipChanged(i64, bool),
+    WriteFailed(AppError),
 
     // ============ Lyrics page ============
     /// Open lyrics page
@@ -463,24 +467,18 @@ pub enum Message {
     // ============ Download ============
     /// Download a single song by song_id
     DownloadSong(i64),
-    /// Download URL resolved (song_id, ncm_id, url, metadata)
-    DownloadUrlResolved(i64, u64, String, crate::metadata::SongMetadata),
     /// Download all songs in a playlist
     DownloadPlaylist(i64),
     /// Request download playlist with confirmation (playlist_id, name, song_count)
     RequestDownloadPlaylist(i64, String, u32),
     /// Confirm batch download from confirmation dialog
     ConfirmDownloadPlaylist,
-    /// Playlist download URLs resolved (vec of (song_id, ncm_id, url, metadata))
-    DownloadBatchEnqueue(Vec<(i64, u64, String, crate::metadata::SongMetadata)>),
-    /// Cancel a download
+    DownloadEnqueue(Vec<(u64, crate::metadata::SongMetadata)>),
     DownloadCancel(i64),
-    /// Download progress update (song_id, downloaded_bytes, total_bytes)
-    DownloadProgress(i64, u64, u64),
-    /// Download completed (song_id, file_path)
-    DownloadCompleted(i64, String),
-    /// Download failed (song_id, error_message)
-    DownloadError(i64, AppError),
+    DownloadProgress(i64, u64, u64, u64, std::time::Instant),
+    DownloadCompleted(i64, u64, String, crate::api::NcmQualityLevel),
+    DownloadError(i64, u64, AppError),
+    HistoryDeleted(i64),
     /// Delete a download history entry by song_id
     DeleteDownloadHistory(i64),
     /// Switch download panel tab
@@ -606,17 +604,17 @@ pub enum Message {
     NcmPlaylistCreatorDetailLoaded(u64, i64, UserDetail),
     /// NCM playlist request failed. The generation prevents an old request
     /// from changing a page that has since been opened again.
-    NcmPlaylistLoadFailed(u64, i64, AppError),
+    DetailLoadFailed(u64, i64, AppError),
     /// Artist detail loaded
     ArtistDetailLoaded(u64, ArtistDetail),
     /// Album detail loaded
     AlbumDetailLoaded(u64, AlbumDetail),
     /// Artist albums loaded for artist page
-    ArtistAlbumsLoaded(i64, Vec<AlbumSummary>),
+    ArtistAlbumsLoaded(u64, i64, Vec<AlbumSummary>),
     /// User page detail loaded
     UserPageDetailLoaded(u64, i64, UserDetail),
     /// User playlists loaded for user page
-    UserPagePlaylistsLoaded(i64, Vec<PlaylistSummary>),
+    UserPagePlaylistsLoaded(u64, i64, Vec<PlaylistSummary>),
     /// Artist detail loaded for a user page
     UserArtistDetailLoaded(u64, i64, ArtistDetail),
 
@@ -792,7 +790,7 @@ pub enum Message {
     /// Save song edits to file
     SaveSongEdits(i64),
     /// Song edits saved successfully
-    SongEditsSaved(i64),
+    SongEditsSaved(Box<crate::database::DbSong>),
     /// Song edits save failed
     SongEditsFailed {
         song_id: i64,
@@ -865,6 +863,7 @@ impl std::fmt::Debug for Message {
             Self::AnimationTick(_) => simple!("AnimationTick"),
             Self::SmoothScroll(_) => simple!("SmoothScroll"),
             Self::PlaybackTick => simple!("PlaybackTick"),
+            Self::SessionResult(..) => simple!("SessionResult"),
             Self::Noop => simple!("Noop"),
             Self::NoOp => simple!("NoOp"),
 
@@ -898,7 +897,9 @@ impl std::fmt::Debug for Message {
                 id,
                 result.is_ok()
             ),
-            Self::RecentlyPlayedLoaded(v) => simple!("RecentlyPlayedLoaded", "{} songs", v.len()),
+            Self::RecentlyPlayedLoaded(_, v) => {
+                simple!("RecentlyPlayedLoaded", "{} songs", v.len())
+            }
             Self::UserPlaylistsLoaded(v) => simple!("UserPlaylistsLoaded", "{} playlists", v.len()),
 
             Self::DatabaseReady(_) => simple!("DatabaseReady"),
@@ -935,12 +936,9 @@ impl std::fmt::Debug for Message {
                 detail.user_id,
                 generation
             ),
-            Self::NcmPlaylistLoadFailed(generation, id, _) => simple!(
-                "NcmPlaylistLoadFailed",
-                "id={}, generation={}",
-                id,
-                generation
-            ),
+            Self::DetailLoadFailed(generation, id, _) => {
+                simple!("DetailLoadFailed", "id={}, generation={}", id, generation)
+            }
             Self::ArtistDetailLoaded(generation, d) => simple!(
                 "ArtistDetailLoaded",
                 "id={}, generation={}",
@@ -953,7 +951,7 @@ impl std::fmt::Debug for Message {
                 d.id,
                 generation
             ),
-            Self::ArtistAlbumsLoaded(id, albums) => {
+            Self::ArtistAlbumsLoaded(_, id, albums) => {
                 simple!(
                     "ArtistAlbumsLoaded",
                     "page_id={}, albums={}",
@@ -970,7 +968,7 @@ impl std::fmt::Debug for Message {
                     generation
                 )
             }
-            Self::UserPagePlaylistsLoaded(id, playlists) => {
+            Self::UserPagePlaylistsLoaded(_, id, playlists) => {
                 simple!(
                     "UserPagePlaylistsLoaded",
                     "page_id={}, playlists={}",
@@ -987,7 +985,7 @@ impl std::fmt::Debug for Message {
                     generation
                 )
             }
-            Self::PlaylistViewLoaded(payload) => {
+            Self::PlaylistViewLoaded(_, payload) => {
                 simple!("PlaylistViewLoaded", "id={}", payload.view.id)
             }
             Self::NcmPlaylistSongsReady(generation, id, songs) => {
@@ -1124,6 +1122,7 @@ impl std::fmt::Debug for Message {
                 simple!("ImportedPlaylistCreated", "success={}", result.is_ok())
             }
             Self::WatcherEvent(_) => simple!("WatcherEvent"),
+            Self::WatchedFileMoved(..) => simple!("WatchedFileMoved"),
             Self::WatchedFolderSyncCompleted(id) => {
                 simple!("WatchedFolderSyncCompleted", "{:?}", id)
             }
@@ -1165,6 +1164,8 @@ impl std::fmt::Debug for Message {
             Self::PickCoverImage => simple!("PickCoverImage"),
             Self::CoverImagePicked(_) => simple!("CoverImagePicked"),
             Self::SavePlaylistEdits => simple!("SavePlaylistEdits"),
+            Self::MembershipChanged(..) => simple!("MembershipChanged"),
+            Self::WriteFailed(..) => simple!("WriteFailed"),
             Self::PlaylistUpdated(id) => simple!("PlaylistUpdated", "{}", id),
 
             // Lyrics
@@ -1515,29 +1516,27 @@ impl std::fmt::Debug for Message {
             Self::SongEditCoverReplaced(id, _) => simple!("SongEditCoverReplaced", "{}", id),
             Self::PickSongEditCover(id) => simple!("PickSongEditCover", "{}", id),
             Self::SaveSongEdits(id) => simple!("SaveSongEdits", "{}", id),
-            Self::SongEditsSaved(id) => simple!("SongEditsSaved", "{}", id),
+            Self::SongEditsSaved(song) => simple!("SongEditsSaved", "{}", song.id),
             Self::SongEditsFailed { song_id, error: _ } => {
                 simple!("SongEditsFailed", "{}", song_id)
             }
 
             // Download
             Self::DownloadSong(id) => simple!("DownloadSong", "{}", id),
-            Self::DownloadUrlResolved(sid, nid, ..) => {
-                simple!("DownloadUrlResolved", "{}, ncm={}", sid, nid)
-            }
+            Self::HistoryDeleted(..) => simple!("HistoryDeleted"),
             Self::DownloadPlaylist(id) => simple!("DownloadPlaylist", "{}", id),
             Self::DownloadCancel(id) => simple!("DownloadCancel", "{}", id),
-            Self::DownloadProgress(sid, dl, total) => {
+            Self::DownloadProgress(sid, _, dl, total, _) => {
                 simple!("DownloadProgress", "{}, {}/{}", sid, dl, total)
             }
-            Self::DownloadCompleted(sid, path) => {
+            Self::DownloadCompleted(sid, _, path, _) => {
                 simple!("DownloadCompleted", "{}, {}", sid, path)
             }
-            Self::DownloadError(sid, e) => simple!("DownloadError", "{}, {}", sid, e),
+            Self::DownloadError(sid, _, e) => simple!("DownloadError", "{}, {}", sid, e),
             Self::DeleteDownloadHistory(sid) => simple!("DeleteDownloadHistory", "{}", sid),
             Self::SwitchDownloadTab(_) => simple!("SwitchDownloadTab"),
-            Self::DownloadBatchEnqueue(items) => {
-                simple!("DownloadBatchEnqueue", "{} items", items.len())
+            Self::DownloadEnqueue(items) => {
+                simple!("DownloadEnqueue", "{} items", items.len())
             }
             Self::RequestDownloadPlaylist(id, name, count) => {
                 simple!("RequestDownloadPlaylist", "{}, {}, {}", id, name, count)

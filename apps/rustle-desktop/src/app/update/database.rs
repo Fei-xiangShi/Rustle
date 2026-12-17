@@ -290,6 +290,7 @@ impl App {
 
     /// Handle database-related messages
     pub fn handle_database(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::DatabaseReady(db) => {
                 tracing::info!("Database initialized successfully");
@@ -471,7 +472,12 @@ impl App {
                 Some(Task::none())
             }
 
-            Message::RecentlyPlayedLoaded(songs) => {
+            Message::RecentlyPlayedLoaded(generation, songs) => {
+                if self.ui.current_route != crate::app::Route::RecentlyPlayed
+                    || *generation != self.ui.playlist_page.ncm_load_generation
+                {
+                    return Some(Task::none());
+                }
                 tracing::info!("Loaded {} recently played songs", songs.len());
                 self.store_db_song_cover_paths(songs);
                 self.library.recently_played = songs.clone();
@@ -508,11 +514,7 @@ impl App {
                                 artist: meta.artist.clone(),
                                 album: meta.album.clone(),
                                 duration: meta.duration_display(),
-                                added_date: self
-                                    .core
-                                    .locale
-                                    .get(crate::i18n::Key::RecentlyPlayedList)
-                                    .to_string(),
+                                added_date: None,
                                 source: crate::utils::compute_source(
                                     &song.file_path,
                                     song.id,
@@ -526,14 +528,8 @@ impl App {
 
                 // Calculate total duration
                 let total_secs: u64 = songs.iter().map(|s| s.duration_secs as u64).sum();
-                let total_mins = total_secs / 60;
-                let total_hours = total_mins / 60;
-                let remaining_mins = total_mins % 60;
-                let total_duration = if total_hours > 0 {
-                    format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-                } else {
-                    format!("{} 分钟", total_mins)
-                };
+                let total_duration =
+                    crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
                 // Recently played has no playlist-owned cover. Reuse the
                 // first available song cover so the detail header can derive
@@ -566,7 +562,7 @@ impl App {
                     artist_albums: Vec::new(),
                     user_playlists: Vec::new(),
                     cover_path,
-                    owner: "本地".to_string(),
+                    owner: locale.get(crate::i18n::Key::Local).to_string(),
                     owner_artist_id: None,
                     owner_avatar_path: None,
                     creator_id: 0,

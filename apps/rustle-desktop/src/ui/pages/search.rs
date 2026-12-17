@@ -114,12 +114,12 @@ fn view_for_context<'a>(
 
     // Content area
     let content: Element<'a, Message> = if state.loading {
-        loading_state(context)
+        loading_state(locale, context)
     } else if state.error.is_some() {
         container(
             column![
-                text("搜索失败，请重试").size(tokens.text(TextRole::Body)),
-                button(text("重试").size(tokens.text(TextRole::Label)))
+                text(locale.get(Key::SearchFailed)).size(tokens.text(TextRole::Body)),
+                button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
                     .padding(tokens.space(10.0))
                     .on_press(Message::SearchSubmit)
                     .style(move |theme, status| theme::secondary_button(
@@ -137,11 +137,12 @@ fn view_for_context<'a>(
         match state.active_tab {
             SearchTab::Songs => {
                 if state.tracks.is_empty() {
-                    empty_results_state(&state.keyword, context)
+                    empty_results_state(locale, &state.keyword, context)
                 } else {
                     let columns = PlaylistColumns::online().for_context(context);
                     let table_header = playlist_view::build_header(locale, columns, context);
                     let virtual_list = playlist_view::build_search_list(SongListView {
+                        locale,
                         songs: &state.song_views,
                         filtered_indices: None,
                         image_state,
@@ -177,9 +178,9 @@ fn view_for_context<'a>(
                     SearchTab::Songs => true,
                 };
                 let content = if is_empty {
-                    empty_results_state(&state.keyword, context)
+                    empty_results_state(locale, &state.keyword, context)
                 } else {
-                    let grid = grid_results(state, image_state, state.active_tab, context);
+                    let grid = grid_results(locale, state, image_state, state.active_tab, context);
                     let col = column![grid, Space::new().height(tokens.space(24.0))];
 
                     col.padding(Padding::new(tokens.space(32.0)).top(0.0))
@@ -194,7 +195,8 @@ fn view_for_context<'a>(
     let mut body = column![header_section, container(content).height(Fill).width(Fill)];
     if state.total_count > PAGE_SIZE || state.current_page > 0 {
         body = body.push(
-            container(pagination(state, context)).padding([tokens.space(12.0), tokens.space(16.0)]),
+            container(pagination(locale, state, context))
+                .padding([tokens.space(12.0), tokens.space(16.0)]),
         );
     }
     container(body.width(Fill).height(Fill))
@@ -286,6 +288,7 @@ fn search_tabs(
 }
 
 fn grid_results<'a>(
+    locale: Locale,
     state: &'a SearchPageState,
     image_state: &'a ImageState,
     tab: SearchTab,
@@ -320,6 +323,7 @@ fn grid_results<'a>(
 
                 let cover_handle = image_state.get(kind, item_id);
                 let card = grid_card(GridCardView {
+                    locale,
                     item: *item,
                     cover_handle,
                     kind,
@@ -350,6 +354,7 @@ fn grid_results<'a>(
 
 /// Grid card for album/playlist
 struct GridCardView<'a> {
+    pub locale: Locale,
     item: GridItemRef<'a>,
     cover_handle: Option<&'a iced::widget::image::Handle>,
     kind: ImageKind,
@@ -363,6 +368,7 @@ struct GridCardView<'a> {
 
 fn grid_card<'a>(view: GridCardView<'a>) -> Element<'a, Message> {
     let GridCardView {
+        locale,
         item,
         cover_handle,
         kind,
@@ -402,7 +408,7 @@ fn grid_card<'a>(view: GridCardView<'a>) -> Element<'a, Message> {
                 color: Some(theme::text_primary(theme)),
             })
             .width(card_width),
-        text(item.subtitle())
+        text(item.subtitle(locale))
             .size(tokens.text(TextRole::Caption))
             .style(|theme| iced::widget::text::Style {
                 color: Some(theme::text_muted(theme)),
@@ -455,10 +461,10 @@ impl<'a> GridItemRef<'a> {
         }
     }
 
-    fn subtitle(self) -> String {
+    fn subtitle(self, locale: Locale) -> String {
         match self {
             Self::Album(item) => item.artist_names(),
-            Self::Artist(_) => "歌手".to_string(),
+            Self::Artist(_) => locale.get(Key::ArtistTypeLabel).to_string(),
             Self::Playlist(item) => item.creator.nickname.clone(),
             Self::Video(item) => item.artist_name.clone(),
             Self::Radio(item) => {
@@ -546,7 +552,11 @@ fn cover_base_style(
 }
 
 /// Pagination component
-fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Element<'a, Message> {
+fn pagination<'a>(
+    locale: Locale,
+    state: &'a SearchPageState,
+    context: ResponsiveContext,
+) -> Element<'a, Message> {
     let tokens = context.tokens;
     let total_pages = state.total_count.div_ceil(PAGE_SIZE);
     let current_page = state.current_page;
@@ -554,7 +564,7 @@ fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Ele
     let mut items: Vec<Element<'a, Message>> = Vec::new();
 
     // Previous button
-    let prev_btn = button(text("上一页").size(tokens.text(TextRole::Label)))
+    let prev_btn = button(text(locale.get(Key::PreviousPage)).size(tokens.text(TextRole::Label)))
         .padding(
             Padding::new(tokens.space(8.0))
                 .left(tokens.space(16.0))
@@ -568,7 +578,7 @@ fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Ele
         });
     items.push(prev_btn.into());
 
-    let page_input = text_input("页码", &state.page_input)
+    let page_input = text_input(locale.get(Key::PageNumber), &state.page_input)
         .id(iced::widget::Id::new("search_page_input"))
         .on_input(Message::SearchPageInputChanged)
         .on_submit(Message::SearchPageJump)
@@ -587,7 +597,7 @@ fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Ele
             .into(),
     );
     items.push(
-        button(text("跳转").size(tokens.text(TextRole::Label)))
+        button(text(locale.get(Key::JumpToPage)).size(tokens.text(TextRole::Label)))
             .padding(tokens.space(8.0))
             .style(move |theme, status| {
                 theme::secondary_button(theme, status, tokens.theme_metrics())
@@ -597,7 +607,7 @@ fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Ele
     );
 
     // Next button
-    let next_btn = button(text("下一页").size(tokens.text(TextRole::Label)))
+    let next_btn = button(text(locale.get(Key::NextPage)).size(tokens.text(TextRole::Label)))
         .padding(
             Padding::new(tokens.space(8.0))
                 .left(tokens.space(16.0))
@@ -622,10 +632,10 @@ fn pagination<'a>(state: &'a SearchPageState, context: ResponsiveContext) -> Ele
 }
 
 /// Loading state
-fn loading_state<'a>(context: ResponsiveContext) -> Element<'a, Message> {
+fn loading_state<'a>(locale: Locale, context: ResponsiveContext) -> Element<'a, Message> {
     let tokens = context.tokens;
     container(
-        text("搜索中...")
+        text(locale.get(Key::Searching))
             .size(tokens.text(TextRole::BodyLarge))
             .style(|theme| iced::widget::text::Style {
                 color: Some(theme::text_muted(theme)),
@@ -639,13 +649,13 @@ fn loading_state<'a>(context: ResponsiveContext) -> Element<'a, Message> {
 }
 
 /// Empty search state (no keyword entered)
-fn empty_search_state<'a>(_locale: Locale, context: ResponsiveContext) -> Element<'a, Message> {
+fn empty_search_state<'a>(locale: Locale, context: ResponsiveContext) -> Element<'a, Message> {
     let tokens = context.tokens;
     container(
         column![
             text("🔍").size(tokens.text(TextRole::Display)),
             Space::new().height(tokens.space(16.0)),
-            text("输入关键词开始搜索")
+            text(locale.get(Key::SearchPrompt))
                 .size(tokens.text(TextRole::BodyLarge))
                 .style(|theme| iced::widget::text::Style {
                     color: Some(theme::text_muted(theme)),
@@ -662,13 +672,17 @@ fn empty_search_state<'a>(_locale: Locale, context: ResponsiveContext) -> Elemen
 }
 
 /// Empty results state
-fn empty_results_state<'a>(keyword: &str, context: ResponsiveContext) -> Element<'a, Message> {
+fn empty_results_state<'a>(
+    locale: Locale,
+    keyword: &str,
+    context: ResponsiveContext,
+) -> Element<'a, Message> {
     let tokens = context.tokens;
     container(
         column![
             text("🔍").size(tokens.text(TextRole::Display)),
             Space::new().height(tokens.space(16.0)),
-            text(format!("未找到 \"{}\" 的相关结果", keyword))
+            text(locale.no_results(keyword))
                 .size(tokens.text(TextRole::BodyLarge))
                 .width(Fill)
                 .wrapping(Wrapping::WordOrGlyph)

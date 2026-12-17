@@ -89,7 +89,7 @@ fn build_header(
 
     let stats = text(
         user.profile_stats
-            .clone()
+            .map(|stats| stats.label(locale))
             .unwrap_or_else(|| locale.get(Key::ProfileStatsFallback).to_string()),
     )
     .size(tokens.text(TextRole::Title))
@@ -102,7 +102,13 @@ fn build_header(
             .description
             .clone()
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| locale.get(Key::ProfileNoBio).to_string());
+            .unwrap_or_else(|| {
+                if user.owner_artist_id.is_some() {
+                    locale.get(Key::Musician).to_owned()
+                } else {
+                    locale.cloud_user(&user.name)
+                }
+            });
         let has_description = user
             .description
             .as_ref()

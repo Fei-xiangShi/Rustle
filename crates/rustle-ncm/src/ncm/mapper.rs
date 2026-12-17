@@ -307,6 +307,7 @@ pub fn playlist_summary_from_value(
         name: str_value(item, "name"),
         cover_url: first_str(item, &["coverImgUrl", "picUrl", "coverUrl"]),
         creator: user_summary_from_value(item.get("creator")),
+        is_liked_songs: item.get("specialType").and_then(as_u64) == Some(5),
         subscribed: item
             .get("subscribed")
             .and_then(as_bool)
@@ -983,6 +984,17 @@ mod playlist_summary_tests {
     use serde_json::json;
 
     use super::{PlaylistSource, playlist_summaries};
+
+    #[test]
+    fn liked_playlist_uses_service_identity_not_position_or_name() {
+        let normal =
+            super::playlist_summary_from_value(&json!({"id":1,"name":"Liked songs"}), false)
+                .unwrap();
+        let liked =
+            super::playlist_summary_from_value(&json!({"id":2,"specialType":5}), false).unwrap();
+        assert!(!normal.is_liked_songs);
+        assert!(liked.is_liked_songs);
+    }
 
     #[test]
     fn maps_high_quality_playlist_response_shape() {

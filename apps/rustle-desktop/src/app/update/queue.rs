@@ -32,6 +32,7 @@ impl App {
 
     /// Handle queue-related messages
     pub fn handle_queue(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::ToggleQueue => {
                 self.ui.queue_visible = !self.ui.queue_visible;
@@ -99,7 +100,7 @@ impl App {
                         "playlist_queue_source_unavailable"
                     );
                     return Some(Self::toast_warning(
-                        "当前页面的歌曲数据尚未就绪，请稍后重试".to_string(),
+                        locale.get(crate::i18n::Key::SongsNotReady).to_string(),
                     ));
                 }
 
@@ -171,11 +172,13 @@ impl App {
                     .and_then(|id| self.playback.queue.index_of(id))
                 {
                     return Some(Task::batch([
-                        Self::toast_error(format!("无法播放：{reason}")),
+                        Self::toast_error(locale.cannot_play(locale.error_summary(reason))),
                         self.handle_playback_failure(idx, reason.user_summary()),
                     ]));
                 }
-                Some(Self::toast_error(format!("无法加载歌曲：{reason}")))
+                Some(Self::toast_error(
+                    locale.cannot_load(locale.error_summary(reason)),
+                ))
             }
 
             Message::RemoveFromQueue(idx) => {

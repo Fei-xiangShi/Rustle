@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use crate::app::Message;
+use crate::i18n::{Key, Locale};
 use crate::ui::responsive::UiTokens;
 use crate::ui::theme;
 use crate::ui::widgets::{ProgressRing, view_progress_ring_styled};
@@ -126,38 +127,38 @@ impl ImportingPlaylist {
         }
     }
 
-    pub fn complete(&mut self, imported: u64, skipped: u64, errors: u64) {
+    pub fn complete(&mut self, locale: Locale, imported: u64, skipped: u64, errors: u64) {
         self.completed = true;
         self.progress = 1.0;
         self.cancelling = false;
         self.skipped = skipped;
         self.errors = errors;
         self.status_text = Some(if errors > 0 {
-            format!("完成：{} 首成功，{} 个错误", imported, errors)
+            locale.import_errors(imported, skipped, errors)
         } else if skipped > 0 {
-            format!("完成：{} 首成功，{} 个跳过", imported, skipped)
+            locale.import_skips(imported, skipped)
         } else {
-            format!("完成：{} 首歌曲", imported)
+            locale.imported(imported)
         });
     }
 
-    pub fn begin_cancelling(&mut self) {
+    pub fn begin_cancelling(&mut self, locale: Locale) {
         self.cancelling = true;
-        self.status_text = Some("正在取消...".to_string());
+        self.status_text = Some(locale.get(Key::Cancelling).to_string());
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
         self.status_text = Some(status.into());
     }
 
-    pub fn record_skip(&mut self, file_name: &str, reason: &str) {
+    pub fn record_skip(&mut self, locale: Locale, file_name: &str, reason: &str) {
         self.skipped += 1;
         let mut file_name = file_name.to_string();
         if file_name.chars().count() > 24 {
             file_name = format!("{}...", file_name.chars().take(24).collect::<String>());
         }
         self.recent_skips
-            .insert(0, format!("跳过 {}：{}", file_name, reason));
+            .insert(0, locale.skipped(file_name, reason));
         self.recent_skips.truncate(3);
     }
 
@@ -210,7 +211,7 @@ mod tests {
     #[test]
     fn cancellation_before_creation_prevents_scan_and_retains_cleanup_id() {
         let mut playlist = ImportingPlaylist::new("Music".into(), PathBuf::new());
-        playlist.begin_cancelling();
+        playlist.begin_cancelling(Default::default());
         assert!(!playlist.attach_prepared(42));
         assert_eq!(playlist.playlist_id, Some(42));
         assert!(playlist.cancelling);
@@ -219,7 +220,7 @@ mod tests {
     #[test]
     fn import_animation_waits_for_persisted_playlist_before_check_and_fade() {
         let mut playlist = ImportingPlaylist::new("Music".into(), PathBuf::new());
-        playlist.complete(1, 0, 0);
+        playlist.complete(Default::default(), 1, 0, 0);
         playlist.ready();
         assert!(playlist.completion_started.is_none());
         assert!(!playlist.tick(Instant::now() + Duration::from_secs(2)));
@@ -248,7 +249,7 @@ mod tests {
         assert_eq!(playlist.progress, 0.475);
         playlist.update_progress(10, 10);
         assert_eq!(playlist.progress, 0.95);
-        playlist.complete(10, 0, 0);
+        playlist.complete(Default::default(), 10, 0, 0);
         assert_eq!(playlist.progress, 1.0);
     }
 }

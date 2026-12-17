@@ -55,7 +55,7 @@ pub async fn download_song(
     download_dir: &Path,
     meta: &crate::metadata::SongMetadata,
     lyrics: Option<String>,
-    on_progress: impl Fn(u64, u64),
+    mut on_progress: impl FnMut(u64, u64),
 ) -> Result<PathBuf> {
     // Ensure the download directory exists.
     fs::create_dir_all(download_dir)
@@ -67,7 +67,8 @@ pub async fn download_song(
         sanitize_filename(&meta.artist),
         sanitize_filename(&meta.title)
     );
-    let temp_anchor = download_dir.join(&stem);
+    let stem = crate::utils::truncate_utf8_to_bytes(&stem, 210);
+    let temp_anchor = download_dir.join("download");
     let tmp = crate::cache::unique_temp_path(&temp_anchor);
     let temporary_guard = std::sync::Arc::new(TemporaryDownload(tmp.clone()));
     // Download audio stream.
@@ -80,7 +81,7 @@ pub async fn download_song(
     }
 
     let total = response.content_length().unwrap_or(0);
-    let mut file = fs::File::create(&tmp)
+    let mut file = fs::File::create_new(&tmp)
         .map_err(|error| DownloadError::io("create temporary download", error))?;
     let mut downloaded: u64 = 0;
     let mut stream = response.bytes_stream();
@@ -149,29 +150,20 @@ pub async fn download_song(
         };
         extension.to_string()
     };
-    let dest = download_dir.join(format!("{}.{}", stem, ext));
-    // Finish the private file before exposing it to the library or reporting success.
-    let result = async {
-        let mut edits = crate::cache::prepare_song_tags(ncm_id, meta).await?;
-        edits.lyrics = lyrics;
-        let writer_guard = temporary_guard.clone();
-        tokio::task::spawn_blocking(move || {
-            verify_integrity(&writer_guard.0)?;
-            crate::features::import::save_metadata(&writer_guard.0, &edits)?;
-            verify_integrity(&writer_guard.0)
-        })
-        .await
-        .map_err(|e| DownloadError::io("join audio tagging", std::io::Error::other(e)))??;
-        crate::cache::publish_replace(&tmp, &dest)
-            .map_err(|e| DownloadError::io("publish tagged download", e))?;
-        Ok::<_, DownloadError>(())
-    }
-    .await;
-    if let Err(error) = result {
-        crate::cache::cleanup_temp_file(&tmp);
-        return Err(error);
-    }
 
+    // Finish the private file before exposing it to the library or reporting success.
+    let mut edits = crate::cache::prepare_song_tags(ncm_id, meta).await?;
+    edits.lyrics = lyrics;
+    let writer_guard = temporary_guard.clone();
+    tokio::task::spawn_blocking(move || {
+        verify_integrity(&writer_guard.0)?;
+        crate::features::import::save_metadata(&writer_guard.0, &edits)?;
+        verify_integrity(&writer_guard.0)
+    })
+    .await
+    .map_err(|e| DownloadError::io("join audio tagging", std::io::Error::other(e)))??;
+    let dest = publish_unique(&tmp, download_dir, stem, &ext)
+        .map_err(|error| DownloadError::io("publish tagged download", error))?;
     info!(
         "Downloaded: {:?} ({} bytes, {})",
         dest.file_name().unwrap_or_default(),
@@ -181,9 +173,53 @@ pub async fn download_song(
     Ok(dest)
 }
 
+fn publish_unique(
+    source: &Path,
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+) -> std::io::Result<PathBuf> {
+    for number in 1_u64.. {
+        let name = if number == 1 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem} ({number}).{extension}")
+        };
+        let target = dir.join(name);
+        match fs::hard_link(source, &target) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_publications_preserve_existing_and_new_files() {
+        let dir = crate::cache::unique_temp_path(&std::env::temp_dir().join("publish"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("song.mp3"), b"original").unwrap();
+        std::thread::scope(|scope| {
+            for value in ["first", "second"] {
+                let root = &dir;
+                scope.spawn(move || {
+                    let temp = root.join(value);
+                    fs::write(&temp, value).unwrap();
+                    let dest = publish_unique(&temp, root, "song", "mp3").unwrap();
+                    fs::remove_file(temp).unwrap();
+                    assert_eq!(fs::read_to_string(dest).unwrap(), value);
+                });
+            }
+        });
+        assert_eq!(fs::read(dir.join("song.mp3")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn aborting_a_download_removes_its_partial_file() {

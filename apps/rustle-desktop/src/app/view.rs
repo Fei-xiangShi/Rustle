@@ -68,6 +68,14 @@ impl App {
                     let display_position = self.ui.seek_preview_position.unwrap_or(position);
 
                     pages::lyrics::view(pages::lyrics::LyricsPageView {
+                        locale: self.core.locale,
+                        placeholder: self.core.locale.get(if self.ui.lyrics.is_loading {
+                            crate::i18n::Key::Loading
+                        } else if self.ui.lyrics.load_error.is_some() {
+                            crate::i18n::Key::LyricsFailed
+                        } else {
+                            crate::i18n::Key::LyricsNoLyrics
+                        }),
                         song,
                         image_state: &self.ui.image_state,
                         current_artists: &self.playback.current_artists,
@@ -249,6 +257,7 @@ impl App {
                 let _ = section;
                 pages::settings::view(pages::settings::SettingsPageView {
                     settings: &self.core.settings,
+                    proxy_draft: self.ui.proxy_draft.as_ref(),
                     audio_devices: self.audio_output_devices(),
                     font_families: self.lyrics_font_families(),
                     active_section: self.ui.active_settings_section,
@@ -369,6 +378,7 @@ impl App {
         });
 
         let player_bar = components::player_bar::view(components::player_bar::PlayerBarView {
+            locale: self.core.locale,
             context,
             current_song: self.playback.current_song.as_ref(),
             current_artists: &self.playback.current_artists,
@@ -490,7 +500,7 @@ impl App {
             context,
             self.ui.home.login_popup_open,
             self.ui.home.qr_code_path.as_ref(),
-            self.ui.home.qr_status.as_deref(),
+            self.ui.home.qr_status.map(|key| self.core.locale.get(key)),
             self.core.user_info.as_ref(),
             self.core.is_logged_in,
             self.core.locale,
@@ -588,16 +598,13 @@ impl App {
                                     Message::DismissTopModal,
                                     overlay::modal_body(
                                         context,
-                                        text(format!(
-                                            "确定要删除歌单「{}」吗？此操作无法撤销。",
-                                            playlist_name
-                                        ))
-                                        .size(
-                                            context
-                                                .tokens
-                                                .text(crate::ui::responsive::TextRole::BodyLarge),
-                                        )
-                                        .into(),
+                                        text(locale.delete_playlist(playlist_name))
+                                            .size(
+                                                context.tokens.text(
+                                                    crate::ui::responsive::TextRole::BodyLarge,
+                                                ),
+                                            )
+                                            .into(),
                                     ),
                                     overlay::modal_footer(
                                         context,
@@ -616,11 +623,8 @@ impl App {
                                 let title = locale
                                     .get(crate::i18n::Key::DownloadPlaylistTitle)
                                     .to_string();
-                                let template =
-                                    locale.get(crate::i18n::Key::DownloadPlaylistConfirm);
-                                let body = template
-                                    .replace("{name}", playlist_name)
-                                    .replace("{count}", &song_count.to_string());
+                                let body =
+                                    locale.download_confirm(playlist_name, *song_count as usize);
                                 let confirm_label = locale
                                     .get(crate::i18n::Key::DownloadPlaylistConfirmBtn)
                                     .to_string();
@@ -688,7 +692,7 @@ impl App {
                                     Some(pls) if !pls.is_empty() => {
                                         let mut col = column![].spacing(context.tokens.space(4.0));
                                         for pl in pls {
-                                            let pl_name = pl.name.clone();
+                                            let pl_name = locale.playlist_label(pl);
                                             let pl_id = pl.id;
                                             let cover_el = cover_image::custom(
                                                 self.ui
@@ -761,7 +765,7 @@ impl App {
                                     _ => {
                                         let playlists = self.library.playlists.clone();
                                         if playlists.is_empty() {
-                                            text("No playlists available")
+                                            text(locale.get(crate::i18n::Key::ProfileNoPlaylists))
                                                 .size(context.tokens.text(TextRole::Body))
                                                 .style(|theme| text::Style {
                                                     color: Some(crate::ui::theme::text_muted(

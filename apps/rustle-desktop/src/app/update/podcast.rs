@@ -3,7 +3,8 @@ use iced::Task;
 
 use super::page_loader::{PlaylistLoadState, convert_ncm_tracks_to_views_with_offset};
 use crate::app::{App, Message, Route};
-use crate::ui::pages::playlist::{ArtistPageTab, DetailPageKind, PlaylistView};
+use crate::i18n::Key;
+use crate::ui::pages::playlist::{ArtistPageTab, DetailPageKind, DetailSummary, PlaylistView};
 
 const PROGRAM_BATCH_SIZE: u32 = 500;
 
@@ -13,6 +14,7 @@ pub(super) fn podcast_page_id(id: u64) -> i64 {
 
 impl App {
     pub(super) fn open_podcast_route(&mut self, id: u64) -> Task<Message> {
+        let locale = self.core.locale;
         let preview = self
             .ui
             .search
@@ -29,7 +31,7 @@ impl App {
             name: preview
                 .as_ref()
                 .map(|radio| radio.name.clone())
-                .unwrap_or_else(|| "加载播客…".into()),
+                .unwrap_or_else(|| locale.get(Key::LoadingPodcast).into()),
             description: None,
             profile_stats: None,
             artist_tab: ArtistPageTab::TopSongs,
@@ -44,7 +46,7 @@ impl App {
             owner_avatar_path: None,
             creator_id: preview.as_ref().map_or(0, |radio| radio.creator.id),
             song_count: preview.as_ref().map_or(0, |radio| radio.program_count),
-            total_duration: "正在加载节目…".into(),
+            total_duration: crate::ui::pages::playlist::DetailSummary::LoadingEpisodes,
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -58,7 +60,7 @@ impl App {
             .begin_online_tracks(page_id, generation);
         self.ui.playlist_page.load_state = PlaylistLoadState::Loading;
         let Some(client) = self.core.ncm_client.clone() else {
-            return self.radio_load_failed("请先登录再查看播客");
+            return self.radio_load_failed(DetailSummary::Error(Key::PodcastLogin));
         };
         let (task, handle) = Task::perform(
             async move { client.radio_detail(id).await.map_err(Into::into) },
@@ -70,6 +72,7 @@ impl App {
     }
 
     fn fetch_radio_programs(&mut self, generation: u64, id: u64, offset: u32) -> Task<Message> {
+        let locale = self.core.locale;
         let Some(client) = self.core.ncm_client.clone() else {
             return Task::done(Message::RadioProgramsLoaded(
                 generation,
@@ -77,7 +80,7 @@ impl App {
                 offset,
                 Err(crate::error::AppError::new(
                     crate::error::ErrorCode::AuthenticationRequired,
-                    "请先登录再查看播客",
+                    locale.get(Key::PodcastLogin),
                 )),
             ));
         };
@@ -120,9 +123,11 @@ impl App {
                     }
                     Err(error) => {
                         tracing::warn!(%error, "Podcast detail failed");
-                        Some(self.radio_load_failed("播客详情加载失败，请重新打开重试"))
+                        Some(self.radio_load_failed(DetailSummary::Error(Key::PodcastFailed)))
                     }
-                    Ok(_) => Some(self.radio_load_failed("播客详情不匹配，请重新打开重试")),
+                    Ok(_) => {
+                        Some(self.radio_load_failed(DetailSummary::Error(Key::PodcastMismatch)))
+                    }
                 }
             }
             Message::RadioProgramsLoaded(generation, id, offset, result) => {
@@ -155,9 +160,11 @@ impl App {
                         if let Some(page) = &mut self.ui.playlist_page.current {
                             page.songs.extend(views);
                             page.total_duration = if batch.more {
-                                format!("已加载 {} 期，正在加载…", page.songs.len())
+                                crate::ui::pages::playlist::DetailSummary::LoadingMore(
+                                    page.songs.len(),
+                                )
                             } else {
-                                format!("{} 期节目", page.songs.len())
+                                crate::ui::pages::playlist::DetailSummary::Empty
                             };
                         }
                         if batch.more
@@ -166,7 +173,9 @@ impl App {
                             && tracks.is_empty()
                         {
                             return Some(
-                                self.radio_load_failed("接口重复返回已有节目，请重新打开重试"),
+                                self.radio_load_failed(DetailSummary::Error(
+                                    Key::DuplicateEpisodes,
+                                )),
                             );
                         }
                         if batch.more && batch.received > 0 {
@@ -176,7 +185,11 @@ impl App {
                                 offset.saturating_add(batch.received),
                             ))
                         } else if batch.more {
-                            Some(self.radio_load_failed("节目列表未完整返回，请重新打开重试"))
+                            Some(
+                                self.radio_load_failed(DetailSummary::Error(
+                                    Key::IncompleteEpisodes,
+                                )),
+                            )
                         } else {
                             self.ui.playlist_page.load_state = PlaylistLoadState::Ready;
                             Some(Task::none())
@@ -184,10 +197,7 @@ impl App {
                     }
                     Err(error) => {
                         tracing::warn!(radio_id = id, offset, error_code = %error.code().as_str(), %error, "Podcast programs failed");
-                        Some(self.radio_load_failed(&format!(
-                            "节目加载失败：{}。已加载内容保留，请稍后重试",
-                            error.user_summary()
-                        )))
+                        Some(self.radio_load_failed(DetailSummary::EpisodesFailed(error.clone())))
                     }
                 }
             }
@@ -195,11 +205,12 @@ impl App {
         }
     }
 
-    fn radio_load_failed(&mut self, message: &str) -> Task<Message> {
+    fn radio_load_failed(&mut self, summary: DetailSummary) -> Task<Message> {
+        let message = summary.label(self.core.locale);
         self.ui.playlist_page.load_state = PlaylistLoadState::Ready;
         if let Some(page) = &mut self.ui.playlist_page.current {
-            page.total_duration = message.into();
+            page.total_duration = summary;
         }
-        Self::toast_error(message.to_string())
+        Self::toast_error(message)
     }
 }

@@ -72,7 +72,10 @@ impl App {
 
             Message::ImportLocalPlaylist => {
                 tracing::info!("Import local playlist");
-                Some(Task::perform(open_folder_dialog(), Message::FolderSelected))
+                Some(Task::perform(
+                    open_folder_dialog(self.core.locale.get(crate::i18n::Key::ChooseMusicFolder)),
+                    Message::FolderSelected,
+                ))
             }
 
             Message::MouseMoved(position) => {

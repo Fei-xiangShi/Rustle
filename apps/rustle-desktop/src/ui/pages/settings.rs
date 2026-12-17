@@ -24,6 +24,7 @@ use crate::ui::{theme, widgets};
 /// Settings page view with fixed header and all sections on one scrollable page
 pub struct SettingsPageView<'a> {
     pub settings: &'a Settings,
+    pub proxy_draft: Option<&'a crate::app::ProxyDraft>,
     pub audio_devices: Vec<(String, String)>,
     pub font_families: Vec<String>,
     pub active_section: SettingsSection,
@@ -39,6 +40,7 @@ pub struct SettingsPageView<'a> {
 pub fn view<'a>(view: SettingsPageView<'a>) -> Element<'a, Message> {
     let SettingsPageView {
         settings,
+        proxy_draft,
         audio_devices,
         font_families,
         active_section,
@@ -80,6 +82,7 @@ pub fn view<'a>(view: SettingsPageView<'a>) -> Element<'a, Message> {
     // All sections on one page
     let all_sections = all_sections_content(SettingsSections {
         settings,
+        proxy_draft,
         audio_devices: &audio_devices,
         font_families: &font_families,
         locale,
@@ -234,6 +237,7 @@ fn tab_bar(
 /// All settings sections on one page
 struct SettingsSections<'a> {
     settings: &'a Settings,
+    proxy_draft: Option<&'a crate::app::ProxyDraft>,
     audio_devices: &'a [(String, String)],
     font_families: &'a [String],
     locale: Locale,
@@ -248,6 +252,7 @@ struct SettingsSections<'a> {
 fn all_sections_content(view: SettingsSections<'_>) -> Element<'static, Message> {
     let SettingsSections {
         settings,
+        proxy_draft,
         audio_devices,
         font_families,
         locale,
@@ -296,7 +301,7 @@ fn all_sections_content(view: SettingsSections<'_>) -> Element<'static, Message>
         container(column![
             section_header(locale.get(Key::SettingsNetworkTitle), context),
             Space::new().height(context.tokens.space(16.0)),
-            network_section(settings, locale, context),
+            network_section(settings, proxy_draft, locale, context),
         ])
         .id(SettingsSection::Network.widget_id()),
         Space::new().height(context.tokens.space(40.0)),
@@ -443,7 +448,7 @@ fn account_section(
                     context,
                     locale.get(Key::SettingsAccountLoggedInAs),
                     None,
-                    text("Loading...")
+                    text(locale.get(Key::Loading))
                         .size(tokens.text(TextRole::Body))
                         .style(|theme| text::Style {
                             color: Some(theme::text_primary(theme))
@@ -565,27 +570,19 @@ fn playback_section(
     locale: Locale,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
-    use crate::features::MusicQuality;
-
     let tokens = context.tokens;
-
-    // Build music quality options
-    let quality_options: Vec<String> = MusicQuality::all()
-        .iter()
-        .map(|q| q.display_name().to_string())
-        .collect();
-
-    let current_quality = settings.playback.music_quality.display_name().to_string();
 
     column![
         setting_row(
             context,
             locale.get(Key::SettingsMusicQuality),
             Some(locale.get(Key::SettingsMusicQualityDesc)),
-            styled_pick_list(context, quality_options, Some(current_quality), |value| {
-                let quality = MusicQuality::from_display_name(&value).unwrap_or(MusicQuality::High);
-                Message::UpdateMusicQuality(quality)
-            },)
+            quality_picker(
+                context,
+                locale,
+                settings.playback.music_quality,
+                Message::UpdateMusicQuality
+            )
         ),
         divider(context),
         setting_row(
@@ -673,24 +670,6 @@ fn display_section(
 
     let tokens = context.tokens;
 
-    let close_behavior_options = vec![
-        locale.get(Key::SettingsCloseBehaviorAsk).to_string(),
-        locale.get(Key::SettingsCloseBehaviorExit).to_string(),
-        locale.get(Key::SettingsCloseBehaviorMinimize).to_string(),
-    ];
-
-    let current_close_behavior = match settings.close_behavior {
-        CloseBehavior::Ask => locale.get(Key::SettingsCloseBehaviorAsk).to_string(),
-        CloseBehavior::Exit => locale.get(Key::SettingsCloseBehaviorExit).to_string(),
-        CloseBehavior::MinimizeToTray => locale.get(Key::SettingsCloseBehaviorMinimize).to_string(),
-    };
-
-    let ask_label = locale.get(Key::SettingsCloseBehaviorAsk).to_string();
-    let exit_label = locale.get(Key::SettingsCloseBehaviorExit).to_string();
-    let language_options: Vec<String> = Language::all()
-        .iter()
-        .map(|language| language.display_name().to_string())
-        .collect();
     let current_language = Language::from_code(&settings.display.language).unwrap_or_default();
 
     column![
@@ -708,18 +687,12 @@ fn display_section(
             context,
             locale.get(Key::SettingsLanguage),
             None,
-            styled_pick_list(
+            labeled_pick_list(
                 context,
-                language_options,
-                Some(current_language.display_name().to_string()),
-                |value| {
-                    let language = Language::all()
-                        .iter()
-                        .copied()
-                        .find(|language| language.display_name() == value)
-                        .unwrap_or_default();
-                    Message::UpdateAppLanguage(language.code().to_string())
-                },
+                Language::all().to_vec(),
+                Some(current_language),
+                |language| Message::UpdateAppLanguage(language.code().to_owned()),
+                |language| language.display_name().to_owned()
             )
         ),
         divider(context),
@@ -771,20 +744,22 @@ fn display_section(
             context,
             locale.get(Key::SettingsCloseBehavior),
             None,
-            styled_pick_list(
+            labeled_pick_list(
                 context,
-                close_behavior_options,
-                Some(current_close_behavior),
-                move |value| {
-                    let behavior = if value == ask_label {
-                        CloseBehavior::Ask
-                    } else if value == exit_label {
-                        CloseBehavior::Exit
-                    } else {
-                        CloseBehavior::MinimizeToTray
-                    };
-                    Message::UpdateCloseBehavior(behavior)
-                },
+                vec![
+                    CloseBehavior::Ask,
+                    CloseBehavior::Exit,
+                    CloseBehavior::MinimizeToTray
+                ],
+                Some(settings.close_behavior),
+                Message::UpdateCloseBehavior,
+                move |behavior| locale
+                    .get(match behavior {
+                        CloseBehavior::Ask => Key::SettingsCloseBehaviorAsk,
+                        CloseBehavior::Exit => Key::SettingsCloseBehaviorExit,
+                        CloseBehavior::MinimizeToTray => Key::SettingsCloseBehaviorMinimize,
+                    })
+                    .to_owned()
             )
         ),
     ]
@@ -863,39 +838,23 @@ fn system_section(
 
 fn network_section(
     settings: &Settings,
+    draft: Option<&crate::app::ProxyDraft>,
     locale: Locale,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     use crate::features::ProxyType;
 
-    let proxy_types = vec![
-        locale.get(Key::SettingsProxyNone).to_string(),
-        "HTTP".to_string(),
-        "HTTPS".to_string(),
-        "SOCKS5".to_string(),
-        locale.get(Key::SettingsProxySystem).to_string(),
-    ];
-
-    let current_proxy_type = match settings.network.proxy_type {
-        ProxyType::None => locale.get(Key::SettingsProxyNone).to_string(),
-        ProxyType::Http => "HTTP".to_string(),
-        ProxyType::Https => "HTTPS".to_string(),
-        ProxyType::Socks5 => "SOCKS5".to_string(),
-        ProxyType::System => locale.get(Key::SettingsProxySystem).to_string(),
-    };
-
-    let proxy_none_label = locale.get(Key::SettingsProxyNone).to_string();
-
-    let show_proxy_details = !matches!(
-        settings.network.proxy_type,
-        ProxyType::None | ProxyType::System
-    );
+    let network = draft.map_or(&settings.network, |draft| &draft.network);
+    let show_proxy_details = !matches!(network.proxy_type, ProxyType::None | ProxyType::System);
 
     // Clone values for use in UI
-    let proxy_host = settings.network.proxy_host.clone();
-    let proxy_port = settings.network.proxy_port.to_string();
-    let proxy_username = settings.network.proxy_username.clone().unwrap_or_default();
-    let proxy_password = settings.network.proxy_password.clone().unwrap_or_default();
+    let proxy_host = network.proxy_host.clone();
+    let proxy_port = draft.map_or_else(
+        || network.proxy_port.to_string(),
+        |draft| draft.port.clone(),
+    );
+    let proxy_username = network.proxy_username.clone().unwrap_or_default();
+    let proxy_password = network.proxy_password.clone().unwrap_or_default();
 
     let mut items: Vec<Element<'static, Message>> = vec![
         setting_row(
@@ -912,23 +871,26 @@ fn network_section(
             context,
             locale.get(Key::SettingsProxyType),
             None,
-            styled_pick_list(
+            labeled_pick_list(
                 context,
-                proxy_types,
-                Some(current_proxy_type),
-                move |value| {
-                    let proxy_type = if value == proxy_none_label {
-                        ProxyType::None
-                    } else if value == "HTTP" {
-                        ProxyType::Http
-                    } else if value == "HTTPS" {
-                        ProxyType::Https
-                    } else if value == "SOCKS5" {
-                        ProxyType::Socks5
-                    } else {
-                        ProxyType::System
-                    };
-                    Message::UpdateProxyType(proxy_type)
+                vec![
+                    ProxyType::None,
+                    ProxyType::Http,
+                    ProxyType::Https,
+                    ProxyType::Socks5,
+                    ProxyType::System,
+                ],
+                Some(network.proxy_type),
+                Message::UpdateProxyType,
+                move |proxy| {
+                    match proxy {
+                        ProxyType::None => locale.get(Key::SettingsProxyNone),
+                        ProxyType::Http => "HTTP",
+                        ProxyType::Https => "HTTPS",
+                        ProxyType::Socks5 => "SOCKS5",
+                        ProxyType::System => locale.get(Key::SettingsProxySystem),
+                    }
+                    .to_owned()
                 },
             ),
         ),
@@ -941,6 +903,7 @@ fn network_section(
             locale.get(Key::SettingsProxyHost),
             "127.0.0.1",
             &proxy_host,
+            false,
             Message::UpdateProxyHost,
         ));
         items.push(divider(context));
@@ -949,6 +912,7 @@ fn network_section(
             locale.get(Key::SettingsProxyPort),
             "1080",
             &proxy_port,
+            false,
             Message::UpdateProxyPort,
         ));
         items.push(divider(context));
@@ -957,6 +921,7 @@ fn network_section(
             locale.get(Key::SettingsProxyUsername),
             "",
             &proxy_username,
+            false,
             Message::UpdateProxyUsername,
         ));
         items.push(divider(context));
@@ -965,10 +930,18 @@ fn network_section(
             locale.get(Key::SettingsProxyPassword),
             "",
             &proxy_password,
+            true,
             Message::UpdateProxyPassword,
         ));
     }
 
+    if draft.is_some() {
+        items.push(
+            button(text(locale.get(Key::Save)))
+                .on_press(Message::ApplyProxySettings)
+                .into(),
+        );
+    }
     column(items).spacing(0).into()
 }
 
@@ -980,6 +953,7 @@ fn setting_row_with_input<F>(
     label: &str,
     placeholder: &str,
     value: &str,
+    secure: bool,
     on_input: F,
 ) -> Element<'static, Message>
 where
@@ -990,6 +964,8 @@ where
     let value_text = value.to_string();
 
     let input = text_input(placeholder_text, value_text)
+        .secure(secure)
+        .on_submit(Message::ApplyProxySettings)
         .on_input(on_input)
         .size(tokens.text(TextRole::Body))
         .padding([tokens.space(8.0), tokens.space(12.0)])
@@ -1116,20 +1092,16 @@ fn storage_section(
         divider(context),
         // Download quality
         {
-            let current_quality = settings.storage.download_quality.display_name().to_string();
-            let qualities: Vec<String> = crate::features::MusicQuality::all()
-                .iter()
-                .map(|q| q.display_name().to_string())
-                .collect();
             setting_row(
                 context,
                 locale.get(Key::SettingsDownloadQuality),
                 None,
-                styled_pick_list(context, qualities, Some(current_quality), |value| {
-                    let q = crate::features::MusicQuality::from_display_name(&value)
-                        .unwrap_or(crate::features::MusicQuality::High);
-                    Message::UpdateDownloadQuality(q)
-                }),
+                quality_picker(
+                    context,
+                    locale,
+                    settings.storage.download_quality,
+                    Message::UpdateDownloadQuality,
+                ),
             )
         },
         divider(context),
@@ -1166,7 +1138,7 @@ fn format_size_bytes(bytes: u64) -> String {
     }
 }
 
-fn about_section(_locale: Locale, context: ResponsiveContext) -> Element<'static, Message> {
+fn about_section(locale: Locale, context: ResponsiveContext) -> Element<'static, Message> {
     use std::sync::LazyLock;
     let tokens = context.tokens;
 
@@ -1189,7 +1161,7 @@ fn about_section(_locale: Locale, context: ResponsiveContext) -> Element<'static
     .clip(true);
 
     // App name
-    let app_name = text("Rustle")
+    let app_name = text(locale.get(Key::AppName))
         .size(tokens.text(TextRole::Title))
         .style(|theme| text::Style {
             color: Some(theme::text_primary(theme)),
@@ -1203,7 +1175,7 @@ fn about_section(_locale: Locale, context: ResponsiveContext) -> Element<'static
         });
 
     // Description
-    let description = text("A modern music player built with Rust & Iced")
+    let description = text(locale.get(Key::SettingsDescription))
         .size(tokens.text(TextRole::Label))
         .style(|theme| text::Style {
             color: Some(theme::settings_desc(theme)),
@@ -1516,6 +1488,21 @@ fn divider(context: ResponsiveContext) -> Element<'static, Message> {
 }
 
 /// Styled pick list (dropdown) with custom appearance
+fn quality_picker(
+    context: ResponsiveContext,
+    locale: Locale,
+    selected: crate::features::MusicQuality,
+    on_selected: fn(crate::features::MusicQuality) -> Message,
+) -> Element<'static, Message> {
+    labeled_pick_list(
+        context,
+        crate::features::MusicQuality::all(),
+        Some(selected),
+        on_selected,
+        move |quality| quality.display_name(locale).to_string(),
+    )
+}
+
 fn styled_pick_list<'a, T, F>(
     context: ResponsiveContext,
     options: Vec<T>,
@@ -1526,8 +1513,20 @@ where
     T: ToString + PartialEq + Clone + 'a,
     F: Fn(T) -> Message + 'a,
 {
+    labeled_pick_list(context, options, selected, on_selected, |value| {
+        value.to_string()
+    })
+}
+
+fn labeled_pick_list<'a, T: PartialEq + Clone + 'a>(
+    context: ResponsiveContext,
+    options: Vec<T>,
+    selected: Option<T>,
+    on_selected: impl Fn(T) -> Message + 'a,
+    label: impl Fn(&T) -> String + 'a,
+) -> Element<'a, Message> {
     let tokens = context.tokens;
-    pick_list(selected, options, |value| value.to_string())
+    pick_list(selected, options, label)
         .on_select(on_selected)
         .text_size(tokens.text(TextRole::Body))
         .style(move |theme, status| {

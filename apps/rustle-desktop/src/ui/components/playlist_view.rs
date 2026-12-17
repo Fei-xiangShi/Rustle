@@ -91,9 +91,9 @@ pub struct SongItem {
     /// Pre-truncated display album
     pub display_album: String,
     pub duration: String,
-    pub added_date: String,
-    pub quality_label: Option<String>,
-    pub availability_label: String,
+    pub added_date: Option<i64>,
+    pub quality: Option<crate::api::NcmQualityLevel>,
+    pub availability: crate::api::TrackAvailability,
     /// Song source for display badge
     pub source: Source,
 }
@@ -107,7 +107,7 @@ pub struct SongItemData {
     pub artist: String,
     pub album: String,
     pub duration: String,
-    pub added_date: String,
+    pub added_date: Option<i64>,
     pub source: Source,
 }
 
@@ -152,13 +152,14 @@ impl SongItem {
             duration,
             added_date,
             source,
-            quality_label: None,
-            availability_label: String::new(),
+            quality: None,
+            availability: crate::api::TrackAvailability::Unknown,
         }
     }
 }
 
 pub struct SongListView<'a> {
+    pub locale: Locale,
     pub songs: &'a [SongItem],
     pub filtered_indices: Option<Vec<usize>>,
     pub image_state: &'a ImageState,
@@ -367,6 +368,7 @@ fn build_list_for_target<'a>(
     target: SmoothScrollTarget,
 ) -> Element<'a, Message> {
     let SongListView {
+        locale,
         songs,
         filtered_indices,
         image_state,
@@ -386,7 +388,7 @@ fn build_list_for_target<'a>(
 
     if song_count == 0 {
         return container(
-            text("暂无歌曲")
+            text(locale.get(Key::PlaylistNoSongs))
                 .size(tokens.text(TextRole::Body))
                 .style(|theme| text::Style {
                     color: Some(theme::dimmed_text(theme)),
@@ -413,13 +415,16 @@ fn build_list_for_target<'a>(
         let is_playing = current_playing_id == Some(song.id);
         let animation_progress = song_animations.get_progress(&song.id);
         container(build_song_row(
+            SongRowStyle {
+                locale,
+                columns,
+                tokens,
+            },
             song,
             image_state,
             is_playing,
             animation_progress,
             liked_songs,
-            columns,
-            tokens,
         ))
         .padding(
             Padding::new(tokens.space(1.0))
@@ -491,26 +496,41 @@ fn build_list_for_target<'a>(
         .into()
 }
 
+struct SongRowStyle {
+    locale: Locale,
+    columns: PlaylistColumns,
+    tokens: UiTokens,
+}
+
 /// Build a single song row with hover effect
-/// Optimized: No disk IO, no string allocations, uses pre-cached handles
 fn build_song_row(
+    style: SongRowStyle,
     song: &SongItem,
     image_state: &ImageState,
     is_playing: bool,
     animation_progress: f32,
     liked_songs: Option<&HashSet<u64>>,
-    columns: PlaylistColumns,
-    tokens: UiTokens,
 ) -> Element<'static, Message> {
+    let SongRowStyle {
+        locale,
+        columns,
+        tokens,
+    } = style;
     let song_id = song.id;
 
     // Clone strings for 'static lifetime (these are pre-computed, so cheap)
     let index_str = song.index_str.clone();
-    let display_title = song.display_title.clone();
-    let display_artist = song.display_artist.clone();
-    let display_album = song.display_album.clone();
+    let display_title = locale.track_title(&song.display_title).to_owned();
+    let display_artist = locale.track_artist(&song.display_artist).to_owned();
+    let display_album = locale.track_album(&song.display_album).to_owned();
     let duration = song.duration.clone();
-    let added_date = song.added_date.clone();
+    let added_date = if columns.show_added_date {
+        song.added_date
+            .map(|timestamp| crate::utils::format_relative_time(locale, timestamp))
+            .unwrap_or_else(|| locale.get(Key::RecentlyPlayedList).to_owned())
+    } else {
+        String::new()
+    };
 
     // --- Index or play icon (fixed slot width; content is re-diffed by VirtualList) ---
     // Keep both states mounted and cross-fade them. SVG opacity must be applied
@@ -586,8 +606,11 @@ fn build_song_row(
     // Keep badges next to the artist's intrinsic width, before compact album data.
     let mut secondary_line = row![].align_y(Alignment::Center).spacing(tokens.space(6.0));
     if columns.show_source {
-        secondary_line =
-            secondary_line.push(super::source_badge::source_badge(song.source, tokens));
+        secondary_line = secondary_line.push(super::source_badge::source_badge(
+            locale,
+            song.source,
+            tokens,
+        ));
     }
     secondary_line = secondary_line.push(
         text(display_artist)
@@ -599,9 +622,9 @@ fn build_song_row(
                 color: Some(theme::animated_text(theme, animation_progress)),
             }),
     );
-    if let Some(label) = &song.quality_label {
+    if let Some(quality) = song.quality {
         secondary_line = secondary_line.push(
-            text(label.clone())
+            text(locale.quality_badge(quality))
                 .size(tokens.text(TextRole::Caption))
                 .wrapping(Wrapping::None)
                 .style(|theme| text::Style {
@@ -609,9 +632,9 @@ fn build_song_row(
                 }),
         );
     }
-    if !song.availability_label.is_empty() {
+    if let Some(label) = locale.availability(&song.availability) {
         secondary_line = secondary_line.push(
-            text(song.availability_label.clone())
+            text(label)
                 .size(tokens.text(TextRole::Caption))
                 .wrapping(Wrapping::None)
                 .style(|theme| text::Style {

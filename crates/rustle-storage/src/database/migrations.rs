@@ -282,6 +282,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_failure_rolls_back_the_path_and_retries_replace_one_row() {
+        use crate::database::{NewDownload, ops};
+        let database = TestDatabase::new("download-rollback");
+        let pool = connection::connect(database.path.clone()).await.unwrap();
+        initialize(pool.clone(), database.path.clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO songs(id,file_path,title,last_modified,created_at) VALUES (-1,'ncm://1','song',0,0)").execute(&pool).await.unwrap();
+        let row = || NewDownload {
+            song_id: -1,
+            ncm_id: 1,
+            title: "song",
+            artist: "artist",
+            file_path: "music.mp3",
+            file_size: 42,
+            quality: "High",
+        };
+        sqlx::query("CREATE TRIGGER block_history BEFORE INSERT ON downloads BEGIN SELECT RAISE(ABORT, 'blocked'); END").execute(&pool).await.unwrap();
+        assert!(ops::insert_download(&pool, row()).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT file_path FROM songs WHERE id=-1")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "ncm://1"
+        );
+        sqlx::query("DROP TRIGGER block_history")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            ops::insert_download(&pool, row()).await.unwrap();
+        }
+        let rows = ops::get_all_downloads(&pool).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "song");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn moving_a_track_is_atomic_and_keeps_its_identity() {
+        use crate::database::ops;
+        let database = TestDatabase::new("move-track");
+        let pool = connection::connect(database.path.clone()).await.unwrap();
+        initialize(pool.clone(), database.path.clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO songs(id,file_path,title,last_modified,created_at) VALUES (1,'before','song',0,0)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'from',0,0),(2,'to',0,0)").execute(&pool).await.unwrap();
+        ops::add_song_to_playlist(&pool, 1, 1).await.unwrap();
+        assert!(
+            ops::move_watched_song(&pool, "before", "after", 1, 999)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            ops::get_playlist_songs(&pool, 1).await.unwrap()[0].file_path,
+            "before"
+        );
+        assert!(
+            ops::move_watched_song(&pool, "before", "after", 1, 2)
+                .await
+                .unwrap()
+        );
+        assert!(ops::get_playlist_songs(&pool, 1).await.unwrap().is_empty());
+        let moved = ops::get_playlist_songs(&pool, 2).await.unwrap();
+        assert_eq!(moved[0].id, 1);
+        assert_eq!(moved[0].file_path, "after");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn playlist_and_watch_changes_roll_back_together() {
+        use crate::database::ops;
+        let database = TestDatabase::new("playlist-rollback");
+        let pool = connection::connect(database.path.clone()).await.unwrap();
+        initialize(pool.clone(), database.path.clone())
+            .await
+            .unwrap();
+        let id = ops::create_playlist(
+            &pool,
+            crate::database::NewPlaylist {
+                name: "original".into(),
+                description: None,
+                cover_path: None,
+                is_smart: false,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO watched_folders(path, playlist_id, created_at) VALUES ('music', ?, 0)",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TRIGGER block_watch BEFORE UPDATE ON watched_folders BEGIN SELECT RAISE(ABORT, 'blocked'); END").execute(&pool).await.unwrap();
+        assert!(
+            ops::update_playlist_full(&pool, id, "changed", None, None, Some(false))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            ops::get_playlist(&pool, id).await.unwrap().unwrap().name,
+            "original"
+        );
+        sqlx::query("CREATE TRIGGER block_delete BEFORE DELETE ON playlists BEGIN SELECT RAISE(ABORT, 'blocked'); END").execute(&pool).await.unwrap();
+        assert!(ops::delete_playlist(&pool, id).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM watched_folders WHERE playlist_id = ?"
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn empty_database_migrates_to_the_canonical_schema_and_is_repeatable() {
         let database = TestDatabase::new("empty");
         let pool = connection::connect(database.path.clone()).await.unwrap();
@@ -487,9 +610,16 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::database::ops::add_song_to_playlist(&pool, playlist_id, 1)
-            .await
-            .unwrap();
+        assert!(
+            crate::database::ops::add_song_to_playlist(&pool, playlist_id, 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !crate::database::ops::add_song_to_playlist(&pool, playlist_id, 1)
+                .await
+                .unwrap()
+        );
         let songs = crate::database::ops::get_playlist_songs(&pool, playlist_id)
             .await
             .unwrap();

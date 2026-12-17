@@ -1351,6 +1351,7 @@ pub struct CoreState {
 
     // NCM API Client
     pub ncm_client: Option<NcmClient>,
+    pub session_generation: u64,
     pub user_info: Option<UserInfo>,
 
     // System Integrations
@@ -1413,6 +1414,7 @@ impl CoreState {
             locale,
             is_logged_in: false,
             ncm_client: None,
+            session_generation: 0,
             user_info: None,
             cover_cache: None,
             mpris_handle: None,
@@ -2513,8 +2515,7 @@ pub struct UiState {
     // Context menu
     pub context_menu: Option<ContextMenuState>,
 
-    // Song edit form state (visibility managed by overlay_stack)
-    pub song_edit_dialog: Option<SongEditDialogState>,
+    pub proxy_draft: Option<ProxyDraft>,
 
     // Download panel tab
     pub download_tab: DownloadTab,
@@ -2551,8 +2552,8 @@ pub struct SongEditDialogState {
     pub title: String,
     pub artist: String,
     pub album: String,
-    pub track_number: Option<u32>,
-    pub year: Option<u32>,
+    pub track_number: String,
+    pub year: String,
     pub genre: String,
     pub cover_path: Option<PathBuf>,
 }
@@ -2606,7 +2607,7 @@ impl UiState {
             cache_stats: None,
             cache_limit_in_flight: false,
             context_menu: None,
-            song_edit_dialog: None,
+            proxy_draft: None,
             download_tab: Default::default(),
             image_state: ImageState::default(),
 
@@ -3182,6 +3183,20 @@ mod playlist_online_track_state_tests {
     }
 }
 
+pub struct ProxyDraft {
+    pub network: crate::features::settings::NetworkSettings,
+    pub port: String,
+}
+
+impl ProxyDraft {
+    pub fn new(network: &crate::features::settings::NetworkSettings) -> Self {
+        Self {
+            network: network.clone(),
+            port: network.proxy_port.to_string(),
+        }
+    }
+}
+
 /// Presentation selected inside the full-screen player.
 ///
 /// This state is intentionally independent from the displayed song and lyrics
@@ -3487,7 +3502,7 @@ pub struct HomePageState {
     pub login_popup_open: bool,
     pub qr_code_path: Option<PathBuf>,
     pub qr_unikey: Option<String>,
-    pub qr_status: Option<String>,
+    pub qr_status: Option<crate::i18n::Key>,
 
     pub user_playlists: Vec<PlaylistSummary>,
     /// Current NCM playlist songs (for playback)

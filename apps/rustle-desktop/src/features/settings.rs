@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::domain::playback::PlayMode;
 
 use super::KeyBindings;
+use crate::i18n::{Key, Locale};
 
 /// Close behavior when clicking the X button
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -21,16 +22,6 @@ pub enum CloseBehavior {
     Exit,
     /// Minimize to system tray
     MinimizeToTray,
-}
-
-impl std::fmt::Display for CloseBehavior {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CloseBehavior::Ask => write!(f, "询问"),
-            CloseBehavior::Exit => write!(f, "退出"),
-            CloseBehavior::MinimizeToTray => write!(f, "最小化到托盘"),
-        }
-    }
 }
 
 /// Application settings
@@ -166,17 +157,17 @@ impl MusicQuality {
     }
 
     /// Get display name for this quality
-    pub fn display_name(&self) -> &'static str {
+    pub fn display_name(&self, locale: Locale) -> &'static str {
         match self {
             Self::Standard => "128kbps",
             Self::Higher => "192kbps",
             Self::High => "320kbps",
-            Self::Lossless => "SQ (无损)",
+            Self::Lossless => locale.get(Key::Lossless),
             Self::HiRes => "Hi-Res",
-            Self::JvEffect => "高清臻音",
-            Self::Sky => "沉浸环绕声",
-            Self::Dolby => "杜比全景声",
-            Self::JyMaster => "超清母带",
+            Self::JvEffect => locale.get(Key::JvEffect),
+            Self::Sky => locale.get(Key::Sky),
+            Self::Dolby => locale.get(Key::Dolby),
+            Self::JyMaster => locale.get(Key::JyMaster),
         }
     }
 
@@ -247,20 +238,20 @@ impl EqualizerPreset {
     }
 
     /// Get display name for the preset
-    pub fn display_name(&self) -> &'static str {
+    pub fn display_name(&self, locale: Locale) -> &'static str {
         match self {
-            EqualizerPreset::Flat => "平坦",
-            EqualizerPreset::Pop => "流行",
-            EqualizerPreset::Rock => "摇滚",
-            EqualizerPreset::Jazz => "爵士",
-            EqualizerPreset::Classical => "古典",
-            EqualizerPreset::Electronic => "电子",
-            EqualizerPreset::HipHop => "嘻哈",
-            EqualizerPreset::Acoustic => "原声",
-            EqualizerPreset::BassBoost => "低音增强",
-            EqualizerPreset::TrebleBoost => "高音增强",
-            EqualizerPreset::Vocal => "人声",
-            EqualizerPreset::Custom => "自定义",
+            EqualizerPreset::Flat => locale.get(Key::Flat),
+            EqualizerPreset::Pop => locale.get(Key::Pop),
+            EqualizerPreset::Rock => locale.get(Key::Rock),
+            EqualizerPreset::Jazz => locale.get(Key::Jazz),
+            EqualizerPreset::Classical => locale.get(Key::Classical),
+            EqualizerPreset::Electronic => locale.get(Key::Electronic),
+            EqualizerPreset::HipHop => locale.get(Key::HipHop),
+            EqualizerPreset::Acoustic => locale.get(Key::Acoustic),
+            EqualizerPreset::BassBoost => locale.get(Key::BassBoost),
+            EqualizerPreset::TrebleBoost => locale.get(Key::TrebleBoost),
+            EqualizerPreset::Vocal => locale.get(Key::Vocal),
+            EqualizerPreset::Custom => locale.get(Key::Custom),
         }
     }
 
@@ -281,12 +272,6 @@ impl EqualizerPreset {
             EqualizerPreset::Vocal => [-2.0, -2.0, 0.0, 3.0, 5.0, 5.0, 4.0, 2.0, 0.0, -2.0],
             EqualizerPreset::Custom => [0.0; 10], // Custom uses stored values
         }
-    }
-}
-
-impl std::fmt::Display for EqualizerPreset {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.display_name())
     }
 }
 
@@ -354,18 +339,6 @@ pub enum ProxyType {
     Socks5,
     /// Use system proxy settings
     System,
-}
-
-impl std::fmt::Display for ProxyType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ProxyType::None => write!(f, "无代理"),
-            ProxyType::Http => write!(f, "HTTP"),
-            ProxyType::Https => write!(f, "HTTPS"),
-            ProxyType::Socks5 => write!(f, "SOCKS5"),
-            ProxyType::System => write!(f, "系统代理"),
-        }
-    }
 }
 
 /// Network settings
@@ -492,15 +465,7 @@ impl StorageSettings {
     /// Get the effective download directory, resolving defaults
     pub fn effective_download_dir(&self) -> PathBuf {
         if let Some(ref dir) = self.download_dir {
-            let path = PathBuf::from(dir);
-            if path.exists() {
-                return path;
-            }
-            // Create if parent exists (path is valid)
-            if path.parent().map(|p| p.exists()).unwrap_or(false) {
-                let _ = std::fs::create_dir_all(&path);
-                return path;
-            }
+            return PathBuf::from(dir);
         }
         // Default: system Music folder / Rustle
         let default_dir = directories::UserDirs::new()

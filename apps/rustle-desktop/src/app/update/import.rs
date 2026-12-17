@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use iced::Task;
 
 use crate::app::helpers::{
-    load_playlist_view, load_playlists, load_songs, load_watched_folders, sync_playlist_from_import,
+    load_playlists, load_songs, load_watched_folders, sync_playlist_from_import,
 };
 use crate::app::message::Message;
 use crate::app::state::App;
@@ -19,6 +19,7 @@ use crate::features::import::{
     WatchEvent, is_audio_file, progress_channel, scan_and_import, scan_audio_file,
     spawn_debounced_processor, watch_channel,
 };
+use crate::i18n::Key;
 use crate::ui::components::ImportingPlaylist;
 
 pub(super) fn build_new_song(path: &Path, scan_result: ScanResult) -> NewSong {
@@ -65,7 +66,7 @@ async fn sync_watched_file(
         .upsert_local_song(build_new_song(&path, scan_result))
         .await?;
     db.add_song_to_playlist(playlist_id, song_id).await?;
-    let _ = db.touch_watched_folder_scan(playlist_id).await;
+    db.touch_watched_folder_scan(playlist_id).await?;
     Ok(Some(playlist_id))
 }
 
@@ -77,7 +78,7 @@ async fn delete_watched_file(
     db.mark_song_missing_by_path(&path.to_string_lossy())
         .await?;
     if let Some(playlist_id) = playlist_id {
-        let _ = db.touch_watched_folder_scan(playlist_id).await;
+        db.touch_watched_folder_scan(playlist_id).await?;
     }
     Ok(playlist_id)
 }
@@ -96,26 +97,21 @@ async fn rename_watched_file(
     match (old_playlist_id, new_playlist_id) {
         (Some(old_id), Some(new_id)) if old_id == new_id => {
             db.update_song_path(&old_path_str, &new_path_str).await?;
-            let _ = db.touch_watched_folder_scan(old_id).await;
+            db.touch_watched_folder_scan(old_id).await?;
             Ok(Some(old_id))
         }
         (Some(old_id), Some(new_id)) => {
-            if let Some(song) = db.get_song_by_path(&old_path_str).await? {
-                db.update_song_path(&old_path_str, &new_path_str).await?;
-                let _ = db.remove_song_from_playlist(old_id, song.id).await;
-                db.add_song_to_playlist(new_id, song.id).await?;
-                let _ = db.touch_watched_folder_scan(old_id).await;
-                let _ = db.touch_watched_folder_scan(new_id).await;
-                Ok(Some(new_id))
-            } else {
+            if !db
+                .move_watched_song(&old_path_str, &new_path_str, old_id, new_id)
+                .await?
+            {
                 sync_watched_file(db.clone(), cache, new_id, new_path).await?;
-                let _ = db.touch_watched_folder_scan(old_id).await;
-                Ok(Some(new_id))
             }
+            Ok(Some(new_id))
         }
         (Some(old_id), None) => {
             db.mark_song_missing_by_path(&old_path_str).await?;
-            let _ = db.touch_watched_folder_scan(old_id).await;
+            db.touch_watched_folder_scan(old_id).await?;
             Ok(Some(old_id))
         }
         (None, Some(new_id)) => sync_watched_file(db, cache, new_id, new_path).await,
@@ -126,6 +122,7 @@ async fn rename_watched_file(
 impl App {
     /// Handle import-related messages
     pub fn handle_import(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::FolderSelected(path) => {
                 self.ui.dialogs.import_open = false;
@@ -148,7 +145,7 @@ impl App {
                 }
                 Err(error) => {
                     self.ui.importing_playlist = None;
-                    Some(Self::toast_error(format!("创建导入歌单失败：{}", error)))
+                    Some(Self::toast_error(locale.import_playlist_failed(error)))
                 }
             },
 
@@ -158,7 +155,7 @@ impl App {
                 {
                     // Creation is asynchronous too: retain cancellation until
                     // its provisional database ID arrives for cleanup.
-                    playlist.begin_cancelling();
+                    playlist.begin_cancelling(locale);
                 }
                 if let Some(handle) = &self.library.scan_handle {
                     handle.cancel();
@@ -185,7 +182,7 @@ impl App {
                             let status = playlist
                                 .status_text
                                 .clone()
-                                .unwrap_or_else(|| "导入完成".to_string());
+                                .unwrap_or_else(|| locale.get(Key::ImportComplete).to_string());
                             if playlist.errors > 0 || playlist.skipped > 0 {
                                 Self::toast_warning(status)
                             } else {
@@ -213,7 +210,7 @@ impl App {
                 }
                 Err(err) => Some(Task::batch([
                     self.discard_importing_playlist(),
-                    Self::toast_error(format!("创建本地媒体库失败：{}", err)),
+                    Self::toast_error(locale.library_failed(locale.error_summary(err))),
                 ])),
             },
 
@@ -224,6 +221,18 @@ impl App {
 
             Message::WatcherEvent(event) => Some(self.handle_watcher_event(event.clone())),
 
+            Message::WatchedFileMoved(old_path, new_path, old_id, new_id) => {
+                self.update_renamed_paths_in_memory(old_path, new_path);
+                let affected = match self.ui.current_route {
+                    crate::app::Route::Playlist(id)
+                        if Some(id) == *old_id || Some(id) == *new_id =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                Some(Task::done(Message::WatchedFolderSyncCompleted(affected)))
+            }
             Message::WatchedFolderSyncCompleted(playlist_id) => {
                 if let Some(db) = &self.core.db {
                     let db_for_songs = db.clone();
@@ -241,18 +250,7 @@ impl App {
                             .map(|playlist| playlist.id)
                             == Some(*playlist_id)
                     {
-                        let db_for_playlist = db.clone();
-                        let playlist_id = *playlist_id;
-                        tasks.push(Task::perform(
-                            load_playlist_view(db_for_playlist, playlist_id),
-                            |result| match result {
-                                Some(payload) => Message::PlaylistViewLoaded(payload),
-                                None => Message::DatabaseError(crate::error::AppError::new(
-                                    crate::error::ErrorCode::StorageNotFound,
-                                    "The playlist was not found",
-                                )),
-                            },
-                        ));
+                        tasks.push(self.reload_local_playlist(*playlist_id));
                     }
 
                     return Some(Task::batch(tasks));
@@ -294,18 +292,19 @@ impl App {
 
     /// Start a folder scan for importing music
     fn start_scan(&mut self, path: PathBuf) -> Task<Message> {
+        let locale = self.core.locale;
         if self.ui.importing_playlist.is_some() {
-            return Self::toast_warning("请等待当前导入完成".to_string());
+            return Self::toast_warning(locale.get(Key::WaitForImport).to_string());
         }
         if self.core.cover_cache.is_none() {
-            return Self::toast_warning("媒体库正在初始化，请稍后再试".to_string());
+            return Self::toast_warning(locale.get(Key::LibraryStarting).to_string());
         }
         if let Some(db) = &self.core.db {
             let root_path = path.canonicalize().unwrap_or(path);
             let folder_name = root_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("导入的歌单")
+                .unwrap_or(locale.get(Key::ImportedPlaylist))
                 .to_string();
             self.ui.importing_playlist = Some(ImportingPlaylist::new(
                 folder_name.clone(),
@@ -405,6 +404,7 @@ impl App {
     }
 
     fn sync_folder_watcher(&mut self) -> Task<Message> {
+        let locale = self.core.locale;
         if self.core.db.is_none() || self.core.cover_cache.is_none() {
             return Task::none();
         }
@@ -440,7 +440,7 @@ impl App {
                 Ok(task) => tasks.push(task),
                 Err(err) => {
                     tracing::error!("Failed to start folder watcher service: {}", err);
-                    return Self::toast_warning("本地媒体库监听启动失败".to_string());
+                    return Self::toast_warning(locale.get(Key::WatcherFailed).to_string());
                 }
             }
         }
@@ -469,6 +469,7 @@ impl App {
     }
 
     fn handle_watcher_event(&mut self, event: WatchEvent) -> Task<Message> {
+        let locale = self.core.locale;
         let Some(db) = self.core.db.clone() else {
             return Task::none();
         };
@@ -521,8 +522,6 @@ impl App {
                     return Task::none();
                 };
 
-                self.update_renamed_paths_in_memory(&old_path, &new_path);
-
                 Task::perform(
                     async move {
                         match rename_watched_file(
@@ -530,22 +529,27 @@ impl App {
                             cache,
                             old_playlist_id,
                             new_playlist_id,
-                            old_path,
-                            new_path,
+                            old_path.clone(),
+                            new_path.clone(),
                         )
                         .await
                         {
-                            Ok(playlist_id) => playlist_id,
-                            Err(err) => {
-                                tracing::error!("Failed to handle watched rename: {}", err);
-                                None
+                            Ok(_) => Message::WatchedFileMoved(
+                                old_path,
+                                new_path,
+                                old_playlist_id,
+                                new_playlist_id,
+                            ),
+                            Err(error) => {
+                                tracing::error!(%error,"Watched rename failed");
+                                Message::ShowErrorToast(locale.get(Key::StorageError).into())
                             }
                         }
                     },
-                    Message::WatchedFolderSyncCompleted,
+                    |message| message,
                 )
             }
-            WatchEvent::Error(err) => Self::toast_warning(format!("本地媒体库监听出错：{}", err)),
+            WatchEvent::Error(err) => Self::toast_warning(locale.watch_error(err)),
         }
     }
 
@@ -559,7 +563,12 @@ impl App {
             song.file_path = new_path_str.clone();
         }
 
-        for song in &mut self.library.db_songs {
+        for song in self
+            .library
+            .db_songs
+            .iter_mut()
+            .chain(self.library.recently_played.iter_mut())
+        {
             if song.file_path == old_path_str {
                 song.file_path = new_path_str.clone();
             }
@@ -574,12 +583,13 @@ impl App {
 
     /// Process scan progress updates
     fn process_scan_progress(&mut self, progress: ScanProgress) -> Task<Message> {
+        let locale = self.core.locale;
         match &progress {
             ScanProgress::Started { total_files } => {
                 tracing::info!("Scan started: {} files", total_files);
                 if let Some(playlist) = &mut self.ui.importing_playlist {
                     playlist.total = *total_files;
-                    playlist.set_status("扫描中...");
+                    playlist.set_status(locale.get(Key::Scanning));
                 }
             }
             ScanProgress::Processing {
@@ -589,7 +599,7 @@ impl App {
             } => {
                 if let Some(playlist) = &mut self.ui.importing_playlist {
                     playlist.update_progress(*current, *total);
-                    playlist.set_status(format!("正在处理 {}", file_name));
+                    playlist.set_status(locale.processing(file_name));
                 }
             }
             ScanProgress::Imported {
@@ -616,14 +626,15 @@ impl App {
             } => {
                 if let Some(playlist) = &mut self.ui.importing_playlist {
                     playlist.update_progress(*current, *total);
-                    playlist.record_skip(file_name, &reason.to_string());
+                    let explanation = reason.localized(locale);
+                    playlist.record_skip(locale, file_name, &explanation);
                     if matches!(
                         reason,
                         crate::features::import::SkipReason::DatabaseError(_)
                     ) {
                         playlist.record_error();
                     }
-                    playlist.set_status(format!("跳过 {}：{}", file_name, reason));
+                    playlist.set_status(locale.skipped(file_name, explanation));
                 }
                 tracing::debug!("Skipped file {}: {}", file_name, reason);
             }
@@ -633,7 +644,7 @@ impl App {
                 self.library.scan_handle = None;
                 return Task::batch([
                     self.discard_importing_playlist(),
-                    Self::toast_error(format!("导入失败：{}", err)),
+                    Self::toast_error(locale.import_failed(err)),
                 ]);
             }
             ScanProgress::Completed {
@@ -663,25 +674,19 @@ impl App {
                 let is_success = *imported > 0;
                 let total_processed = *imported + *skipped + *errors;
                 let toast_task = if total_processed == 0 {
-                    Self::toast_error("导入失败：未找到任何音频文件".to_string())
+                    Self::toast_error(locale.get(Key::NoAudio).to_string())
                 } else if *errors == 0 && *skipped == 0 {
-                    Self::toast_success(format!("导入完成！成功导入 {} 首歌曲", imported))
+                    Self::toast_success(locale.imported(imported))
                 } else if *errors == 0 {
-                    Self::toast_warning(format!(
-                        "导入完成：{} 首成功，{} 个跳过",
-                        imported, skipped
-                    ))
+                    Self::toast_warning(locale.import_skips(imported, skipped))
                 } else {
-                    Self::toast_warning(format!(
-                        "导入完成：{} 首成功，{} 个跳过，{} 个错误",
-                        imported, skipped, errors
-                    ))
+                    Self::toast_warning(locale.import_errors(imported, skipped, errors))
                 };
 
                 if let Some(playlist) = &mut self.ui.importing_playlist
                     && total_processed > 0
                 {
-                    playlist.complete(*imported, *skipped, *errors);
+                    playlist.complete(locale, *imported, *skipped, *errors);
                 }
 
                 if is_success
@@ -702,8 +707,9 @@ impl App {
                                         root_path.canonicalize().unwrap_or(root_path);
                                     let watched_path_str =
                                         watched_path.to_string_lossy().to_string();
-                                    let playlist_id = playlist_id
-                                        .ok_or_else(|| anyhow::anyhow!("导入歌单缺少 ID"))?;
+                                    let playlist_id = playlist_id.ok_or_else(|| {
+                                        anyhow::anyhow!("Missing import playlist ID")
+                                    })?;
                                     sync_playlist_from_import(
                                         db_for_library.clone(),
                                         playlist_id,
@@ -741,7 +747,7 @@ impl App {
                 self.library.scan_handle = None;
                 return Task::batch([
                     self.discard_importing_playlist(),
-                    Self::toast_warning("导入已取消".to_string()),
+                    Self::toast_warning(locale.get(Key::ImportCancelled).to_string()),
                 ]);
             }
         }

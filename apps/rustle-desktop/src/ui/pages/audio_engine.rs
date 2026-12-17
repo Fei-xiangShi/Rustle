@@ -168,13 +168,17 @@ fn equalizer_section(
             .on_toggle(Message::UpdateEqualizerEnabled)
             .size(tokens.text(TextRole::Subtitle)),
         Space::new().width(tokens.space(8.0)),
-        text(if eq_enabled { "ON" } else { "OFF" })
-            .size(tokens.text(TextRole::Label))
-            .style(|theme| text::Style {
-                color: Some(theme::settings_desc(theme))
-            }),
+        text(if eq_enabled {
+            locale.get(Key::Enabled)
+        } else {
+            locale.get(Key::Disabled)
+        })
+        .size(tokens.text(TextRole::Label))
+        .style(|theme| text::Style {
+            color: Some(theme::settings_desc(theme))
+        }),
         Space::new().width(Fill),
-        preset_picker(eq_preset, context),
+        preset_picker(locale, eq_preset, context),
     ]
     .align_y(Alignment::Center)
     .width(Fill);
@@ -187,7 +191,7 @@ fn equalizer_section(
             eq_curve_canvas(eq_values, context),
             Space::new().height(tokens.space(24.0)),
             // Sliders row with preamp
-            sliders_with_preamp(eq_values, preamp, context),
+            sliders_with_preamp(locale, eq_values, preamp, context),
         ]
         .spacing(0)
         .width(Fill)
@@ -252,7 +256,7 @@ fn audio_visualization_section(view: AudioVisualization) -> Element<'static, Mes
         });
 
     // Mode dropdown (bars/line) - like equalizer preset picker
-    let mode_picker = spectrum_mode_picker(bars_mode, context);
+    let mode_picker = spectrum_mode_picker(locale, bars_mode, context);
 
     // Spectrum analyzer canvas (main visualization)
     let spectrum_height = tokens.size(280.0);
@@ -281,7 +285,7 @@ fn audio_visualization_section(view: AudioVisualization) -> Element<'static, Mes
     .into();
 
     // Decay slider
-    let decay_label = text("Decay")
+    let decay_label = text(locale.get(Key::Decay))
         .size(tokens.text(TextRole::Caption))
         .style(|theme| text::Style {
             color: Some(theme::settings_desc(theme)),
@@ -361,21 +365,22 @@ fn volume_meter_view(
 
 /// Preset picker dropdown
 fn preset_picker(
+    locale: Locale,
     current: EqualizerPreset,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     let tokens = context.tokens;
     let presets: Vec<EqualizerPreset> = EqualizerPreset::all().to_vec();
 
-    pick_list(Some(current), presets, |preset| preset.to_string())
-        .on_select(Message::UpdateEqualizerPreset)
-        .text_size(tokens.text(TextRole::Body))
-        .padding([tokens.space(8.0), tokens.space(16.0)])
-        .style(move |theme, status| {
-            theme::settings_pick_list(theme, status, tokens.theme_metrics())
-        })
-        .menu_style(move |theme| theme::settings_pick_list_menu(theme, tokens.theme_metrics()))
-        .into()
+    pick_list(Some(current), presets, move |preset| {
+        preset.display_name(locale).to_string()
+    })
+    .on_select(Message::UpdateEqualizerPreset)
+    .text_size(tokens.text(TextRole::Body))
+    .padding([tokens.space(8.0), tokens.space(16.0)])
+    .style(move |theme, status| theme::settings_pick_list(theme, status, tokens.theme_metrics()))
+    .menu_style(move |theme| theme::settings_pick_list_menu(theme, tokens.theme_metrics()))
+    .into()
 }
 
 /// Spectrum display mode
@@ -385,17 +390,12 @@ pub enum SpectrumMode {
     Line,
 }
 
-impl std::fmt::Display for SpectrumMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SpectrumMode::Bars => write!(f, "柱状"),
-            SpectrumMode::Line => write!(f, "曲线"),
-        }
-    }
-}
-
 /// Spectrum mode picker dropdown
-fn spectrum_mode_picker(bars_mode: bool, context: ResponsiveContext) -> Element<'static, Message> {
+fn spectrum_mode_picker(
+    locale: Locale,
+    bars_mode: bool,
+    context: ResponsiveContext,
+) -> Element<'static, Message> {
     let tokens = context.tokens;
     let modes = vec![SpectrumMode::Bars, SpectrumMode::Line];
     let current = if bars_mode {
@@ -404,15 +404,20 @@ fn spectrum_mode_picker(bars_mode: bool, context: ResponsiveContext) -> Element<
         SpectrumMode::Line
     };
 
-    pick_list(Some(current), modes, |mode| mode.to_string())
-        .on_select(|mode| Message::UpdateSpectrumBarsMode(mode == SpectrumMode::Bars))
-        .text_size(tokens.text(TextRole::Body))
-        .padding([tokens.space(8.0), tokens.space(16.0)])
-        .style(move |theme, status| {
-            theme::settings_pick_list(theme, status, tokens.theme_metrics())
-        })
-        .menu_style(move |theme| theme::settings_pick_list_menu(theme, tokens.theme_metrics()))
-        .into()
+    pick_list(Some(current), modes, move |mode| {
+        locale
+            .get(match mode {
+                SpectrumMode::Bars => Key::SpectrumBars,
+                SpectrumMode::Line => Key::SpectrumLine,
+            })
+            .to_string()
+    })
+    .on_select(|mode| Message::UpdateSpectrumBarsMode(mode == SpectrumMode::Bars))
+    .text_size(tokens.text(TextRole::Body))
+    .padding([tokens.space(8.0), tokens.space(16.0)])
+    .style(move |theme, status| theme::settings_pick_list(theme, status, tokens.theme_metrics()))
+    .menu_style(move |theme| theme::settings_pick_list_menu(theme, tokens.theme_metrics()))
+    .into()
 }
 
 /// EQ curve visualization using Canvas
@@ -927,6 +932,7 @@ fn format_db(value: f32) -> String {
 
 /// Render the ten EQ bands and preamp using the profile's composition policy.
 fn sliders_with_preamp(
+    locale: Locale,
     eq_values: [f32; 10],
     preamp: f32,
     context: ResponsiveContext,
@@ -936,7 +942,7 @@ fn sliders_with_preamp(
     let slider_width = tokens.size(40.0);
 
     let preamp_slider = column![
-        text("PREAMP")
+        text(locale.get(Key::Preamp))
             .size(tokens.text(TextRole::Caption))
             .style(|theme| text::Style {
                 color: Some(theme::settings_desc(theme))
@@ -1005,7 +1011,7 @@ fn sliders_with_preamp(
             .width(Fill)
             .into()
         }
-        LayoutProfile::Narrow => horizontal_eq_surface(eq_values, preamp, context),
+        LayoutProfile::Narrow => horizontal_eq_surface(locale, eq_values, preamp, context),
     }
 }
 
@@ -1058,6 +1064,7 @@ fn vertical_slider_band(
 }
 
 fn horizontal_eq_surface(
+    locale: Locale,
     eq_values: [f32; 10],
     preamp: f32,
     context: ResponsiveContext,
@@ -1065,7 +1072,7 @@ fn horizontal_eq_surface(
     let tokens = context.tokens;
     let mut controls: Vec<Element<'static, Message>> = Vec::with_capacity(11);
     controls.push(horizontal_slider_band(
-        "PREAMP",
+        locale.get(Key::Preamp),
         preamp,
         Message::UpdateEqualizerPreamp,
         context,

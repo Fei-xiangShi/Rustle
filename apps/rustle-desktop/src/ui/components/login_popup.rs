@@ -145,7 +145,7 @@ fn view_qr_login<'a>(
         .into()
     };
 
-    let status_text = text(qr_status.unwrap_or("请使用网易云音乐App扫码"))
+    let status_text = text(qr_status.unwrap_or(locale.get(Key::LoginInstructions)))
         .size(tokens.text(TextRole::Body))
         .style(|theme| text::Style {
             color: Some(theme::text_secondary(theme)),

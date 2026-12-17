@@ -30,7 +30,7 @@ pub fn download_panel(
             .style(|theme| text::Style {
                 color: Some(theme::text_primary(theme))
             }),
-        text("管理你的本地离线音乐库")
+        text(locale.get(Key::DownloadSubtitle))
             .size(tokens.text(TextRole::Label))
             .style(|theme| text::Style {
                 color: Some(theme::text_muted(theme))
@@ -91,7 +91,7 @@ pub fn download_panel(
                     manager
                         .completed
                         .iter()
-                        .map(|t| build_completed_card(t, image_state, context))
+                        .map(|t| build_completed_card(locale, t, image_state, context))
                         .collect::<Vec<_>>(),
                 )
                 .spacing(tokens.space(8.0))
@@ -253,8 +253,8 @@ fn build_active_card(
         DownloadStatus::Active { progress, speed } => (*progress, speed.clone()),
         _ => (0.0, String::new()),
     };
-    let title = task.metadata.title.clone();
-    let artist = task.metadata.artist.clone();
+    let title = locale.track_title(&task.metadata.title).to_owned();
+    let artist = locale.track_artist(&task.metadata.artist).to_owned();
     let song_id = task.song_id;
 
     let (cover_kind, cover_id) = (ImageKind::SongCover, task.ncm_id);
@@ -310,36 +310,52 @@ fn build_active_card(
         ..Default::default()
     });
 
-    let downloaded_mb = progress * task.file_size as f32 / 1_048_576.0;
+    let downloaded_mb = task.downloaded as f32 / 1_048_576.0;
     let total_mb = task.file_size as f32 / 1_048_576.0;
     let progress_info = column![
         row![
-            text(format!("{:.1} MB / {:.1} MB", downloaded_mb, total_mb))
-                .size(tokens.text(TextRole::Caption))
-                .style(|theme| text::Style {
-                    color: Some(theme::text_muted(theme))
-                }),
+            text(if task.file_size == 0 {
+                format!("{downloaded_mb:.1} MB")
+            } else {
+                format!("{:.1} MB / {:.1} MB", downloaded_mb, total_mb)
+            })
+            .size(tokens.text(TextRole::Caption))
+            .style(|theme| text::Style {
+                color: Some(theme::text_muted(theme))
+            }),
             Space::new().width(Length::Fill),
-            text(format!("{} {}", locale.get(Key::DownloadSpeed), speed))
-                .size(tokens.text(TextRole::Caption))
-                .style(|theme| text::Style {
-                    color: Some(theme::text_muted(theme))
-                }),
-            text("·")
-                .size(tokens.text(TextRole::Caption))
-                .style(|theme| text::Style {
-                    color: Some(theme::text_muted(theme))
-                }),
-            text(format!("{}%", pct))
-                .size(tokens.text(TextRole::Caption))
-                .style(|theme| text::Style {
-                    color: Some(theme::text_muted(theme))
-                }),
+            text(if speed.is_empty() {
+                String::new()
+            } else {
+                format!("{} {}", locale.get(Key::DownloadSpeed), speed)
+            })
+            .size(tokens.text(TextRole::Caption))
+            .style(|theme| text::Style {
+                color: Some(theme::text_muted(theme))
+            }),
+            text(if task.file_size == 0 || speed.is_empty() {
+                ""
+            } else {
+                "·"
+            }),
+            text(if task.file_size == 0 {
+                String::new()
+            } else {
+                format!("{}%", pct)
+            })
+            .size(tokens.text(TextRole::Caption))
+            .style(|theme| text::Style {
+                color: Some(theme::text_muted(theme))
+            }),
         ],
         Space::new().height(tokens.space(4.0)),
-        bar,
     ]
     .spacing(tokens.space(2.0));
+    let progress_info = if task.file_size == 0 {
+        progress_info
+    } else {
+        progress_info.push(bar)
+    };
 
     let cancel_btn = icon_danger_btn(song_id, tokens);
 
@@ -386,8 +402,8 @@ fn build_pending_card(
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     let tokens = context.tokens;
-    let title = task.metadata.title.clone();
-    let artist = task.metadata.artist.clone();
+    let title = locale.track_title(&task.metadata.title).to_owned();
+    let artist = locale.track_artist(&task.metadata.artist).to_owned();
     let song_id = task.song_id;
 
     let (cover_kind, cover_id) = (ImageKind::SongCover, task.ncm_id);
@@ -427,7 +443,7 @@ fn build_pending_card(
                     color: Some(theme::text_muted(theme))
                 }),
             quality_badge_el(
-                task.quality.display_name(),
+                task.quality.display_name(locale),
                 quality_tone(task.quality),
                 tokens
             ),
@@ -462,19 +478,20 @@ fn build_pending_card(
 // ── Completed download card ───────────────────────────────────────────────
 
 fn build_completed_card(
+    locale: Locale,
     task: &DownloadTask,
     image_state: &ImageState,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     let tokens = context.tokens;
-    let title = task.metadata.title.clone();
-    let artist = task.metadata.artist.clone();
+    let title = locale.track_title(&task.metadata.title).to_owned();
+    let artist = locale.track_artist(&task.metadata.artist).to_owned();
     let quality = task.quality;
     let size_str = format_size(task.file_size);
     let song_id = task.song_id;
     let downloaded_time = task
         .downloaded_at
-        .map(crate::utils::format_relative_time)
+        .map(|timestamp| crate::utils::format_relative_time(locale, timestamp))
         .unwrap_or_default();
 
     let title_row = row![
@@ -486,7 +503,7 @@ fn build_completed_card(
             .style(|theme| text::Style {
                 color: Some(theme::text_primary(theme))
             }),
-        quality_badge_el(quality.display_name(), quality_tone(quality), tokens),
+        quality_badge_el(quality.display_name(locale), quality_tone(quality), tokens),
     ]
     .spacing(tokens.space(8.0))
     .align_y(Alignment::Center);
@@ -602,11 +619,11 @@ fn build_failed_card(
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
     let tokens = context.tokens;
-    let title = task.metadata.title.clone();
-    let artist = task.metadata.artist.clone();
+    let title = locale.track_title(&task.metadata.title).to_owned();
+    let artist = locale.track_artist(&task.metadata.artist).to_owned();
     let song_id = task.song_id;
     let error = match &task.status {
-        DownloadStatus::Failed(error) => error.user_summary().to_owned(),
+        DownloadStatus::Failed(error) => locale.download_error(error).to_owned(),
         _ => String::new(),
     };
 
@@ -624,7 +641,7 @@ fn build_failed_card(
                     color: Some(theme::text_primary(theme))
                 }),
             quality_badge_el(
-                task.quality.display_name(),
+                task.quality.display_name(locale),
                 quality_tone(task.quality),
                 tokens
             ),
@@ -667,6 +684,7 @@ fn build_failed_card(
         row![
             cover,
             info.width(Length::Fill),
+            button(text(locale.get(Key::DownloadRetry))).on_press(Message::DownloadSong(song_id)),
             icon_danger_btn(song_id, tokens),
         ]
         .align_y(Alignment::Center)

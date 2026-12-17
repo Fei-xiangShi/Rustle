@@ -150,7 +150,7 @@ impl DominantColors {
 // ============================================================================
 
 /// Format timestamp as relative time (e.g., "2天前")
-pub fn format_relative_time(timestamp: i64) -> String {
+pub fn format_relative_time(locale: crate::i18n::Locale, timestamp: i64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -163,15 +163,15 @@ pub fn format_relative_time(timestamp: i64) -> String {
 
     if diff_days > 30 {
         let months = diff_days / 30;
-        format!("{}个月前", months)
+        locale.months_ago(months)
     } else if diff_days > 0 {
-        format!("{}天前", diff_days)
+        locale.days_ago(diff_days)
     } else if diff_hours > 0 {
-        format!("{}小时前", diff_hours)
+        locale.hours_ago(diff_hours)
     } else if diff_mins > 0 {
-        format!("{}分钟前", diff_mins)
+        locale.minutes_ago(diff_mins)
     } else {
-        "刚刚".to_string()
+        locale.get(crate::i18n::Key::JustNow).to_string()
     }
 }
 

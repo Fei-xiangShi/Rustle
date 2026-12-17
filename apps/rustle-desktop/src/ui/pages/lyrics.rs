@@ -18,6 +18,7 @@ use crate::application::lyrics::LyricLine;
 use crate::database::DbSong;
 use crate::features::PlayMode;
 use crate::features::lyrics::engine::{LyricLineData, LyricsEngine};
+use crate::i18n::Locale;
 use crate::ui::components::window_drag_region;
 use crate::ui::effects::textured_background::TexturedBackgroundProgram;
 use crate::ui::icons;
@@ -39,6 +40,8 @@ use crate::ui::widgets::{self, ControlSize, SliderSize};
 /// `is_fm_mode`: Whether in Personal FM mode
 /// `is_maximized`: Whether the application window is currently maximized
 pub struct LyricsPageView<'a> {
+    pub locale: Locale,
+    pub placeholder: &'static str,
     pub song: &'a DbSong,
     pub image_state: &'a ImageState,
     pub current_artists: &'a [ArtistSummary],
@@ -63,6 +66,8 @@ pub struct LyricsPageView<'a> {
 
 pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
     let LyricsPageView {
+        placeholder,
+        locale,
         song,
         image_state,
         current_artists,
@@ -84,12 +89,19 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
         display_mode,
         context,
     } = view;
+    let (cached_engine_lines, placeholder) = match cached_engine_lines {
+        Some(lines) if lines.len() == 1 && locale.instrumental_marker(&lines[0].text).is_some() => {
+            (None, locale.get(crate::i18n::Key::LyricsPureMusic))
+        }
+        _ => (cached_engine_lines, placeholder),
+    };
     let tokens = context.tokens;
     let title_bar_height = top_bar_height(&context);
 
     let content: Element<'a, Message> = match lyrics_page_layout(context) {
         LyricsPageLayout::Split => {
             let artwork_panel = build_artwork_panel(ArtworkPanelView {
+                locale,
                 song,
                 image_state,
                 current_artists,
@@ -105,6 +117,7 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
             });
             let lyrics_panel = if power_saving_mode {
                 build_simple_lyrics_panel(
+                    placeholder,
                     cached_engine_lines,
                     position * duration_secs * 1000.0,
                     context,
@@ -112,6 +125,7 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                 )
             } else {
                 build_right_panel_engine(
+                    placeholder,
                     cached_engine_lines,
                     lyrics_engine,
                     position * duration_secs * 1000.0,
@@ -157,6 +171,7 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                     let body: Element<'a, Message> = match visible_mode {
                         LyricsDisplayMode::Artwork => {
                             let artwork_panel = build_artwork_panel(ArtworkPanelView {
+                                locale,
                                 song,
                                 image_state,
                                 current_artists,
@@ -208,6 +223,7 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                         LyricsDisplayMode::Lyrics => {
                             let lyrics_panel = if power_saving_mode {
                                 build_simple_lyrics_panel(
+                                    placeholder,
                                     cached_engine_lines,
                                     position * duration_secs * 1000.0,
                                     context,
@@ -215,6 +231,7 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                                 )
                             } else {
                                 build_right_panel_engine(
+                                    placeholder,
                                     cached_engine_lines,
                                     lyrics_engine,
                                     position * duration_secs * 1000.0,
@@ -561,6 +578,7 @@ fn artwork_requires_vertical_scroll(context: ResponsiveContext, title_bar_height
 
 /// Build the player panel with cover, song info, and controls.
 struct ArtworkPanelView<'a> {
+    pub locale: Locale,
     song: &'a DbSong,
     image_state: &'a ImageState,
     current_artists: &'a [ArtistSummary],
@@ -577,6 +595,7 @@ struct ArtworkPanelView<'a> {
 
 fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
     let ArtworkPanelView {
+        locale,
         song,
         image_state,
         current_artists,
@@ -606,7 +625,7 @@ fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
     );
 
     // Song title
-    let title = text(&song.title)
+    let title = text(locale.track_title(&song.title))
         .size(tokens.text(TextRole::TitleLarge))
         .style(|theme| text::Style {
             color: Some(theme::text_primary(theme)),
@@ -614,7 +633,7 @@ fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
         .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT));
 
     let artist: Element<'a, Message> = row(crate::ui::components::artist_links::items(
-        &song.artist,
+        locale.track_artist(&song.artist),
         current_artists,
         tokens.text(TextRole::Subtitle),
         None,
@@ -668,6 +687,7 @@ fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
     // Play mode button - the application boundary maps domain state/actions
     // into the generic widget.
     let play_mode_btn = crate::ui::components::playback_controls::play_mode_button(
+        locale,
         play_mode,
         match presentation {
             ArtworkPanelPresentation::Wide => widgets::PlayModeButtonSize::Large,
@@ -792,6 +812,7 @@ fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
 /// Build the right panel with the engine
 /// Uses pre-computed cached_engine_lines to avoid per-frame conversion
 fn build_right_panel_engine<'a>(
+    placeholder: &'static str,
     cached_engine_lines: Option<&Arc<Vec<LyricLineData>>>,
     lyrics_engine: Option<&'a std::cell::RefCell<LyricsEngine>>,
     current_time_ms: f32,
@@ -816,7 +837,7 @@ fn build_right_panel_engine<'a>(
                         })
                         .opacity(0.4_f32),
                     Space::new().height(tokens.space(16.0)),
-                    text("纯音乐，请欣赏")
+                    text(placeholder)
                         .size(tokens.text(TextRole::Subtitle))
                         .style(|theme| text::Style {
                             color: Some(theme::text_muted(theme))
@@ -938,6 +959,7 @@ fn build_simple_lyrics_panel_from_engine_lines(
 /// Simple lyrics panel for power saving mode
 /// Uses plain text rendering instead of SDF engine
 fn build_simple_lyrics_panel(
+    placeholder: &'static str,
     cached_engine_lines: Option<&Arc<Vec<LyricLineData>>>,
     current_time_ms: f32,
     context: ResponsiveContext,
@@ -961,7 +983,7 @@ fn build_simple_lyrics_panel(
                         })
                         .opacity(0.4_f32),
                     Space::new().height(tokens.space(16.0)),
-                    text("暂无歌词")
+                    text(placeholder)
                         .size(tokens.text(TextRole::Subtitle))
                         .style(|theme| text::Style {
                             color: Some(theme::text_muted(theme))

@@ -159,7 +159,7 @@ impl App {
             return Self::toast_error(format!(
                 "{}: {}",
                 self.core.locale.get(I18nKey::SettingsGlobalShortcutError),
-                error.user_summary()
+                self.core.locale.error_summary(&error)
             ));
         }
 
@@ -197,7 +197,7 @@ impl App {
             return Self::toast_error(format!(
                 "{}: {}",
                 self.core.locale.get(I18nKey::SettingsGlobalShortcutError),
-                save_error.user_summary()
+                self.core.locale.error_summary(&save_error)
             ));
         }
 
@@ -411,16 +411,26 @@ impl App {
                 Some(Task::done(Message::SaveSettings))
             }
             Message::UpdateDownloadDir(dir) => {
-                self.core.settings.storage.download_dir = dir.clone();
-                if let Some(path) = dir {
-                    let _ = std::fs::create_dir_all(path);
+                if let Some(path) = dir
+                    && !std::path::Path::new(path).is_dir()
+                {
+                    return Some(Self::toast_error(
+                        self.core.locale.get(crate::i18n::Key::StorageError),
+                    ));
                 }
+                self.core.settings.storage.download_dir = dir.clone();
                 Some(Task::done(Message::SaveSettings))
             }
             Message::UpdateDownloadDirDialog => Some(Task::perform(
-                crate::app::helpers::open_folder_dialog(),
+                crate::app::helpers::open_folder_dialog(
+                    self.core
+                        .locale
+                        .get(crate::i18n::Key::SettingsDownloadLocation),
+                ),
                 |result| {
-                    Message::UpdateDownloadDir(result.map(|p| p.to_string_lossy().to_string()))
+                    result.map_or(Message::Noop, |path| {
+                        Message::UpdateDownloadDir(Some(path.to_string_lossy().into_owned()))
+                    })
                 },
             )),
             Message::ClearCache => Some(Task::perform(
@@ -518,8 +528,10 @@ impl App {
             Message::UpdateAudioOutputDevice(device) => {
                 if let Err(error) = self.switch_audio_output_device(device.clone()) {
                     tracing::warn!(%error, "Failed to enqueue audio output recovery");
-                    let safe_summary = crate::error::AppError::from(error)
-                        .user_summary()
+                    let safe_summary = self
+                        .core
+                        .locale
+                        .error_summary(&crate::error::AppError::from(error))
                         .to_owned();
                     return Some(Self::toast_error(safe_summary));
                 }
@@ -546,73 +558,69 @@ impl App {
                 }
                 Some(Task::done(Message::SaveSettings))
             }
-            Message::UpdateProxyType(proxy_type) => {
-                self.core.settings.network.proxy_type = *proxy_type;
-                tracing::info!("Proxy type changed to: {:?}", proxy_type);
-                Some(Task::batch([
-                    Task::perform(async { Message::SaveSettings }, |m| m),
-                    Task::done(Message::ApplyProxySettings),
-                ]))
-            }
-            Message::UpdateProxyHost(host) => {
-                self.core.settings.network.proxy_host = host.clone();
-                Some(Task::batch([
-                    Task::perform(async { Message::SaveSettings }, |m| m),
-                    Task::done(Message::ApplyProxySettings),
-                ]))
-            }
-            Message::UpdateProxyPort(port_str) => {
-                if let Ok(port) = port_str.parse::<u16>() {
-                    self.core.settings.network.proxy_port = port;
-                    Some(Task::batch([
-                        Task::perform(async { Message::SaveSettings }, |m| m),
-                        Task::done(Message::ApplyProxySettings),
-                    ]))
-                } else if port_str.is_empty() {
-                    self.core.settings.network.proxy_port = 0;
-                    Some(Task::none())
-                } else {
-                    Some(Task::none())
+            Message::UpdateProxyType(_)
+            | Message::UpdateProxyHost(_)
+            | Message::UpdateProxyPort(_)
+            | Message::UpdateProxyUsername(_)
+            | Message::UpdateProxyPassword(_) => {
+                let draft = self.ui.proxy_draft.get_or_insert_with(|| {
+                    crate::app::state::ProxyDraft::new(&self.core.settings.network)
+                });
+                match message {
+                    Message::UpdateProxyType(value) => draft.network.proxy_type = *value,
+                    Message::UpdateProxyHost(value) => draft.network.proxy_host = value.clone(),
+                    Message::UpdateProxyPort(value) => draft.port = value.clone(),
+                    Message::UpdateProxyUsername(value) => {
+                        draft.network.proxy_username = (!value.is_empty()).then(|| value.clone())
+                    }
+                    Message::UpdateProxyPassword(value) => {
+                        draft.network.proxy_password = (!value.is_empty()).then(|| value.clone())
+                    }
+                    _ => unreachable!(),
                 }
-            }
-            Message::UpdateProxyUsername(username) => {
-                self.core.settings.network.proxy_username = if username.is_empty() {
-                    None
-                } else {
-                    Some(username.clone())
-                };
-                Some(Task::batch([
-                    Task::perform(async { Message::SaveSettings }, |m| m),
-                    Task::done(Message::ApplyProxySettings),
-                ]))
-            }
-            Message::UpdateProxyPassword(password) => {
-                self.core.settings.network.proxy_password = if password.is_empty() {
-                    None
-                } else {
-                    Some(password.clone())
-                };
-                Some(Task::batch([
-                    Task::perform(async { Message::SaveSettings }, |m| m),
-                    Task::done(Message::ApplyProxySettings),
-                ]))
+                Some(Task::none())
             }
             Message::ApplyProxySettings => {
+                use crate::features::ProxyType;
+                let Some(draft) = self.ui.proxy_draft.as_ref() else {
+                    return Some(Task::none());
+                };
+                let mut network = draft.network.clone();
+                network.overseas_compatibility = self.core.settings.network.overseas_compatibility;
+                if !matches!(network.proxy_type, ProxyType::None | ProxyType::System) {
+                    let Some(port) = draft
+                        .port
+                        .trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|port| *port != 0)
+                    else {
+                        return Some(Self::toast_error(
+                            self.core.locale.get(crate::i18n::Key::InvalidPort),
+                        ));
+                    };
+                    network.proxy_port = port;
+                    network.proxy_host = network.proxy_host.trim().to_owned();
+                    if network.proxy_host.is_empty() {
+                        return Some(Self::toast_error(
+                            self.core.locale.get(crate::i18n::Key::SettingsProxyHost),
+                        ));
+                    }
+                }
                 if let Some(client) = &mut self.core.ncm_client {
-                    if let Some(proxy_url) = self.core.settings.network.proxy_url() {
-                        match client.set_proxy(proxy_url.clone()) {
-                            Ok(()) => tracing::info!("ncm_proxy_applied"),
-                            Err(error) => tracing::error!(
-                                error_code = %error.code().as_str(),
-                                "ncm_proxy_apply_failed"
-                            ),
+                    if let Some(url) = network.proxy_url() {
+                        if let Err(error) = client.set_proxy(url) {
+                            return Some(Self::toast_error(
+                                self.core.locale.error_summary(&error.into()),
+                            ));
                         }
                     } else {
-                        tracing::info!("ncm_proxy_disabled");
                         client.clear_proxy();
                     }
                 }
-                Some(Task::none())
+                self.core.settings.network = network;
+                self.ui.proxy_draft = None;
+                Some(Task::done(Message::SaveSettings))
             }
             Message::ScrollToSection(section) => {
                 // Highlight and route follow the actual viewport, including
@@ -718,6 +726,9 @@ impl App {
             Message::SaveSettings => {
                 if let Err(e) = self.core.settings.save() {
                     tracing::error!("Failed to save settings: {}", e);
+                    return Some(Self::toast_error(
+                        self.core.locale.get(crate::i18n::Key::SettingsSaveFailed),
+                    ));
                 } else {
                     tracing::info!("Settings saved successfully");
                 }

@@ -59,15 +59,22 @@ pub enum SkipReason {
     DatabaseError(String),
 }
 
+impl SkipReason {
+    pub fn localized(&self, locale: crate::i18n::Locale) -> String {
+        use crate::i18n::Key;
+        match self {
+            Self::Corrupted => locale.get(Key::Corrupted).into(),
+            Self::NotAudioFile => locale.get(Key::NotAudioFile).into(),
+            Self::EmptyFile => locale.get(Key::EmptyFile).into(),
+            Self::MetadataError(message) => locale.metadata_error(message),
+            Self::DatabaseError(message) => locale.database_error(message),
+        }
+    }
+}
+
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SkipReason::Corrupted => write!(f, "文件无法读取或已损坏"),
-            SkipReason::NotAudioFile => write!(f, "不是支持的音频文件"),
-            SkipReason::EmptyFile => write!(f, "空文件"),
-            SkipReason::MetadataError(message) => write!(f, "读取元数据失败：{}", message),
-            SkipReason::DatabaseError(message) => write!(f, "写入数据库失败：{}", message),
-        }
+        f.write_str(&self.localized(Default::default()))
     }
 }
 

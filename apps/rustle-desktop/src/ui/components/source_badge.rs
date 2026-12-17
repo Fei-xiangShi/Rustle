@@ -7,15 +7,28 @@ use iced::{Element, Padding};
 use rustle_ui::theme::decoration::{self, Tone};
 
 use crate::app::Message;
+use crate::i18n::{Key, Locale};
 use crate::ui::responsive::{TextRole, UiTokens};
 use crate::utils::Source;
 
 /// Build a source badge element (icon + label)
-pub fn source_badge(source: Source, tokens: UiTokens) -> Element<'static, Message> {
+pub fn source_badge(locale: Locale, source: Source, tokens: UiTokens) -> Element<'static, Message> {
     let (icon_data, label, tone) = match source {
-        Source::Local => (crate::ui::icons::HARD_DRIVE, "本地", Tone::Green),
-        Source::Cached => (crate::ui::icons::DOWNLOAD, "缓存", Tone::Blue),
-        Source::Online => (crate::ui::icons::CLOUD, "在线", Tone::Violet),
+        Source::Local => (
+            crate::ui::icons::HARD_DRIVE,
+            locale.get(Key::Local),
+            Tone::Green,
+        ),
+        Source::Cached => (
+            crate::ui::icons::DOWNLOAD,
+            locale.get(Key::Cached),
+            Tone::Blue,
+        ),
+        Source::Online => (
+            crate::ui::icons::CLOUD,
+            locale.get(Key::Online),
+            Tone::Violet,
+        ),
     };
 
     container(

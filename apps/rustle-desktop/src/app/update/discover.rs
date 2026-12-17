@@ -212,6 +212,7 @@ mod tests {
             cover_url: String::new(),
             creator: UserSummary::default(),
             subscribed: false,
+            is_liked_songs: false,
         }
     }
 

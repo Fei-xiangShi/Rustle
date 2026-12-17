@@ -43,6 +43,13 @@ use super::{App, Message};
 impl App {
     /// Handle messages by delegating to appropriate submodule handlers
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::SessionResult(generation, result) = message {
+            return if generation == self.core.session_generation {
+                self.update(*result)
+            } else {
+                Task::none()
+            };
+        }
         self.invalidate_open_files_for_message(&message);
 
         macro_rules! handle {

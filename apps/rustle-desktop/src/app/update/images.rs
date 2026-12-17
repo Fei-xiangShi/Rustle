@@ -144,7 +144,10 @@ impl App {
         let mut refs = Vec::new();
 
         match message {
-            Message::PlaylistViewLoaded(_) | Message::RecentlyPlayedLoaded(_) => {
+            Message::PlaylistViewLoaded(generation, _)
+            | Message::RecentlyPlayedLoaded(generation, _)
+                if *generation == self.ui.playlist_page.ncm_load_generation =>
+            {
                 if let Some(page) = self
                     .ui
                     .playlist_page
@@ -360,8 +363,9 @@ impl App {
                     &detail.image_url,
                 ));
             }
-            Message::ArtistAlbumsLoaded(page_id, albums)
-                if artist_route_matches_page_id(&self.ui.current_route, *page_id) =>
+            Message::ArtistAlbumsLoaded(generation, page_id, albums)
+                if *generation == self.ui.playlist_page.ncm_load_generation
+                    && artist_route_matches_page_id(&self.ui.current_route, *page_id) =>
             {
                 refs.extend(remote_album_covers(albums));
             }
@@ -392,24 +396,20 @@ impl App {
                     &detail.image_url,
                 ));
             }
-            Message::UserPagePlaylistsLoaded(page_id, playlists)
-                if user_route_matches_page_id(&self.ui.current_route, *page_id) =>
+            Message::UserPagePlaylistsLoaded(generation, page_id, playlists)
+                if *generation == self.ui.playlist_page.ncm_load_generation
+                    && user_route_matches_page_id(&self.ui.current_route, *page_id) =>
             {
                 refs.extend(remote_playlist_covers(playlists));
             }
-            Message::DownloadBatchEnqueue(items) => {
-                refs.extend(items.iter().filter_map(|(_, ncm_id, _, metadata)| {
+            Message::DownloadEnqueue(items) => {
+                refs.extend(items.iter().filter_map(|(ncm_id, metadata)| {
                     if let Some(crate::metadata::CoverSource::Url(url)) = &metadata.cover {
                         Some(RemoteImage::global(ImageKind::SongCover, *ncm_id, url))
                     } else {
                         None
                     }
                 }));
-            }
-            Message::DownloadUrlResolved(_, ncm_id, _, metadata) => {
-                if let Some(crate::metadata::CoverSource::Url(url)) = &metadata.cover {
-                    refs.push(RemoteImage::global(ImageKind::SongCover, *ncm_id, url));
-                }
             }
             Message::ImageViewportChanged(generation, images)
                 if *generation == self.ui.image_state.generation =>

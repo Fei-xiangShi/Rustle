@@ -167,19 +167,17 @@ impl App {
             Message::AudioFilesChanged(paths) => {
                 self.library.audio_index.paths.extend(paths.iter().cloned())
             }
-            Message::DownloadCompleted(_, path) => {
+            Message::DownloadCompleted(_, _, path, _) => {
                 self.library.audio_index.paths.insert(PathBuf::from(path));
             }
             Message::WatcherEvent(event) => {
                 self.library.audio_index.paths.extend(watch_paths(event));
             }
-            Message::SongEditsSaved(id) => {
-                if let Some(song) = self.find_song_anywhere(*id) {
-                    self.library
-                        .audio_index
-                        .paths
-                        .insert(PathBuf::from(song.file_path));
-                }
+            Message::SongEditsSaved(song) => {
+                self.library
+                    .audio_index
+                    .paths
+                    .insert(PathBuf::from(&song.file_path));
             }
             _ => {}
         }

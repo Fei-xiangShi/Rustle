@@ -109,7 +109,7 @@ pub fn view<'a>(
     use iced::widget::{button, column, scrollable, text};
     let tokens = context.tokens;
     let mut content = column![
-        text("搜索建议")
+        text(locale.get(Key::SearchSuggestions))
             .size(tokens.text(TextRole::Label))
             .style(|theme| text::Style {
                 color: Some(theme::text_muted(theme))
@@ -184,9 +184,9 @@ pub fn view<'a>(
         content = content.push(
             container(
                 text(if suggestions.loading {
-                    "正在查找…"
+                    locale.get(Key::FindingSuggestions)
                 } else {
-                    "暂无建议，按 Enter 搜索全部结果"
+                    locale.get(Key::NoSuggestions)
                 })
                 .size(tokens.text(TextRole::Label)),
             )

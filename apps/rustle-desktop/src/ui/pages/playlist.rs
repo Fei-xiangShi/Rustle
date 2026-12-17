@@ -28,6 +28,56 @@ use crate::ui::widgets::{VirtualListState, detail_header};
 use crate::ui::{icons, theme};
 use crate::utils::ColorPalette;
 
+#[derive(Debug, Clone, Default)]
+pub enum DetailSummary {
+    #[default]
+    Empty,
+    Minutes(u64),
+    LoadingEpisodes,
+    LoadingMore(usize),
+    Error(Key),
+    Failed(crate::error::AppError),
+    EpisodesFailed(crate::error::AppError),
+}
+
+impl DetailSummary {
+    pub(crate) fn label(&self, locale: Locale) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Minutes(minutes) if *minutes >= 60 => {
+                locale.hours_minutes(minutes / 60, minutes % 60)
+            }
+            Self::Minutes(minutes) => locale.minutes(minutes),
+            Self::LoadingEpisodes => locale.get(Key::LoadingEpisodes).into(),
+            Self::LoadingMore(count) => locale.loading_episodes(count),
+            Self::Error(key) => locale.get(*key).to_owned(),
+            Self::Failed(error) => locale.error_summary(error).to_owned(),
+            Self::EpisodesFailed(error) => locale.episodes_failed(locale.error_summary(error)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ProfileStats {
+    Artist { tracks: u32, albums: u32 },
+    User { following: u64, followers: u64 },
+}
+
+impl ProfileStats {
+    pub fn label(self, locale: Locale) -> String {
+        match self {
+            Self::Artist { tracks, albums } => locale.artist_stats(tracks, albums),
+            Self::User {
+                following,
+                followers,
+            } => locale.social_stats(
+                locale.social_count(following),
+                locale.social_count(followers),
+            ),
+        }
+    }
+}
+
 /// Playlist data for display
 #[derive(Debug, Clone)]
 pub struct PlaylistView {
@@ -35,7 +85,7 @@ pub struct PlaylistView {
     pub id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub profile_stats: Option<String>,
+    pub profile_stats: Option<ProfileStats>,
     pub artist_tab: ArtistPageTab,
     pub artist_albums: Vec<crate::api::AlbumSummary>,
     pub user_playlists: Vec<crate::api::PlaylistSummary>,
@@ -46,7 +96,7 @@ pub struct PlaylistView {
     /// Creator user ID (for NCM playlists, 0 for local)
     pub creator_id: u64,
     pub song_count: u32,
-    pub total_duration: String,
+    pub total_duration: DetailSummary,
     pub like_count: String,
     pub songs: Vec<PlaylistSongView>,
     /// Extracted color palette from cover
@@ -184,6 +234,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
 
     // Use virtual list for song rows
     let song_list = playlist_view::build_list(playlist_view::SongListView {
+        locale,
         songs: &playlist.songs,
         filtered_indices,
         image_state,
@@ -322,7 +373,7 @@ mod gradient_tests {
             artist: String::new(),
             album: String::new(),
             duration: String::new(),
-            added_date: String::new(),
+            added_date: None,
             source: crate::utils::compute_source("ncm://99", 42, None, None),
         });
         let mut page = PlaylistView {
@@ -340,7 +391,7 @@ mod gradient_tests {
             owner_avatar_path: None,
             creator_id: 0,
             song_count: 1,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: vec![song],
             palette: None,
@@ -488,7 +539,7 @@ fn build_header<'a>(
     // Playlist type label - larger font
     let type_label_text = match playlist.kind {
         DetailPageKind::Playlist => locale.get(Key::PlaylistTypeLabel).to_string(),
-        DetailPageKind::Podcast => "播客".to_string(),
+        DetailPageKind::Podcast => locale.get(Key::Podcast).to_string(),
         DetailPageKind::Album => locale.get(Key::AlbumTypeLabel).to_string(),
         DetailPageKind::User => locale.get(Key::UserTypeLabel).to_string(),
         DetailPageKind::Artist => locale.get(Key::ArtistTypeLabel).to_string(),
@@ -499,7 +550,13 @@ fn build_header<'a>(
             color: Some(theme::text_primary(theme)),
         });
 
-    let description_text = meaningful_description(playlist.description.as_deref());
+    let recent = playlist.is_local && playlist.id == -1;
+    let daily = !playlist.is_local && playlist.id == 0 && playlist.kind == DetailPageKind::Playlist;
+    let description_text = if recent {
+        Some(locale.get(Key::RecentlyPlayedDescription))
+    } else {
+        meaningful_description(playlist.description.as_deref())
+    };
     let title_size = if description_text.is_some() {
         header_metrics.title_size
     } else {
@@ -508,15 +565,21 @@ fn build_header<'a>(
 
     // Keep the compact title when it shares the identity lane with a real
     // description. Without a description, the title owns that full region.
-    let title: Element<'static, Message> = text(playlist.name.clone())
-        .size(title_size)
-        .line_height(iced::widget::text::LineHeight::Relative(1.0))
-        .width(Fill)
-        .style(|theme| text::Style {
-            color: Some(theme::text_primary(theme)),
-        })
-        .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT))
-        .into();
+    let title: Element<'static, Message> = text(if recent {
+        locale.get(Key::RecentlyPlayed).to_owned()
+    } else if daily {
+        locale.get(Key::DiscoverDailyRecommend).to_owned()
+    } else {
+        playlist.name.clone()
+    })
+    .size(title_size)
+    .line_height(iced::widget::text::LineHeight::Relative(1.0))
+    .width(Fill)
+    .style(|theme| text::Style {
+        color: Some(theme::text_primary(theme)),
+    })
+    .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT))
+    .into();
 
     // Description — clamped to 2 lines by default, expandable when long
     let identity_region: Element<'static, Message> = if let Some(desc) = description_text {
@@ -606,7 +669,13 @@ fn build_header<'a>(
     };
 
     // Owner avatar - use real avatar if available, otherwise show first letter
-    let owner_name = playlist.owner.clone();
+    let owner_name = if playlist.is_local {
+        locale.get(Key::Local).to_owned()
+    } else if daily {
+        locale.get(Key::DiscoverDailyRecommendCreator).to_owned()
+    } else {
+        playlist.owner.clone()
+    };
     let owner_avatar: Element<'static, Message> =
         if let Some(handle) = playlist_owner_avatar_handle(playlist, image_state) {
             crate::ui::components::cover_image::circle(
@@ -621,7 +690,7 @@ fn build_header<'a>(
 
     // Owner and stats - better spacing and brighter colors
     let song_count = playlist.song_count;
-    let duration = playlist.total_duration.clone();
+    let duration = playlist.total_duration.label(locale);
     let is_local = playlist.is_local;
     let like_count = playlist.like_count.clone();
     let owner_artist_id = playlist.owner_artist_id;
@@ -696,7 +765,7 @@ fn build_header<'a>(
         );
         stats_items.push(Space::new().width(tokens.space(6.0)).into());
         stats_items.push(
-            text(locale.get(Key::PlaylistLikes).replace("{}", &like_count))
+            text(locale.likes(&like_count))
                 .size(tokens.text(TextRole::Body))
                 .style(|theme| text::Style {
                     color: Some(theme::text_secondary(theme)),
@@ -718,11 +787,9 @@ fn build_header<'a>(
     stats_items.push(Space::new().width(tokens.space(6.0)).into());
     stats_items.push(
         text(if playlist.kind == DetailPageKind::Podcast {
-            format!("{song_count} 期节目")
+            locale.episodes(song_count)
         } else {
-            locale
-                .get(Key::PlaylistSongCount)
-                .replace("{}", &song_count.to_string())
+            locale.song_count(song_count as usize)
         })
         .size(tokens.text(TextRole::Body))
         .style(|theme| text::Style {
@@ -730,24 +797,26 @@ fn build_header<'a>(
         })
         .into(),
     );
-    stats_items.push(Space::new().width(tokens.space(6.0)).into());
-    stats_items.push(
-        text("·")
-            .size(tokens.text(TextRole::Body))
-            .style(|theme| text::Style {
-                color: Some(theme::header_text(theme)),
-            })
-            .into(),
-    );
-    stats_items.push(Space::new().width(tokens.space(6.0)).into());
-    stats_items.push(
-        text(duration)
-            .size(tokens.text(TextRole::Body))
-            .style(|theme| text::Style {
-                color: Some(theme::text_secondary(theme)),
-            })
-            .into(),
-    );
+    if !duration.is_empty() {
+        stats_items.push(Space::new().width(tokens.space(6.0)).into());
+        stats_items.push(
+            text("·")
+                .size(tokens.text(TextRole::Body))
+                .style(|theme| text::Style {
+                    color: Some(theme::header_text(theme)),
+                })
+                .into(),
+        );
+        stats_items.push(Space::new().width(tokens.space(6.0)).into());
+        stats_items.push(
+            text(duration)
+                .size(tokens.text(TextRole::Body))
+                .style(|theme| text::Style {
+                    color: Some(theme::text_secondary(theme)),
+                })
+                .into(),
+        );
+    }
 
     let stats = row(stats_items).align_y(Alignment::Center);
 

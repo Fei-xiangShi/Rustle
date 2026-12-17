@@ -6,10 +6,12 @@ use iced::Task;
 use crate::app::helpers::{load_playlist_view, load_watched_folders};
 use crate::app::message::Message;
 use crate::app::state::{App, Route};
+use crate::i18n::Key;
 use crate::ui::overlay::{ModalKind, OverlayKind};
 
 impl App {
     pub(super) fn open_local_playlist_route(&mut self, playlist_id: i64) -> Task<Message> {
+        let locale = self.core.locale;
         if self.is_viewing_playlist(playlist_id) {
             tracing::debug!("Already viewing playlist {}, skipping load", playlist_id);
             return Task::none();
@@ -27,7 +29,7 @@ impl App {
             .iter()
             .find(|playlist| playlist.id == playlist_id)
             .map(|playlist| playlist.name.clone())
-            .unwrap_or_else(|| "加载中...".to_string());
+            .unwrap_or_else(|| locale.get(Key::Loading).to_string());
         self.ui.playlist_page.current = Some(crate::ui::pages::PlaylistView {
             kind: crate::ui::pages::playlist::DetailPageKind::Playlist,
             id: playlist_id,
@@ -38,12 +40,12 @@ impl App {
             artist_albums: Vec::new(),
             user_playlists: Vec::new(),
             cover_path: None,
-            owner: "本地".to_string(),
+            owner: locale.get(Key::Local).to_string(),
             owner_artist_id: None,
             owner_avatar_path: None,
             creator_id: 0,
             song_count: 0,
-            total_duration: String::new(),
+            total_duration: Default::default(),
             like_count: String::new(),
             songs: Vec::new(),
             palette: None,
@@ -55,18 +57,24 @@ impl App {
         self.ui.playlist_page.load_state =
             crate::app::update::page_loader::PlaylistLoadState::Loading;
 
-        if let Some(db) = &self.core.db {
-            let db = db.clone();
-            Task::perform(load_playlist_view(db, playlist_id), |result| match result {
-                Some(payload) => Message::PlaylistViewLoaded(payload),
-                None => Message::DatabaseError(crate::error::AppError::new(
-                    crate::error::ErrorCode::StorageNotFound,
-                    "The playlist was not found",
-                )),
-            })
-        } else {
-            Task::none()
+        self.reload_local_playlist(playlist_id)
+    }
+
+    pub(super) fn reload_local_playlist(&mut self, id: i64) -> Task<Message> {
+        if self.ui.current_route != Route::Playlist(id) {
+            return Task::none();
         }
+        let Some(db) = self.core.db.clone() else {
+            return Self::toast_error(self.core.locale.get(Key::StorageError));
+        };
+        let generation = self.ui.playlist_page.advance_load_generation();
+        Task::perform(
+            load_playlist_view(self.core.locale, db, id),
+            move |result| match result {
+                Ok(payload) => Message::PlaylistViewLoaded(generation, payload),
+                Err(error) => Message::DetailLoadFailed(generation, id, error),
+            },
+        )
     }
 
     pub(super) fn reset_playlist_page_state(&mut self) {
@@ -88,6 +96,7 @@ impl App {
 
     /// Handle playlist-related messages
     pub fn handle_playlist(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::OpenPlaylist(id) => {
                 let route = Route::Playlist(*id);
@@ -106,7 +115,7 @@ impl App {
                     .iter()
                     .find(|p| p.id == *id)
                     .map(|p| p.name.as_str())
-                    .unwrap_or("Unknown");
+                    .unwrap_or(locale.get(Key::UnknownPlaylist));
                 use crate::ui::overlay::{ModalConfig, ModalKind, OverlayEntry, OverlayKind};
                 self.ui
                     .overlay_stack
@@ -129,16 +138,14 @@ impl App {
                 });
                 if let Some(playlist_id) = playlist_id {
                     tracing::info!("Confirming delete for playlist: {}", playlist_id);
-                    self.ui.overlay_stack.clear();
                     if let Some(db) = &self.core.db {
                         let db = db.clone();
                         return Some(Task::perform(
-                            async move {
-                                let _ = db.delete_watched_folder_by_playlist(playlist_id).await;
-                                db.delete_playlist(playlist_id).await.ok();
-                                playlist_id
+                            async move { db.delete_playlist(playlist_id).await },
+                            move |result| match result {
+                                Ok(()) => Message::PlaylistDeleted(playlist_id),
+                                Err(error) => Message::WriteFailed(error.into()),
                             },
-                            Message::PlaylistDeleted,
                         ));
                     }
                 }
@@ -180,7 +187,15 @@ impl App {
                 Some(Task::none())
             }
 
+            Message::WriteFailed(error) => {
+                tracing::error!(%error,"Storage write failed");
+                Some(Self::toast_error(locale.error_summary(error)))
+            }
             Message::PlaylistDeleted(id) => {
+                if matches!(self.ui.overlay_stack.last().map(|entry| &entry.kind),Some(OverlayKind::Modal(ModalKind::DeleteConfirm{playlist_id,..},_)) if playlist_id==id)
+                {
+                    self.ui.overlay_stack.pop();
+                }
                 tracing::info!("Playlist {} deleted", id);
                 let was_open = matches!(self.ui.current_route, Route::Playlist(current_id) if current_id == *id);
                 // Remove from sidebar list
@@ -204,25 +219,34 @@ impl App {
                     let db = db.clone();
                     return Some(Task::batch([
                         navigation,
-                        Self::toast_success("歌单已删除".to_string()),
+                        Self::toast_success(locale.get(Key::PlaylistDeleted).to_string()),
                         Task::perform(load_watched_folders(db), Message::WatchedFoldersLoaded),
                     ]));
                 }
                 Some(Task::batch([
                     navigation,
-                    Self::toast_success("歌单已删除".to_string()),
+                    Self::toast_success(locale.get(Key::PlaylistDeleted).to_string()),
                 ]))
             }
 
-            Message::PlaylistViewLoaded(payload) => {
+            Message::PlaylistViewLoaded(generation, payload) => {
                 let view = &payload.view;
+                if *generation != self.ui.playlist_page.ncm_load_generation
+                    || self.ui.current_route != Route::Playlist(view.id)
+                {
+                    return Some(Task::none());
+                }
                 tracing::info!("Playlist view loaded: {}", view.name);
                 self.store_image_paths(payload.images.iter().cloned());
                 self.ui.playlist_page.current = Some(view.clone());
+                if matches!(
+                    self.ui.playlist_page.load_state,
+                    crate::app::update::page_loader::PlaylistLoadState::Loading
+                ) {
+                    self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.0);
+                }
                 self.ui.playlist_page.load_state =
                     crate::app::update::page_loader::PlaylistLoadState::Ready;
-                // Reset scroll position for playlist page
-                self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.0);
                 Some(Task::none())
             }
 
@@ -404,53 +428,51 @@ impl App {
                 ) = (&self.core.db, edit_data)
                 {
                     let db = db.clone();
-                    self.ui.overlay_stack.clear();
-
                     return Some(Task::perform(
                         async move {
-                            db.update_playlist_full(
+                            db.edit_playlist(
                                 playlist_id,
                                 &name,
-                                if description.is_empty() {
-                                    None
-                                } else {
-                                    Some(&description)
-                                },
+                                (!description.is_empty()).then_some(description.as_str()),
                                 cover.as_deref(),
+                                watch_available.then_some(watch_enabled),
                             )
                             .await
-                            .ok();
-                            if watch_available {
-                                let _ = db
-                                    .set_watched_folder_enabled(playlist_id, watch_enabled)
-                                    .await;
-                            }
-                            playlist_id
                         },
-                        Message::PlaylistUpdated,
+                        move |result| match result {
+                            Ok(()) => Message::PlaylistUpdated(playlist_id),
+                            Err(error) => Message::WriteFailed(error.into()),
+                        },
                     ));
                 }
                 Some(Task::none())
             }
 
+            Message::MembershipChanged(id, added) => {
+                let toast = Self::toast_success(locale.get(if *added {
+                    Key::SongAddedToPlaylist
+                } else {
+                    Key::RemovedFromPlaylist
+                }));
+                Some(Task::batch([toast, self.reload_local_playlist(*id)]))
+            }
             Message::PlaylistUpdated(playlist_id) => {
+                if matches!(self.ui.overlay_stack.last().map(|entry| &entry.kind),Some(OverlayKind::Modal(ModalKind::PlaylistEdit{playlist_id:id,..},_)) if id==playlist_id)
+                {
+                    self.ui.overlay_stack.pop();
+                }
                 if let Some(db) = &self.core.db {
-                    let db1 = db.clone();
                     let db2 = db.clone();
                     let db3 = db.clone();
                     let id = *playlist_id;
                     return Some(Task::batch([
-                        Task::perform(load_playlist_view(db1, id), |result| match result {
-                            Some(payload) => Message::PlaylistViewLoaded(payload),
-                            None => Message::DatabaseError(crate::error::AppError::new(
-                                crate::error::ErrorCode::StorageNotFound,
-                                "The playlist was not found",
-                            )),
+                        self.reload_local_playlist(id),
+                        Task::perform(async move { db2.get_all_playlists().await }, |result| {
+                            match result {
+                                Ok(playlists) => Message::PlaylistsLoaded(playlists),
+                                Err(error) => Message::WriteFailed(error.into()),
+                            }
                         }),
-                        Task::perform(
-                            async move { db2.get_all_playlists().await.unwrap_or_default() },
-                            Message::PlaylistsLoaded,
-                        ),
                         Task::perform(load_watched_folders(db3), Message::WatchedFoldersLoaded),
                     ]));
                 }
@@ -506,17 +528,14 @@ impl App {
                 self.ui.overlay_stack.pop();
                 if let Some(ref db) = self.core.db {
                     let db = std::sync::Arc::clone(db);
-                    let locale = self.core.locale;
                     return Some(Task::perform(
-                        async move {
-                            let _ = db.add_song_to_playlist(pid, sid).await;
-                        },
-                        move |_| {
-                            Message::ShowSuccessToast(
-                                locale
-                                    .get(crate::i18n::Key::SongAddedToPlaylist)
-                                    .to_string(),
-                            )
+                        async move { db.add_song_to_playlist(pid, sid).await },
+                        move |result| match result {
+                            Ok(true) => Message::MembershipChanged(pid, true),
+                            Ok(false) => {
+                                Message::ShowWarningToast(locale.get(Key::AlreadyAdded).into())
+                            }
+                            Err(error) => Message::WriteFailed(error.into()),
                         },
                     ));
                 }

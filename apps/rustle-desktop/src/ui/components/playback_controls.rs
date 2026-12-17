@@ -8,6 +8,7 @@ use iced::Element;
 
 use crate::app::Message;
 use crate::features::PlayMode;
+use crate::i18n::{Key, Locale};
 use crate::ui::icons;
 use crate::ui::responsive::UiTokens;
 use crate::ui::widgets::{self, PlayModeButtonSize};
@@ -15,6 +16,7 @@ use crate::ui::widgets::{self, PlayModeButtonSize};
 /// Build Rustle's play-mode control by translating domain state into the
 /// generic widget's icon, label, and action inputs.
 pub fn play_mode_button(
+    locale: Locale,
     play_mode: PlayMode,
     size: PlayModeButtonSize,
     tokens: UiTokens,
@@ -23,15 +25,15 @@ pub fn play_mode_button(
     let (icon, label, action) = if is_fm_mode {
         (
             icons::RADIO,
-            "私人FM",
-            Message::ShowWarningToast("私人FM模式下无法更改播放模式".to_string()),
+            locale.get(Key::DiscoverPersonalFm),
+            Message::ShowWarningToast(locale.get(Key::FmModeLocked).to_string()),
         )
     } else {
         let (icon, label) = match play_mode {
-            PlayMode::Sequential => (icons::PLAY_SEQUENTIAL, "顺序播放"),
-            PlayMode::LoopAll => (icons::LOOP_ALL, "列表循环"),
-            PlayMode::LoopOne => (icons::LOOP_ONE, "单曲循环"),
-            PlayMode::Shuffle => (icons::SHUFFLE, "随机播放"),
+            PlayMode::Sequential => (icons::PLAY_SEQUENTIAL, locale.get(Key::TraySequential)),
+            PlayMode::LoopAll => (icons::LOOP_ALL, locale.get(Key::TrayLoopAll)),
+            PlayMode::LoopOne => (icons::LOOP_ONE, locale.get(Key::TrayLoopOne)),
+            PlayMode::Shuffle => (icons::SHUFFLE, locale.get(Key::TrayShuffle)),
         };
         (icon, label, Message::CyclePlayMode)
     };

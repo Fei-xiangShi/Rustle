@@ -1,466 +1,540 @@
 //! English translations
 
 use super::Key;
-use std::collections::HashMap;
-use std::sync::LazyLock;
 
-static TRANSLATIONS: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
-    let mut m = HashMap::new();
+pub(super) const fn translate(key: Key) -> &'static str {
+    match key {
+        // App
+        Key::AppName => "Rustle",
 
-    // App
-    m.insert(Key::AppName, "Rustle");
+        // Navigation
+        Key::NavHome => "Home",
+        Key::NavDiscover => "Discover",
+        Key::NavRadio => "Radio",
+        Key::NavSettings => "Settings",
+        Key::NavAudioEngine => "Audio Engine",
+        Key::NavigationMenu => "Navigation menu",
 
-    // Navigation
-    m.insert(Key::NavHome, "Home");
-    m.insert(Key::NavDiscover, "Discover");
-    m.insert(Key::NavRadio, "Radio");
-    m.insert(Key::NavSettings, "Settings");
-    m.insert(Key::NavAudioEngine, "Audio Engine");
-    m.insert(Key::NavigationMenu, "Navigation menu");
+        // Library - Local
+        Key::LibraryTitle => "Library",
+        Key::LibraryRecentlyPlayed => "Recently Played",
+        Key::ImportLocalPlaylist => "Import Local Playlist",
+        // Library - Cloud
+        Key::CloudPlaylistsTitle => "My Playlists",
+        Key::CollectedPlaylistsTitle => "Collected Playlists",
+        Key::CloudPlaylistsNotLoggedIn => "Log in to view cloud playlists",
 
-    // Library - Local
-    m.insert(Key::LibraryTitle, "Library");
-    m.insert(Key::LibraryRecentlyPlayed, "Recently Played");
-    m.insert(Key::ImportLocalPlaylist, "Import Local Playlist");
-    // Library - Cloud
-    m.insert(Key::CloudPlaylistsTitle, "My Playlists");
-    m.insert(Key::CollectedPlaylistsTitle, "Collected Playlists");
-    m.insert(
-        Key::CloudPlaylistsNotLoggedIn,
-        "Login to view cloud playlists",
-    );
+        // User
+        Key::GuestUser => "Guest",
+        Key::NotLoggedIn => "Not logged in",
+        Key::ClickToLogin => "Click to log in",
+        Key::FreeAccount => "Free Account",
+        Key::ProfileStatsFallback => "Following 0 · Followers 0",
+        Key::ProfileNoBio => "No biography available",
+        Key::ProfileNoPlaylists => "No playlists available",
 
-    // User
-    m.insert(Key::GuestUser, "Guest");
-    m.insert(Key::NotLoggedIn, "Not logged in");
-    m.insert(Key::ClickToLogin, "Click to login");
-    m.insert(Key::FreeAccount, "Free Account");
-    m.insert(Key::ProfileStatsFallback, "Following 0 · Followers 0");
-    m.insert(Key::ProfileNoBio, "No biography available");
-    m.insert(Key::ProfileNoPlaylists, "No playlists available");
+        // Search
+        Key::SearchPlaceholder => "Search songs, artists, albums...",
+        Key::SearchRelated => "related searches",
+        Key::SearchTabSongs => "Songs",
+        Key::SearchTabArtists => "Artists",
+        Key::SearchTabAlbums => "Albums",
+        Key::SearchTabPlaylists => "Playlists",
+        Key::SearchTabVideos => "Videos",
+        Key::SearchTabRadios => "Podcasts",
 
-    // Search
-    m.insert(Key::SearchPlaceholder, "Search songs, artists, albums...");
-    m.insert(Key::SearchRelated, "related searches");
-    m.insert(Key::SearchTabSongs, "Songs");
-    m.insert(Key::SearchTabArtists, "Artists");
-    m.insert(Key::SearchTabAlbums, "Albums");
-    m.insert(Key::SearchTabPlaylists, "Playlists");
-    m.insert(Key::SearchTabVideos, "Videos");
-    m.insert(Key::SearchTabRadios, "Podcasts");
+        // Hero Banner
+        Key::HeroTitle => "Global Hits 2024",
+        Key::HeroSubtitle => "The biggest songs from around the world",
+        Key::PlayButton => "Play",
 
-    // Hero Banner
-    m.insert(Key::HeroTitle, "Global Hits 2024");
-    m.insert(Key::HeroSubtitle, "The biggest songs from around the world");
-    m.insert(Key::PlayButton, "Play");
+        // Trending
+        Key::TrendingSongs => "Trending Songs",
+        Key::SeeAll => "See All",
 
-    // Trending
-    m.insert(Key::TrendingSongs, "Trending Songs");
-    m.insert(Key::SeeAll, "See All");
+        // Recently Played
+        Key::RecentlyPlayed => "Recently Played",
+        Key::RecentlyPlayedDescription => "Last 200 songs played",
+        Key::RecentlyPlayedList => "Recently Played",
 
-    // Recently Played
-    m.insert(Key::RecentlyPlayed, "Recently Played");
-    m.insert(Key::RecentlyPlayedDescription, "Last 200 songs played");
-    m.insert(Key::RecentlyPlayedList, "Recently Played");
+        // Window Controls
+        Key::Minimize => "Minimize",
+        Key::Maximize => "Maximize",
+        Key::Restore => "Restore Down",
+        Key::Close => "Close",
+        Key::Settings => "Settings",
 
-    // Window Controls
-    m.insert(Key::Minimize, "Minimize");
-    m.insert(Key::Maximize, "Maximize");
-    m.insert(Key::Restore, "Restore Down");
-    m.insert(Key::Close, "Close");
-    m.insert(Key::Settings, "Settings");
+        // Navigation Controls
+        Key::Back => "Back",
+        Key::Forward => "Forward",
 
-    // Navigation Controls
-    m.insert(Key::Back, "Back");
-    m.insert(Key::Forward, "Forward");
+        // Settings Page - Tabs
+        Key::SettingsTitle => "Settings",
+        Key::SettingsTabAccount => "Account",
+        Key::SettingsTabPlayback => "Playback",
+        Key::SettingsTabDisplay => "Display",
+        Key::SettingsTabSystem => "System",
+        Key::SettingsTabStorage => "Storage",
+        Key::SettingsTabShortcuts => "Shortcuts",
+        Key::SettingsTabAbout => "About",
 
-    // Settings Page - Tabs
-    m.insert(Key::SettingsTitle, "Settings");
-    m.insert(Key::SettingsTabAccount, "Account");
-    m.insert(Key::SettingsTabPlayback, "Playback");
-    m.insert(Key::SettingsTabDisplay, "Display");
-    m.insert(Key::SettingsTabSystem, "System");
-    m.insert(Key::SettingsTabStorage, "Storage");
-    m.insert(Key::SettingsTabShortcuts, "Shortcuts");
-    m.insert(Key::SettingsTabAbout, "About");
+        // Settings - Playback Section
+        Key::SettingsPlaybackTitle => "Playback Settings",
+        Key::SettingsMusicQuality => "Music Quality",
+        Key::SettingsMusicQualityDesc => "Select audio quality for online streaming",
+        Key::SettingsFadeInOut => "Fade In/Out",
+        Key::SettingsFadeInOutDesc => "Smooth volume transition when playing/pausing",
+        Key::SettingsAutomix => "Automix",
+        Key::SettingsAutomixDesc => {
+            "Analyze adjacent tracks for beat, loudness, and bass-aware transitions"
+        }
+        Key::SettingsVolumeNormalization => "Volume Normalization",
+        Key::SettingsVolumeNormalizationDesc => "Auto-adjust volume for consistent playback",
+        Key::SettingsEqualizer => "Equalizer",
+        Key::SettingsEqualizerDesc => "Enable audio equalizer",
 
-    // Settings - Playback Section
-    m.insert(Key::SettingsPlaybackTitle, "Playback Settings");
-    m.insert(Key::SettingsMusicQuality, "Music Quality");
-    m.insert(
-        Key::SettingsMusicQualityDesc,
-        "Select audio quality for online streaming",
-    );
-    m.insert(Key::SettingsFadeInOut, "Fade In/Out");
-    m.insert(
-        Key::SettingsFadeInOutDesc,
-        "Smooth volume transition when playing/pausing",
-    );
-    m.insert(Key::SettingsAutomix, "Automix");
-    m.insert(
-        Key::SettingsAutomixDesc,
-        "Analyze adjacent tracks for beat, loudness, and bass-aware transitions",
-    );
-    m.insert(Key::SettingsVolumeNormalization, "Volume Normalization");
-    m.insert(
-        Key::SettingsVolumeNormalizationDesc,
-        "Auto-adjust volume for consistent playback",
-    );
-    m.insert(Key::SettingsEqualizer, "Equalizer");
-    m.insert(Key::SettingsEqualizerDesc, "Enable audio equalizer");
+        // Audio Engine Page
+        Key::AudioEngineTitle => "Rustle Audio Engine",
+        Key::AudioEngineDesc => "Advanced audio processing and visualization",
+        Key::AudioEngineEqualizer => "Equalizer",
+        Key::AudioEngineEqualizerDesc => "10-band parametric equalizer",
+        Key::AudioEngineVolumeVisualization => "Volume Visualization",
+        Key::AudioEngineVolumeVisualizationDesc => "Real-time volume level display",
+        Key::AudioEngineWaveform => "Waveform Display",
+        Key::AudioEngineWaveformDesc => "Real-time audio waveform visualization",
 
-    // Audio Engine Page
-    m.insert(Key::AudioEngineTitle, "Rustle Audio Engine");
-    m.insert(
-        Key::AudioEngineDesc,
-        "Advanced audio processing and visualization",
-    );
-    m.insert(Key::AudioEngineEqualizer, "Equalizer");
-    m.insert(
-        Key::AudioEngineEqualizerDesc,
-        "10-band parametric equalizer",
-    );
-    m.insert(Key::AudioEngineVolumeVisualization, "Volume Visualization");
-    m.insert(
-        Key::AudioEngineVolumeVisualizationDesc,
-        "Real-time volume level display",
-    );
-    m.insert(Key::AudioEngineWaveform, "Waveform Display");
-    m.insert(
-        Key::AudioEngineWaveformDesc,
-        "Real-time audio waveform visualization",
-    );
+        // Settings - Account Section
+        Key::SettingsAccountTitle => "Account Settings",
+        Key::SettingsAccountNotLoggedIn => "Not logged in",
+        Key::SettingsAccountLoggedInAs => "Logged in as",
+        Key::SettingsAccountVipStatus => "VIP Status",
+        Key::SettingsAccountLogout => "Log Out",
 
-    // Settings - Account Section
-    m.insert(Key::SettingsAccountTitle, "Account Settings");
-    m.insert(Key::SettingsAccountNotLoggedIn, "Not logged in");
-    m.insert(Key::SettingsAccountLoggedInAs, "Logged in as");
-    m.insert(Key::SettingsAccountVipStatus, "VIP Status");
-    m.insert(Key::SettingsAccountLogout, "Log Out");
+        // Settings - Display Section
+        Key::SettingsDisplayTitle => "Display & Interface",
+        Key::SettingsDarkMode => "Dark Mode",
+        Key::SettingsLanguage => "Language",
+        Key::SettingsPowerSavingMode => "Power Saving Mode",
+        Key::SettingsPowerSavingModeDesc => "Disable animations and effects to reduce CPU usage",
+        Key::SettingsCloseBehavior => "Close Button Behavior",
+        Key::SettingsCloseBehaviorAsk => "Ask",
+        Key::SettingsCloseBehaviorExit => "Exit",
+        Key::SettingsCloseBehaviorMinimize => "Minimize to Tray",
+        Key::SettingsLyricsFontFamily => "Lyrics Font",
+        Key::SettingsLyricsFontFamilyAuto => "System Default (Auto Detect)",
 
-    // Settings - Display Section
-    m.insert(Key::SettingsDisplayTitle, "Display & Interface");
-    m.insert(Key::SettingsDarkMode, "Dark Mode");
-    m.insert(Key::SettingsLanguage, "Language");
-    m.insert(Key::SettingsPowerSavingMode, "Power Saving Mode");
-    m.insert(
-        Key::SettingsPowerSavingModeDesc,
-        "Disable animations and effects to reduce CPU usage",
-    );
-    m.insert(Key::SettingsCloseBehavior, "Close Button Behavior");
-    m.insert(Key::SettingsCloseBehaviorAsk, "Ask");
-    m.insert(Key::SettingsCloseBehaviorExit, "Exit");
-    m.insert(Key::SettingsCloseBehaviorMinimize, "Minimize to Tray");
-    m.insert(Key::SettingsLyricsFontFamily, "Lyrics Font");
-    m.insert(
-        Key::SettingsLyricsFontFamilyAuto,
-        "System Default (Auto Detect)",
-    );
+        // Settings - System Section
+        Key::SettingsSystemTitle => "System Settings",
+        Key::SettingsAudioDevice => "Audio Output Device",
+        Key::SettingsAudioBuffer => "Audio Buffer",
+        Key::SettingsAudioBufferDesc => "Larger buffer reduces audio stuttering",
+        Key::SettingsDefaultDevice => "Default Device",
 
-    // Settings - System Section
-    m.insert(Key::SettingsSystemTitle, "System Settings");
-    m.insert(Key::SettingsAudioDevice, "Audio Output Device");
-    m.insert(Key::SettingsAudioBuffer, "Audio Buffer");
-    m.insert(
-        Key::SettingsAudioBufferDesc,
-        "Larger buffer reduces audio stuttering",
-    );
-    m.insert(Key::SettingsDefaultDevice, "Default Device");
+        // Settings - Network Section
+        Key::SettingsNetworkTitle => "Network Settings",
+        Key::SettingsTabNetwork => "Network",
+        Key::SettingsOverseasCompatibility => "Overseas access compatibility",
+        Key::SettingsOverseasCompatibilityDesc => {
+            "Try to resolve regional restrictions on NetEase Cloud Music. Applies to subsequent requests."
+        }
+        Key::SettingsProxyType => "Proxy Type",
+        Key::SettingsProxyHost => "Proxy Host",
+        Key::SettingsProxyPort => "Proxy Port",
+        Key::SettingsProxyUsername => "Username",
+        Key::SettingsProxyPassword => "Password",
+        Key::SettingsProxyNone => "No Proxy",
+        Key::SettingsProxySystem => "System Proxy",
 
-    // Settings - Network Section
-    m.insert(Key::SettingsNetworkTitle, "Network Settings");
-    m.insert(Key::SettingsTabNetwork, "Network");
-    m.insert(
-        Key::SettingsOverseasCompatibility,
-        "Overseas access compatibility",
-    );
-    m.insert(Key::SettingsOverseasCompatibilityDesc, "Try to resolve regional restrictions on NetEase Cloud Music. Applies to subsequent requests.");
-    m.insert(Key::SettingsProxyType, "Proxy Type");
-    m.insert(Key::SettingsProxyHost, "Proxy Host");
-    m.insert(Key::SettingsProxyPort, "Proxy Port");
-    m.insert(Key::SettingsProxyUsername, "Username");
-    m.insert(Key::SettingsProxyPassword, "Password");
-    m.insert(Key::SettingsProxyNone, "No Proxy");
-    m.insert(Key::SettingsProxySystem, "System Proxy");
+        // Settings - Storage Section
+        Key::SettingsStorageTitle => "Storage Settings",
+        Key::SettingsCacheLocation => "Cache Location",
+        Key::SettingsCacheSize => "Current Cache Size",
+        Key::SettingsMaxCache => "Max Cache Size",
+        Key::SettingsClearCache => "Clear Cache",
+        Key::SettingsClearCacheDesc => "Delete all cached audio files",
+        Key::SettingsClearButton => "Clear",
+        Key::SettingsDiscordRichPresence => "Discord Rich Presence",
+        Key::SettingsDiscordRichPresenceDesc => "Show playback status on Discord",
 
-    // Settings - Storage Section
-    m.insert(Key::SettingsStorageTitle, "Storage Settings");
-    m.insert(Key::SettingsCacheLocation, "Cache Location");
-    m.insert(Key::SettingsCacheSize, "Current Cache Size");
-    m.insert(Key::SettingsMaxCache, "Max Cache Size");
-    m.insert(Key::SettingsClearCache, "Clear Cache");
-    m.insert(Key::SettingsClearCacheDesc, "Delete all cached audio files");
-    m.insert(Key::SettingsClearButton, "Clear");
-    m.insert(Key::SettingsDiscordRichPresence, "Discord Rich Presence");
-    m.insert(
-        Key::SettingsDiscordRichPresenceDesc,
-        "Show playback status on Discord",
-    );
+        // Settings - Shortcuts Section
+        Key::SettingsShortcutsTitle => "Keyboard Shortcuts",
+        Key::SettingsShortcutsPlayback => "Playback Controls",
+        Key::SettingsShortcutsNavigation => "Navigation",
+        Key::SettingsShortcutsUI => "Interface",
+        Key::SettingsShortcutsGeneral => "General",
+        Key::SettingsShortcutFunction => "Function",
+        Key::SettingsShortcutLocal => "Shortcut",
+        Key::SettingsShortcutGlobal => "Global Shortcut",
+        Key::SettingsShortcutRecording => "Press key...",
+        Key::SettingsGlobalShortcutError => "Unable to update global shortcut",
 
-    // Settings - Shortcuts Section
-    m.insert(Key::SettingsShortcutsTitle, "Keyboard Shortcuts");
-    m.insert(Key::SettingsShortcutsPlayback, "Playback Controls");
-    m.insert(Key::SettingsShortcutsNavigation, "Navigation");
-    m.insert(Key::SettingsShortcutsUI, "Interface");
-    m.insert(Key::SettingsShortcutsGeneral, "General");
-    m.insert(Key::SettingsShortcutFunction, "Function");
-    m.insert(Key::SettingsShortcutLocal, "Shortcut");
-    m.insert(Key::SettingsShortcutGlobal, "Global Shortcut");
-    m.insert(Key::SettingsShortcutRecording, "Press key...");
-    m.insert(
-        Key::SettingsGlobalShortcutError,
-        "Unable to update global shortcut",
-    );
+        // Settings - About Section
+        Key::SettingsAboutTitle => "About",
+        Key::SettingsAppName => "App Name",
+        Key::SettingsVersion => "Version",
+        Key::SettingsDeveloper => "Developer",
+        Key::SettingsDescription => "A modern music player built with Rust & Iced",
 
-    // Settings - About Section
-    m.insert(Key::SettingsAboutTitle, "About");
-    m.insert(Key::SettingsAppName, "App Name");
-    m.insert(Key::SettingsVersion, "Version");
-    m.insert(Key::SettingsDeveloper, "Developer");
-    m.insert(
-        Key::SettingsDescription,
-        "A modern local music player built with Rust",
-    );
+        // Shortcut Actions
+        Key::ActionPlayPause => "Play/Pause",
+        Key::ActionNextTrack => "Next Track",
+        Key::ActionPrevTrack => "Previous Track",
+        Key::ActionVolumeUp => "Volume Up",
+        Key::ActionVolumeDown => "Volume Down",
+        Key::ActionVolumeMute => "Mute",
+        Key::ActionSeekForward => "Seek Forward",
+        Key::ActionSeekBackward => "Seek Backward",
+        Key::ActionGoHome => "Go Home",
+        Key::ActionGoSearch => "Search",
+        Key::ActionGoQueue => "Playlist",
+        Key::ActionGoSettings => "Settings",
+        Key::ActionToggleQueue => "Toggle Playlist",
+        Key::ActionToggleSidebar => "Toggle Sidebar",
+        Key::ActionToggleFullscreen => "Fullscreen",
+        Key::ActionEscape => "Cancel/Close",
+        Key::ActionDelete => "Delete",
+        Key::ActionSelectAll => "Select All",
 
-    // Shortcut Actions
-    m.insert(Key::ActionPlayPause, "Play/Pause");
-    m.insert(Key::ActionNextTrack, "Next Track");
-    m.insert(Key::ActionPrevTrack, "Previous Track");
-    m.insert(Key::ActionVolumeUp, "Volume Up");
-    m.insert(Key::ActionVolumeDown, "Volume Down");
-    m.insert(Key::ActionVolumeMute, "Mute");
-    m.insert(Key::ActionSeekForward, "Seek Forward");
-    m.insert(Key::ActionSeekBackward, "Seek Backward");
-    m.insert(Key::ActionGoHome, "Go Home");
-    m.insert(Key::ActionGoSearch, "Search");
-    m.insert(Key::ActionGoQueue, "Playlist");
-    m.insert(Key::ActionGoSettings, "Settings");
-    m.insert(Key::ActionToggleQueue, "Toggle Playlist");
-    m.insert(Key::ActionToggleSidebar, "Toggle Sidebar");
-    m.insert(Key::ActionToggleFullscreen, "Fullscreen");
-    m.insert(Key::ActionEscape, "Cancel/Close");
-    m.insert(Key::ActionDelete, "Delete");
-    m.insert(Key::ActionSelectAll, "Select All");
+        // Playlist Page
+        Key::PlaylistTypeLabel => "Playlist",
+        Key::AlbumTypeLabel => "Album",
+        Key::UserTypeLabel => "User",
+        Key::ArtistTypeLabel => "Artist",
+        Key::PlaylistPlayAll => "Play All",
+        Key::PlaylistSubscribe => "Collect",
+        Key::PlaylistUnsubscribe => "Uncollect",
+        Key::PlaylistDownload => "Download",
+        Key::PlaylistHeaderNumber => "#",
+        Key::PlaylistHeaderTitle => "Title",
+        Key::PlaylistHeaderAlbum => "Album",
+        Key::PlaylistHeaderAddedDate => "Added Date",
 
-    // Playlist Page
-    m.insert(Key::PlaylistTypeLabel, "Playlist");
-    m.insert(Key::AlbumTypeLabel, "Album");
-    m.insert(Key::UserTypeLabel, "User");
-    m.insert(Key::ArtistTypeLabel, "Artist");
-    m.insert(Key::PlaylistLikes, "{} likes");
-    m.insert(Key::PlaylistSongCount, "{} songs");
-    m.insert(Key::PlaylistPlayAll, "Play All");
-    m.insert(Key::PlaylistSubscribe, "Collect");
-    m.insert(Key::PlaylistUnsubscribe, "Uncollect");
-    m.insert(Key::PlaylistDownload, "Download");
-    m.insert(Key::PlaylistHeaderNumber, "#");
-    m.insert(Key::PlaylistHeaderTitle, "Title");
-    m.insert(Key::PlaylistHeaderAlbum, "Album");
-    m.insert(Key::PlaylistHeaderAddedDate, "Added Date");
+        // Discover Page
+        Key::DiscoverRecommended => "Recommended Playlists",
+        Key::DiscoverHot => "Hot Playlists",
+        Key::DiscoverOfficialPicks => "Official Picks",
+        Key::DiscoverSeeAll => "See All",
+        Key::DiscoverDailyRecommend => "Daily Recommend",
+        Key::DiscoverDailyRecommendDesc => "Personalized for you, updated daily at 6:00",
+        Key::DiscoverDailyRecommendCreator => "NetEase Music",
+        Key::DiscoverPrivateRadar => "Private Radar",
+        Key::DiscoverPrivateRadarDesc => "A playlist tuned to your recent taste",
+        Key::DiscoverPersonalFm => "Personal FM",
+        Key::DiscoverPersonalFmDesc => "Start a stream selected just for you",
+        Key::DiscoverLoadFailed => "Failed to load daily recommend",
+        Key::DiscoverPlaylistLoadFailed => "Failed to load playlist",
 
-    // Discover Page
-    m.insert(Key::DiscoverRecommended, "Recommended Playlists");
-    m.insert(Key::DiscoverHot, "Hot Playlists");
-    m.insert(Key::DiscoverOfficialPicks, "Official Picks");
-    m.insert(Key::DiscoverSeeAll, "See All");
-    m.insert(Key::DiscoverDailyRecommend, "Daily Recommend");
-    m.insert(
-        Key::DiscoverDailyRecommendDesc,
-        "Personalized for you, updated daily at 6:00",
-    );
-    m.insert(Key::DiscoverDailyRecommendCreator, "NetEase Music");
-    m.insert(Key::DiscoverPrivateRadar, "Private Radar");
-    m.insert(
-        Key::DiscoverPrivateRadarDesc,
-        "A playlist tuned to your recent taste",
-    );
-    m.insert(Key::DiscoverPersonalFm, "Personal FM");
-    m.insert(
-        Key::DiscoverPersonalFmDesc,
-        "Start a stream selected just for you",
-    );
-    m.insert(Key::DiscoverLoadFailed, "Failed to load daily recommend");
-    m.insert(Key::DiscoverPlaylistLoadFailed, "Failed to load playlist");
+        // Common UI
+        Key::Loading => "Loading...",
+        Key::Cancel => "Cancel",
+        Key::Save => "Save",
+        Key::Delete => "Delete",
+        Key::Refresh => "Refresh",
 
-    // Common UI
-    m.insert(Key::Loading, "Loading...");
-    m.insert(Key::Cancel, "Cancel");
-    m.insert(Key::Save, "Save");
-    m.insert(Key::Delete, "Delete");
-    m.insert(Key::Refresh, "Refresh");
+        // Lyrics Page
+        Key::LyricsNoLyrics => "No lyrics available",
+        Key::LyricsPureMusic => "Instrumental",
 
-    // Lyrics Page
-    m.insert(Key::LyricsNoLyrics, "No lyrics available");
-    m.insert(Key::LyricsPureMusic, "Instrumental");
+        // Artist/User detail pages
+        Key::ArtistPopularWorks => "Popular works",
+        Key::ArtistTopSongs => "Top Songs",
+        Key::ArtistAlbums => "Albums",
+        Key::ArtistNoAlbums => "No albums available",
 
-    // Artist/User detail pages
-    m.insert(Key::ArtistPopularWorks, "Popular works");
-    m.insert(Key::ArtistTopSongs, "Top Songs");
-    m.insert(Key::ArtistAlbums, "Albums");
-    m.insert(Key::ArtistNoAlbums, "No albums available");
+        // Audio Engine
+        Key::AudioEngineEqualizerDisabled => "Equalizer disabled",
+        Key::AudioEngineSpectrum => "Spectrum",
 
-    // Audio Engine
-    m.insert(Key::AudioEngineEqualizerDisabled, "Equalizer disabled");
-    m.insert(Key::AudioEngineSpectrum, "Spectrum");
+        // Queue Panel
+        Key::QueueTitle => "Playlist",
+        Key::QueueEmpty => "Playlist is empty",
 
-    // Queue Panel
-    m.insert(Key::QueueTitle, "Playlist");
-    m.insert(Key::QueueSongCount, "{} songs");
-    m.insert(Key::QueueEmpty, "Playlist is empty");
+        // Playlist View
+        Key::PlaylistNoSongs => "No songs",
+        Key::ExpandDescription => "More ▼",
+        Key::CollapseDescription => "Less ▲",
 
-    // Playlist View
-    m.insert(Key::PlaylistNoSongs, "No songs");
-    m.insert(Key::ExpandDescription, "More ▼");
-    m.insert(Key::CollapseDescription, "Less ▲");
+        // Login Popup
+        Key::LoginScanQr => "Scan QR Code to Log In",
+        Key::LoginGeneratingQr => "Generating QR code...",
+        Key::LoginRefreshQr => "Refresh QR Code",
+        Key::LoginLoggedIn => "Logged In",
+        Key::LoginLogout => "Log Out",
 
-    // Login Popup
-    m.insert(Key::LoginScanQr, "Scan QR to Login");
-    m.insert(Key::LoginGeneratingQr, "Generating QR code...");
-    m.insert(Key::LoginRefreshQr, "Refresh QR Code");
-    m.insert(Key::LoginLoggedIn, "Logged In");
-    m.insert(Key::LoginLogout, "Log Out");
+        // Delete Playlist Dialog
+        Key::DeletePlaylistTitle => "Delete Playlist",
+        Key::DeletePlaylistConfirm => "Are you sure you want to delete this playlist?",
 
-    // Delete Playlist Dialog
-    m.insert(Key::DeletePlaylistTitle, "Delete Playlist");
-    m.insert(
-        Key::DeletePlaylistConfirm,
-        "Are you sure you want to delete this playlist?",
-    );
+        // Edit Playlist Dialog
+        Key::EditPlaylistTitle => "Edit Playlist",
+        Key::EditPlaylistChangeCover => "Change Cover",
+        Key::EditPlaylistName => "Playlist Name",
+        Key::EditPlaylistNamePlaceholder => "Enter playlist name...",
+        Key::EditPlaylistDesc => "Description",
+        Key::EditPlaylistDescPlaceholder => "Enter description (optional)...",
+        Key::EditPlaylistWatchLibrary => "Auto-sync this library",
+        Key::EditPlaylistWatchLibraryDesc => {
+            "Keep this local library playlist updated when files change in the folder below."
+        }
 
-    // Edit Playlist Dialog
-    m.insert(Key::EditPlaylistTitle, "Edit Playlist");
-    m.insert(Key::EditPlaylistChangeCover, "Change Cover");
-    m.insert(Key::EditPlaylistName, "Playlist Name");
-    m.insert(Key::EditPlaylistNamePlaceholder, "Enter playlist name...");
-    m.insert(Key::EditPlaylistDesc, "Description");
-    m.insert(
-        Key::EditPlaylistDescPlaceholder,
-        "Enter description (optional)...",
-    );
-    m.insert(Key::EditPlaylistWatchLibrary, "Auto-sync this library");
-    m.insert(
-        Key::EditPlaylistWatchLibraryDesc,
-        "Keep this local library playlist updated when files change in the folder below.",
-    );
+        // Exit Dialog
+        Key::ExitDialogTitle => "Exit Application",
+        Key::ExitDialogMessage => "Do you want to exit or minimize to system tray?",
+        Key::ExitDialogExit => "Exit",
+        Key::ExitDialogMinimize => "Minimize to Tray",
 
-    // Exit Dialog
-    m.insert(Key::ExitDialogTitle, "Exit Application");
-    m.insert(
-        Key::ExitDialogMessage,
-        "Do you want to exit or minimize to system tray?",
-    );
-    m.insert(Key::ExitDialogExit, "Exit");
-    m.insert(Key::ExitDialogMinimize, "Minimize to Tray");
+        // System tray
+        Key::TrayPlay => "Play",
+        Key::TrayPause => "Pause",
+        Key::TrayPrevious => "Previous Track",
+        Key::TrayNext => "Next Track",
+        Key::TrayFavorite => "Add to Favorites",
+        Key::TrayUnfavorite => "Remove from Favorites",
+        Key::TrayPlayMode => "Playback Mode",
+        Key::TraySequential => "Sequential",
+        Key::TrayLoopAll => "Repeat All",
+        Key::TrayLoopOne => "Repeat One",
+        Key::TrayShuffle => "Shuffle",
+        Key::TrayToggleWindow => "Show/Hide Rustle",
+        Key::TrayQuit => "Quit Rustle",
+        Key::TrayNotPlaying => "Not Playing",
+        Key::TrayUnavailable => {
+            "The system tray is unavailable. Rustle will keep this window visible."
+        }
 
-    // System tray
-    m.insert(Key::TrayPlay, "Play");
-    m.insert(Key::TrayPause, "Pause");
-    m.insert(Key::TrayPrevious, "Previous Track");
-    m.insert(Key::TrayNext, "Next Track");
-    m.insert(Key::TrayFavorite, "Add to Favorites");
-    m.insert(Key::TrayUnfavorite, "Remove from Favorites");
-    m.insert(Key::TrayPlayMode, "Playback Mode");
-    m.insert(Key::TraySequential, "Sequential");
-    m.insert(Key::TrayLoopAll, "Repeat All");
-    m.insert(Key::TrayLoopOne, "Repeat One");
-    m.insert(Key::TrayShuffle, "Shuffle");
-    m.insert(Key::TrayToggleWindow, "Show/Hide Rustle");
-    m.insert(Key::TrayQuit, "Quit Rustle");
-    m.insert(Key::TrayNotPlaying, "Not Playing");
-    m.insert(
-        Key::TrayUnavailable,
-        "The system tray is unavailable. Rustle will keep this window visible.",
-    );
+        Key::TrayRecovering => {
+            "The system tray is recovering. Please try again shortly. Rustle will keep this window visible."
+        }
 
-    m.insert(Key::TrayRecovering, "The system tray is recovering. Please try again shortly. Rustle will keep this window visible.");
+        // Context Menu
+        Key::ContextMenuEditTags => "Edit Tags",
 
-    // Context Menu
-    m.insert(Key::ContextMenuEditTags, "Edit Tags");
+        // Song Info Dialog
+        Key::SongInfoTitle => "Song Info",
+        Key::SongInfoBasicSection => "Basic Info",
+        Key::SongInfoDetailSection => "Details",
+        Key::SongInfoFileSection => "File Info",
+        Key::SongInfoStatsSection => "Statistics",
+        Key::SongInfoTrackNumber => "Track No.",
+        Key::SongInfoYear => "Year",
+        Key::SongInfoGenre => "Genre",
+        Key::SongInfoDuration => "Duration",
+        Key::SongInfoFormat => "Format",
+        Key::SongInfoFilePath => "File Path",
+        Key::SongInfoFileSize => "File Size",
+        Key::SongInfoPlayCount => "Plays",
+        Key::SongInfoLastPlayed => "Last Played",
+        Key::SongInfoEditButton => "Edit Tags",
+        Key::SongInfoCloseButton => "Close",
 
-    // Song Info Dialog
-    m.insert(Key::SongInfoTitle, "Song Info");
-    m.insert(Key::SongInfoBasicSection, "Basic Info");
-    m.insert(Key::SongInfoDetailSection, "Details");
-    m.insert(Key::SongInfoFileSection, "File Info");
-    m.insert(Key::SongInfoStatsSection, "Statistics");
-    m.insert(Key::SongInfoTrackNumber, "Track No.");
-    m.insert(Key::SongInfoYear, "Year");
-    m.insert(Key::SongInfoGenre, "Genre");
-    m.insert(Key::SongInfoDuration, "Duration");
-    m.insert(Key::SongInfoFormat, "Format");
-    m.insert(Key::SongInfoFilePath, "File Path");
-    m.insert(Key::SongInfoFileSize, "File Size");
-    m.insert(Key::SongInfoPlayCount, "Plays");
-    m.insert(Key::SongInfoLastPlayed, "Last Played");
-    m.insert(Key::SongInfoEditButton, "Edit Tags");
-    m.insert(Key::SongInfoCloseButton, "Close");
+        // Song Edit Dialog
+        Key::SongEditTitle => "Edit Song Tags",
+        Key::SongEditLabelTitle => "Title",
+        Key::SongEditLabelArtist => "Artist",
+        Key::SongEditLabelAlbum => "Album",
+        Key::SongEditCoverReplace => "Replace Cover",
+        Key::SongEditCancel => "Cancel",
+        Key::SongEditSave => "Save",
+        Key::SongEditSaved => "Tags saved",
+        Key::SongEditFailed => "Save failed",
+        Key::SongAddedToPlaylist => "Song added to playlist",
 
-    // Song Edit Dialog
-    m.insert(Key::SongEditTitle, "Edit Song Tags");
-    m.insert(Key::SongEditLabelTitle, "Title");
-    m.insert(Key::SongEditLabelArtist, "Artist");
-    m.insert(Key::SongEditLabelAlbum, "Album");
-    m.insert(Key::SongEditCoverReplace, "Replace Cover");
-    m.insert(Key::SongEditCancel, "Cancel");
-    m.insert(Key::SongEditSave, "Save");
-    m.insert(Key::SongEditSaved, "Tags saved");
-    m.insert(Key::SongEditFailed, "Save failed");
-    m.insert(Key::SongAddedToPlaylist, "Song added to playlist");
+        // Context Menu Items
+        Key::ContextMenuPlayNow => "Play Now",
+        Key::ContextMenuPlayNext => "Play Next",
+        Key::ContextMenuAddFavorites => "Add to Favorites",
+        Key::ContextMenuRemoveFavorites => "Remove from Favorites",
+        Key::ContextMenuAddPlaylist => "Add to Playlist...",
+        Key::ContextMenuViewArtist => "View Artist",
+        Key::ContextMenuViewAlbum => "View Album",
+        Key::ContextMenuShowInFolder => "Show in Folder",
+        Key::ContextMenuRemoveFromList => "Remove from List",
+        Key::ContextMenuDownload => "Download",
 
-    // Context Menu Items
-    m.insert(Key::ContextMenuPlayNow, "Play Now");
-    m.insert(Key::ContextMenuPlayNext, "Play Next");
-    m.insert(Key::ContextMenuAddFavorites, "Add to Favorites");
-    m.insert(Key::ContextMenuRemoveFavorites, "Remove from Favorites");
-    m.insert(Key::ContextMenuAddPlaylist, "Add to Playlist...");
-    m.insert(Key::ContextMenuViewArtist, "View Artist");
-    m.insert(Key::ContextMenuViewAlbum, "View Album");
-    m.insert(Key::ContextMenuShowInFolder, "Show in Folder");
-    m.insert(Key::ContextMenuRemoveFromList, "Remove from List");
-    m.insert(Key::ContextMenuDownload, "Download");
+        // Playlist Picker
+        Key::PlaylistPickerTitle => "Select Playlist",
+        Key::PlaylistPickerConfirm => "Confirm",
+        Key::PlaylistPickerCancel => "Cancel",
 
-    // Playlist Picker
-    m.insert(Key::PlaylistPickerTitle, "Select Playlist");
-    m.insert(Key::PlaylistPickerConfirm, "Confirm");
-    m.insert(Key::PlaylistPickerCancel, "Cancel");
+        // Navigation
+        Key::NavDownloads => "Downloads",
 
-    // Navigation
-    m.insert(Key::NavDownloads, "Downloads");
+        // Download
+        Key::DownloadPanelTitle => "Download Manager",
+        Key::DownloadActive => "Active",
+        Key::DownloadCompleted => "Completed",
+        Key::DownloadPending => "Pending",
+        Key::DownloadNoActive => "No active downloads",
+        Key::DownloadNoCompleted => "No completed downloads",
+        Key::DownloadNoFailed => "No failed downloads",
+        Key::DownloadSpeed => "Speed",
+        Key::DownloadCancel => "Cancel",
+        Key::DownloadRetry => "Retry",
+        Key::DownloadQueued => "Added to download queue",
+        Key::DownloadFailed => "Download failed",
 
-    // Download
-    m.insert(Key::DownloadPanelTitle, "Download Manager");
-    m.insert(Key::DownloadActive, "Active");
-    m.insert(Key::DownloadCompleted, "Completed");
-    m.insert(Key::DownloadPending, "Pending");
-    m.insert(Key::DownloadNoActive, "No active downloads");
-    m.insert(Key::DownloadNoCompleted, "No completed downloads");
-    m.insert(Key::DownloadNoFailed, "No failed downloads");
-    m.insert(Key::DownloadSpeed, "Speed");
-    m.insert(Key::DownloadCancel, "Cancel");
-    m.insert(Key::DownloadRetry, "Retry");
-    m.insert(Key::DownloadQueued, "Added to download queue");
-    m.insert(Key::DownloadFailed, "Download failed");
+        // Download Playlist Dialog
+        Key::DownloadPlaylistTitle => "Download Playlist",
+        Key::DownloadPlaylistConfirmBtn => "Download",
 
-    // Download Playlist Dialog
-    m.insert(Key::DownloadPlaylistTitle, "Download Playlist");
-    m.insert(
-        Key::DownloadPlaylistConfirm,
-        "Download {count} songs from \"{name}\"?",
-    );
-    m.insert(Key::DownloadPlaylistConfirmBtn, "Download");
+        // Settings - Download
+        Key::SettingsDownloadLocation => "Download Location",
+        Key::SettingsDownloadQuality => "Download Quality",
+        Key::SettingsDownloadLocationDesc => "Downloaded songs will be saved here",
+        Key::SettingsDownloadChange => "Change",
 
-    // Settings - Download
-    m.insert(Key::SettingsDownloadLocation, "Download Location");
-    m.insert(Key::SettingsDownloadQuality, "Download Quality");
-    m.insert(
-        Key::SettingsDownloadLocationDesc,
-        "Downloaded songs will be saved here",
-    );
-    m.insert(Key::SettingsDownloadChange, "Change");
-
-    m
-});
-
-pub fn translations() -> &'static HashMap<Key, &'static str> {
-    &TRANSLATIONS
+        Key::DownloadSubtitle => "Manage your offline music library",
+        Key::SearchFailed => "Search failed. Please try again.",
+        Key::PreviousPage => "Previous",
+        Key::PageNumber => "Page",
+        Key::JumpToPage => "Go",
+        Key::NextPage => "Next",
+        Key::Searching => "Searching…",
+        Key::SearchPrompt => "Enter a keyword to search",
+        Key::SearchSuggestions => "Suggestions",
+        Key::FindingSuggestions => "Searching…",
+        Key::NoSuggestions => "No suggestions. Press Enter to search.",
+        Key::LoginInstructions => "Scan with the NetEase Cloud Music app",
+        Key::RememberChoice => "Remember my choice",
+        Key::UnknownTitle => "Unknown title",
+        Key::UnknownAlbum => "Unknown album",
+        Key::UnknownPlaylist => "Unknown playlist",
+        Key::UnknownArtist => "Unknown artist",
+        Key::Local => "Local",
+        Key::Cached => "Cached",
+        Key::Online => "Online",
+        Key::FmModeLocked => "Playback mode cannot be changed in Personal FM.",
+        Key::Podcast => "Podcast",
+        Key::Decay => "Decay",
+        Key::Preamp => "PREAMP",
+        Key::Enabled => "ON",
+        Key::Disabled => "OFF",
+        Key::NoSong => "No song playing",
+        Key::SelectSong => "Select a song to play",
+        Key::ChooseMusicFolder => "Choose a music folder",
+        Key::JustNow => "Just now",
+        Key::DownloadRemoved => "Download history entry removed",
+        Key::LoginRequired => "Sign in to NetEase Cloud Music first.",
+        Key::NoDownloads => "No songs available to download",
+        Key::CannotOpenFiles => {
+            "Cannot open the selected files. They are unreadable or unsupported."
+        }
+        Key::ImportComplete => "Import complete",
+        Key::WaitForImport => "Wait for the current import to finish.",
+        Key::LibraryStarting => "The library is starting up. Please try again later.",
+        Key::ImportedPlaylist => "Imported playlist",
+        Key::WatcherFailed => "Could not start watching the local library.",
+        Key::Scanning => "Scanning…",
+        Key::NoAudio => "Import failed: No audio files found.",
+        Key::ImportCancelled => "Import cancelled",
+        Key::Cancelling => "Cancelling…",
+        Key::SongsNotReady => "Songs on this page are not ready yet. Please try again later.",
+        Key::LoadingPodcast => "Loading podcast…",
+        Key::LoadingEpisodes => "Loading episodes…",
+        Key::PodcastLogin => "Sign in to view podcasts.",
+        Key::PodcastFailed => "Could not load podcast details. Reopen the podcast to try again.",
+        Key::PodcastMismatch => "Podcast details do not match. Reopen the podcast to try again.",
+        Key::DuplicateEpisodes => "Received duplicate episodes. Reopen the podcast to try again.",
+        Key::IncompleteEpisodes => "Incomplete episode list. Reopen the podcast to try again.",
+        Key::PlaylistDeleted => "Playlist deleted",
+        Key::UnknownSong => "Could not identify the song. Refresh the page and try again.",
+        Key::SeekUnsupported => "This format does not support seeking.",
+        Key::UnsupportedAudio => "Unsupported audio format",
+        Key::RangeUnsupported => "The audio source does not support range requests.",
+        Key::NetworkReadError => "Network read error",
+        Key::MissingFile => "File not found",
+        Key::FileReadError => "File read error",
+        Key::Reloading => "Preloaded audio expired. Reloading…",
+        Key::AlbumFailed => "Could not load album",
+        Key::ArtistFailed => "Could not load artist",
+        Key::CloudUser => "NetEase Cloud Music user",
+        Key::UserFailed => "Could not load user",
+        Key::QrFailed => "Could not generate QR code",
+        Key::QrWaiting => "Waiting for scan…",
+        Key::QrScanned => "Scanned. Confirm sign-in in the app.",
+        Key::QrRefresh => "QR code expired. Refresh to try again.",
+        Key::QrExpired => "QR code expired",
+        Key::LoginSuccess => "Signed in",
+        Key::LoggedOut => "Signed out",
+        Key::LogoutSaveFailed => "Signed out, but could not save the local session state.",
+        Key::OperationFailed => "Operation failed",
+        Key::NoPlayableSongs => "No playable songs",
+        Key::ArtistNotFound => "No matching artist found",
+        Key::Musician => "NetEase musician",
+        Key::Subscribed => "Playlist saved",
+        Key::Unsubscribed => "Removed from favorites",
+        Key::RemovedFromPlaylist => "Removed from playlist",
+        Key::AddedNext => "Added to play next",
+        Key::OnlineFavoritesOnly => "Only online songs can be added to favorites.",
+        Key::MissingArtist => "Artist information not found",
+        Key::MissingAlbum => "Album information not found",
+        Key::RemovedFromList => "Removed from list",
+        Key::NotInQueue => "Song is not in the queue",
+        Key::FileMoved => "File not found. It may have been moved or deleted.",
+        Key::CannotReveal => "Could not locate the file in the file manager.",
+        Key::CannotOpenFolder => "Could not open file location",
+        Key::SongNotFound => "Song not found",
+        Key::ReadSongFailed => "Could not read song information",
+        Key::SaveSongFailed => "Could not save song information",
+        Key::SpectrumBars => "Bars",
+        Key::SpectrumLine => "Line",
+        Key::Lossless => "SQ (Lossless)",
+        Key::JvEffect => "HD Audio",
+        Key::Sky => "Immersive Surround",
+        Key::Dolby => "Dolby Atmos",
+        Key::JyMaster => "Studio Master",
+        Key::Flat => "Flat",
+        Key::Pop => "Pop",
+        Key::Rock => "Rock",
+        Key::Jazz => "Jazz",
+        Key::Classical => "Classical",
+        Key::Electronic => "Electronic",
+        Key::HipHop => "Hip-Hop",
+        Key::Acoustic => "Acoustic",
+        Key::BassBoost => "Bass Boost",
+        Key::TrebleBoost => "Treble Boost",
+        Key::Vocal => "Vocal",
+        Key::Custom => "Custom",
+        Key::Corrupted => "Unreadable or damaged file",
+        Key::NotAudioFile => "Unsupported audio file",
+        Key::EmptyFile => "Empty file",
+        Key::QualityHd => "HD",
+        Key::QualitySurround => "Surround",
+        Key::QualityMaster => "Master",
+        Key::Free => "Free",
+        Key::Purchase => "Purchase",
+        Key::HighQualityVip => "VIP HD",
+        Key::Unavailable => "Unavailable",
+        Key::LoginFailed => "Sign-in failed",
+        Key::RateLimited => "Too many requests. Please try again later.",
+        Key::NoPlaybackUrl => "No playable audio URL is available.",
+        Key::OperationCancelled => "Operation cancelled",
+        Key::RequestFailed => "Network request failed",
+        Key::TimedOut => "Request timed out",
+        Key::InvalidResponse => "Invalid service response",
+        Key::Rejected => "The service rejected the request",
+        Key::AlreadyAdded => "Already in this playlist",
+        Key::InvalidSongNumbers => {
+            "Enter a positive track number and a year from 1 to 9999, or leave them blank."
+        }
+        Key::InvalidPort => "Enter a port from 1 to 65535",
+        Key::SettingsSaveFailed => "Could not save settings",
+        Key::AlreadyQueued => "Already queued or downloaded",
+        Key::LyricsFailed => "Could not load lyrics",
+        Key::StorageError => "Storage operation failed",
+        Key::MediaError => "Media operation failed",
+        Key::AudioError => "Audio operation failed",
+        Key::PlatformError => "System operation failed",
+        Key::DeviceUnavailable => "Audio device unavailable",
+        Key::PermissionDenied => "Permission denied",
+        Key::InsufficientSpace => "Not enough disk space",
+        Key::DownloadTimeout => "The download timed out",
+        Key::DownloadRequestFailed => "The download request failed",
+        Key::DownloadWriteDenied => "Rustle cannot write to the download folder",
+        Key::DownloadSaveFailed => "Rustle could not save the downloaded file",
+        Key::DownloadInvalid => "The downloaded audio file is invalid",
+        Key::ControlUnavailable => "Playback controls are unavailable",
+        Key::DecodeFailed => "Could not decode the audio",
+        Key::SourceUnavailable => "Audio source unavailable",
+    }
 }

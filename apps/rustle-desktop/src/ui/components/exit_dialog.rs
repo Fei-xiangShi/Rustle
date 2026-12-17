@@ -22,7 +22,7 @@ pub fn view_body(
         });
 
     let remember_checkbox = checkbox(remember_choice)
-        .label("记住我的选择")
+        .label(locale.get(Key::RememberChoice))
         .on_toggle(Message::ExitDialogRememberChanged)
         .size(tokens.icon(IconRole::Small))
         .text_size(tokens.text(TextRole::Label))

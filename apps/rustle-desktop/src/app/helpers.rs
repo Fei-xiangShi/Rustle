@@ -18,7 +18,6 @@ use crate::features::import::{CoverCache, default_cache_dir};
 use crate::platform::media_controls::{MediaCommand, MediaHandle, start_media_controls};
 use crate::platform::tray::TrayHandle;
 use crate::ui::pages;
-use crate::utils::format_relative_time;
 
 /// Initialize audio system
 pub fn init_audio(
@@ -166,7 +165,10 @@ pub async fn validate_songs(db: Arc<Database>) -> u32 {
         }
 
         let path = std::path::Path::new(&song.file_path);
-        if !path.exists() {
+        let Ok(exists) = path.try_exists() else {
+            continue;
+        };
+        if !exists {
             if !song.is_missing {
                 tracing::info!("Marking song missing (file not found): {}", song.file_path);
                 if let Err(e) = db.mark_song_missing_by_path(&song.file_path).await {
@@ -331,9 +333,9 @@ pub fn tray_labels(language: crate::i18n::Language) -> TrayLabels {
 }
 
 /// Open folder dialog
-pub async fn open_folder_dialog() -> Option<PathBuf> {
+pub async fn open_folder_dialog(title: &'static str) -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("选择音乐文件夹")
+        .set_title(title)
         .pick_folder()
         .await
         .map(|handle| handle.path().to_path_buf())
@@ -362,22 +364,18 @@ pub async fn sync_playlist_from_import(
 
 /// Load playlist view data from database
 pub async fn load_playlist_view(
+    locale: crate::i18n::Locale,
     db: Arc<Database>,
     playlist_id: i64,
-) -> Option<crate::app::PlaylistViewPayload> {
-    // Get playlist info
-    let mut playlist = db.get_playlist(playlist_id).await.ok()??;
-    let watched_folder = db
-        .get_watched_folder_by_playlist(playlist_id)
-        .await
-        .ok()
-        .flatten();
-
-    // Get songs in playlist with added_at date
-    let songs = db
-        .get_playlist_songs_with_date(playlist_id)
-        .await
-        .unwrap_or_default();
+) -> Result<crate::app::PlaylistViewPayload, crate::error::AppError> {
+    let mut playlist = db.get_playlist(playlist_id).await?.ok_or_else(|| {
+        crate::error::AppError::new(
+            crate::error::ErrorCode::StorageNotFound,
+            "Playlist not found",
+        )
+    })?;
+    let watched_folder = db.get_watched_folder_by_playlist(playlist_id).await?;
+    let songs = db.get_playlist_songs_with_date(playlist_id).await?;
 
     restore_playlist_cover(&mut playlist, songs.iter().map(|row| &row.song));
 
@@ -397,7 +395,7 @@ pub async fn load_playlist_view(
         .enumerate()
         .map(|(i, song)| {
             let meta = crate::metadata::SongMetadata::from(&song.song);
-            let added_date = format_relative_time(song.added_at);
+            let added_date = Some(song.added_at);
             pages::PlaylistSongView::new(crate::ui::components::playlist_view::SongItemData {
                 id: song.song.id,
                 cover_key: crate::image::song_cover_key_for_source(
@@ -433,14 +431,7 @@ pub async fn load_playlist_view(
 
     // Calculate total duration
     let total_secs: u64 = songs.iter().map(|s| s.song.duration_secs as u64).sum();
-    let total_mins = total_secs / 60;
-    let total_hours = total_mins / 60;
-    let remaining_mins = total_mins % 60;
-    let total_duration = if total_hours > 0 {
-        format!("约 {} 小时 {} 分钟", total_hours, remaining_mins)
-    } else {
-        format!("{} 分钟", total_mins)
-    };
+    let total_duration = crate::ui::pages::playlist::DetailSummary::Minutes(total_secs / 60);
 
     let palette = None;
 
@@ -454,7 +445,7 @@ pub async fn load_playlist_view(
         artist_albums: Vec::new(),
         user_playlists: Vec::new(),
         cover_path: playlist.cover_path,
-        owner: "本地".to_string(),
+        owner: locale.get(crate::i18n::Key::Local).to_string(),
         owner_artist_id: None,
         owner_avatar_path: None,
         creator_id: 0,
@@ -472,7 +463,7 @@ pub async fn load_playlist_view(
             .unwrap_or(false),
     };
 
-    Some(crate::app::PlaylistViewPayload { view, images })
+    Ok(crate::app::PlaylistViewPayload { view, images })
 }
 
 // ============ Personal FM Mode Helpers ============

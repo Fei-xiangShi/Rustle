@@ -11,6 +11,7 @@ use crate::ui::overlay::{ModalKind, OverlayKind};
 
 impl App {
     pub fn handle_context_menu(&mut self, message: &Message) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match message {
             Message::RightClickSong(song_id) => {
                 let pos = self.core.mouse_position;
@@ -62,13 +63,18 @@ impl App {
                     title: meta.title.clone(),
                     artist: meta.artist.clone(),
                     album: meta.album.clone(),
-                    track_number: meta.track_number,
-                    year: meta.year,
+                    track_number: meta
+                        .track_number
+                        .map(|number| number.to_string())
+                        .unwrap_or_default(),
+                    year: meta
+                        .year
+                        .map(|number| number.to_string())
+                        .unwrap_or_default(),
                     genre: meta.genre.clone().unwrap_or_default(),
                     cover_path: None,
                     cover_handle: cover.clone(),
                 };
-                self.ui.song_edit_dialog = Some(edit_state.clone());
                 use crate::ui::overlay::{ModalConfig, ModalKind, OverlayEntry, OverlayKind};
                 self.ui
                     .overlay_stack
@@ -83,39 +89,17 @@ impl App {
                 field,
                 value,
             } => {
-                if let Some(ref mut e) = self.ui.song_edit_dialog
-                    && e.song_id == *song_id
-                {
-                    match field.as_str() {
-                        "title" => e.title = value.clone(),
-                        "artist" => e.artist = value.clone(),
-                        "album" => e.album = value.clone(),
-                        "track_number" => {
-                            e.track_number = value.parse::<u32>().ok();
-                        }
-                        "year" => {
-                            e.year = value.parse::<u32>().ok();
-                        }
-                        "genre" => e.genre = value.clone(),
-                        _ => {}
-                    }
-                }
-                // Also update overlay entry so the view reads current values
                 if let Some(entry) = self.ui.overlay_stack.last_mut()
-                    && let OverlayKind::Modal(ModalKind::SongEdit(state), _) = &mut entry.kind
-                    && state.song_id == *song_id
+                    && let OverlayKind::Modal(ModalKind::SongEdit(edit), _) = &mut entry.kind
+                    && edit.song_id == *song_id
                 {
                     match field.as_str() {
-                        "title" => state.title = value.clone(),
-                        "artist" => state.artist = value.clone(),
-                        "album" => state.album = value.clone(),
-                        "track_number" => {
-                            state.track_number = value.parse::<u32>().ok();
-                        }
-                        "year" => {
-                            state.year = value.parse::<u32>().ok();
-                        }
-                        "genre" => state.genre = value.clone(),
+                        "title" => edit.title = value.clone(),
+                        "artist" => edit.artist = value.clone(),
+                        "album" => edit.album = value.clone(),
+                        "track_number" => edit.track_number = value.clone(),
+                        "year" => edit.year = value.clone(),
+                        "genre" => edit.genre = value.clone(),
                         _ => {}
                     }
                 }
@@ -139,54 +123,47 @@ impl App {
                 ))
             }
             Message::SongEditCoverReplaced(song_id, path) => {
-                let p = path.clone();
-                if let Some(ref mut e) = self.ui.song_edit_dialog
-                    && e.song_id == *song_id
-                {
-                    e.cover_path = Some(p.clone());
-                }
-                // Also update overlay entry
                 if let Some(entry) = self.ui.overlay_stack.last_mut()
                     && let OverlayKind::Modal(ModalKind::SongEdit(state), _) = &mut entry.kind
                     && state.song_id == *song_id
                 {
-                    state.cover_path = Some(p);
+                    state.cover_path = Some(path.clone());
                 }
                 Some(Task::none())
             }
-            Message::SongEditsSaved(song_id) => {
-                let task = if let (Some(db), Some(song)) =
-                    (self.core.db.clone(), self.find_song_anywhere(*song_id))
+            Message::SongEditsSaved(updated) => {
+                if let Some(entry) = self.ui.overlay_stack.last()
+                    && let OverlayKind::Modal(ModalKind::SongEdit(edit), _) = &entry.kind
+                    && edit.song_id == updated.id
                 {
-                    Some(Task::perform(
-                        async move {
-                            let updated = tokio::task::spawn_blocking(move || {
-                                let mut updated = song;
-                                let meta = crate::metadata::SongMetadata::resolve(&updated);
-                                meta.merge_into(&mut updated);
-                                updated
-                            })
-                            .await;
-                            if let Ok(updated) = updated
-                                && let Err(error) = db.refresh_song_metadata(&updated).await
-                            {
-                                tracing::warn!(%error, "Cannot refresh edited song metadata");
-                            }
-                        },
-                        |_| Message::Noop,
-                    ))
+                    self.ui.overlay_stack.pop();
+                }
+                let meta = crate::metadata::SongMetadata::from(updated.as_ref());
+                for song in self
+                    .library
+                    .db_songs
+                    .iter_mut()
+                    .chain(self.library.recently_played.iter_mut())
+                    .chain(self.playback.queue.iter_mut())
+                    .chain(self.playback.current_song.iter_mut())
+                    .filter(|song| song.id == updated.id)
+                {
+                    meta.merge_into(song);
+                }
+                let refresh = if let crate::app::Route::Playlist(id) = self.ui.current_route {
+                    self.reload_local_playlist(id)
                 } else {
-                    None
+                    Task::none()
                 };
                 Some(Task::batch([
-                    task.unwrap_or(Task::none()),
-                    Self::toast_success(self.core.locale.get(Key::SongEditSaved).to_string()),
+                    refresh,
+                    Self::toast_success(locale.get(Key::SongEditSaved)),
                 ]))
             }
             Message::SongEditsFailed { error, .. } => Some(Self::toast_error(format!(
                 "{}: {}",
-                self.core.locale.get(Key::SongEditFailed),
-                error
+                locale.get(Key::SongEditFailed),
+                locale.error_summary(error)
             ))),
             Message::NcmPlaylistRemoveResult(ncm_id, playlist_id, result) => match result {
                 Ok(mutation) => {
@@ -210,9 +187,13 @@ impl App {
                         retried_after_code_512 = mutation.retried_after_code_512,
                         "ncm_playlist_track_removed"
                     );
-                    Some(Self::toast_success("已从歌单中删除".to_string()))
+                    Some(Self::toast_success(
+                        locale.get(Key::RemovedFromPlaylist).to_string(),
+                    ))
                 }
-                Err(error) => Some(Self::toast_error(format!("删除失败: {error}"))),
+                Err(error) => Some(Self::toast_error(
+                    locale.delete_failed(locale.error_summary(error)),
+                )),
             },
             _ => None,
         }
@@ -223,12 +204,13 @@ impl App {
         action: ContextMenuAction,
         song_id: i64,
     ) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         match action {
             ContextMenuAction::PlayNow => Some(self.update(Message::PlaySong(song_id))),
             ContextMenuAction::PlayNext => {
                 let preload = self.insert_next_in_queue(song_id);
                 Some(Task::batch([
-                    Self::toast_success("已添加到下一首".to_string()),
+                    Self::toast_success(locale.get(Key::AddedNext).to_string()),
                     preload,
                 ]))
             }
@@ -238,7 +220,9 @@ impl App {
                 if ncm_id > 0 {
                     Some(Task::done(Message::ToggleFavorite(ncm_id)))
                 } else {
-                    Some(Self::toast_info("仅支持收藏在线歌曲".to_string()))
+                    Some(Self::toast_info(
+                        locale.get(Key::OnlineFavoritesOnly).to_string(),
+                    ))
                 }
             }
             ContextMenuAction::AddToPlaylist => self.open_playlist_picker(song_id),
@@ -256,7 +240,7 @@ impl App {
 
     // ── Helpers ──────────────────────────────────────
 
-    pub(super) fn current_ncm_track(&self, ncm_id: u64) -> Option<&crate::api::Track> {
+    pub(crate) fn current_ncm_track(&self, ncm_id: u64) -> Option<&crate::api::Track> {
         self.ui
             .playlist_page
             .current_online_track(ncm_id)
@@ -301,6 +285,7 @@ impl App {
     }
 
     fn navigate_to_artist(&mut self, song_id: i64) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         // Try NCM artist id first
         let ncm_id = if song_id < 0 {
             Some((-song_id) as u64)
@@ -323,10 +308,11 @@ impl App {
         {
             return Some(Task::done(Message::OpenArtistByName(s.artist)));
         }
-        Some(Self::toast_info("无法找到歌手信息".to_string()))
+        Some(Self::toast_info(locale.get(Key::MissingArtist).to_string()))
     }
 
     fn navigate_to_album(&mut self, song_id: i64) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         let ncm_id = if song_id < 0 {
             Some((-song_id) as u64)
         } else {
@@ -340,7 +326,7 @@ impl App {
                 return Some(Task::done(Message::OpenAlbum(aid)));
             }
         }
-        Some(Self::toast_info("无法找到专辑信息".to_string()))
+        Some(Self::toast_info(locale.get(Key::MissingAlbum).to_string()))
     }
 
     fn open_playlist_picker(&mut self, song_id: i64) -> Option<Task<Message>> {
@@ -372,24 +358,21 @@ impl App {
     }
 
     fn remove_song_from_list(&mut self, song_id: i64) -> Option<Task<Message>> {
+        let locale = self.core.locale;
         let mut removed = false;
         // 1. Remove from current playlist if viewing one
         match self.ui.current_route {
             crate::app::Route::Playlist(playlist_id) => {
-                if let Some(p) = self.ui.playlist_page.current.as_mut() {
-                    p.songs.retain(|s| s.id != song_id);
-                }
-                if let Some(ref db) = self.core.db {
-                    let db = std::sync::Arc::clone(db);
-                    let pid = playlist_id;
-                    return Some(Task::perform(
-                        async move {
-                            let _ = db.remove_song_from_playlist(pid, song_id).await;
-                        },
-                        move |_| Message::ShowSuccessToast("已从歌单中删除".to_string()),
-                    ));
-                }
-                removed = true;
+                let Some(db) = self.core.db.clone() else {
+                    return Some(Self::toast_error(locale.get(Key::StorageError)));
+                };
+                return Some(Task::perform(
+                    async move { db.remove_song_from_playlist(playlist_id, song_id).await },
+                    move |result| match result {
+                        Ok(()) => Message::MembershipChanged(playlist_id, false),
+                        Err(error) => Message::WriteFailed(error.into()),
+                    },
+                ));
             }
             crate::app::Route::NcmPlaylist(playlist_id) => {
                 if let Some(ref client) = self.core.ncm_client {
@@ -409,7 +392,9 @@ impl App {
                         move |result| Message::NcmPlaylistRemoveResult(ncm_id, playlist_id, result),
                     ));
                 }
-                return Some(Self::toast_error("未登录网易云账号".to_string()));
+                return Some(Self::toast_error(
+                    locale.get(Key::LoginRequired).to_string(),
+                ));
             }
             _ => {}
         }
@@ -427,11 +412,11 @@ impl App {
         }
         if removed {
             Some(Task::batch([
-                Self::toast_success("已从列表移除".to_string()),
+                Self::toast_success(locale.get(Key::RemovedFromList).to_string()),
                 self.preload_adjacent_tracks_with_ncm(),
             ]))
         } else {
-            Some(Self::toast_info("歌曲不在播放列表中".to_string()))
+            Some(Self::toast_info(locale.get(Key::NotInQueue).to_string()))
         }
     }
 
@@ -464,12 +449,13 @@ impl App {
     }
 
     fn show_in_folder(&mut self, song_id: i64) -> Task<Message> {
+        let locale = self.core.locale;
         let song = self.find_song_anywhere(song_id);
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let Some(song) = song else {
-                        return Message::ShowErrorToast("无法找到文件".into());
+                        return Message::ShowErrorToast(locale.get(Key::MissingFile).into());
                     };
                     let index = crate::utils::audio_index::snapshot();
                     let path = index
@@ -482,30 +468,33 @@ impl App {
                         .map(|file| file.path.clone())
                         .unwrap_or_else(|| song.file_path.into());
                     if !path.is_absolute() || !path.is_file() {
-                        return Message::ShowErrorToast("无法找到文件，可能已被移动或清理".into());
+                        return Message::ShowErrorToast(locale.get(Key::FileMoved).into());
                     }
                     match crate::platform::open_in_file_manager(&path) {
                         Ok(()) => Message::Noop,
                         Err(error) => {
                             tracing::warn!(%error, "Cannot reveal audio file");
-                            Message::ShowErrorToast("无法在文件管理器中定位文件".into())
+                            Message::ShowErrorToast(locale.get(Key::CannotReveal).into())
                         }
                     }
                 })
                 .await
-                .unwrap_or_else(|_| Message::ShowErrorToast("打开文件位置失败".into()))
+                .unwrap_or_else(|_| {
+                    Message::ShowErrorToast(locale.get(Key::CannotOpenFolder).into())
+                })
             },
             |message| message,
         )
     }
 
     fn open_song_edit_dialog(&mut self, song_id: i64) -> Task<Message> {
+        let locale = self.core.locale;
         let song = self.find_song_anywhere(song_id);
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let Some(mut s) = song else {
-                        return Message::ShowErrorToast("歌曲未找到".into());
+                        return Message::ShowErrorToast(locale.get(Key::SongNotFound).into());
                     };
                     if let Some(file) = crate::utils::audio_index::snapshot().locate(
                         &s.file_path,
@@ -520,16 +509,34 @@ impl App {
                     Message::OpenSongEditDialog(Box::new((s, meta, cover)))
                 })
                 .await
-                .unwrap_or_else(|_| Message::ShowErrorToast("读取歌曲信息失败".into()))
+                .unwrap_or_else(|_| Message::ShowErrorToast(locale.get(Key::ReadSongFailed).into()))
             },
             |msg| msg,
         )
     }
 
     fn save_song_edits(&mut self, song_id: i64) -> Option<Task<Message>> {
-        let edit = self.ui.song_edit_dialog.take()?;
-        let song = self.find_song_anywhere(song_id);
-        let song = song?;
+        let locale = self.core.locale;
+        let OverlayKind::Modal(ModalKind::SongEdit(edit), _) = &self.ui.overlay_stack.last()?.kind
+        else {
+            return Some(Task::none());
+        };
+        if edit.song_id != song_id {
+            return Some(Task::none());
+        }
+        let edit = edit.clone();
+        let (Ok(track_number), Ok(year)) = (
+            optional_number(&edit.track_number, u32::MAX),
+            optional_number(&edit.year, 9999),
+        ) else {
+            return Some(Self::toast_error(locale.get(Key::InvalidSongNumbers)));
+        };
+        let Some(mut song) = self.find_song_anywhere(song_id) else {
+            return Some(Self::toast_error(locale.get(Key::ReadSongFailed)));
+        };
+        let Some(db) = self.core.db.clone() else {
+            return Some(Self::toast_error(locale.get(Key::StorageError)));
+        };
         let path = crate::utils::audio_index::snapshot()
             .locate(
                 &song.file_path,
@@ -538,7 +545,7 @@ impl App {
                 Some(&song.title),
             )
             .map(|file| file.path.clone())
-            .unwrap_or_else(|| song.file_path.into());
+            .unwrap_or_else(|| song.file_path.clone().into());
         Some(Task::perform(
             async move {
                 let result = tokio::task::spawn_blocking(move || {
@@ -565,29 +572,60 @@ impl App {
                             title: Some(edit.title),
                             artist: Some(edit.artist),
                             album: Some(edit.album),
-                            track_number: edit.track_number,
-                            year: edit.year,
+                            track_number,
+                            year,
                             genre: Some(edit.genre),
                             cover_data,
                             cover_mime,
                             lyrics: None,
                         },
-                    )
+                    )?;
+                    let metadata = crate::features::import::extract_metadata(&path)?;
+                    crate::metadata::SongMetadata::from(metadata).merge_into(&mut song);
+                    Ok::<_, rustle_media::error::MediaError>(song)
                 })
                 .await;
                 match result {
-                    Ok(Ok(())) => Message::SongEditsSaved(song_id),
+                    Ok(Ok(updated)) => match db.refresh_song_metadata(&updated).await {
+                        Ok(()) => Message::SongEditsSaved(Box::new(updated)),
+                        Err(error) => Message::SongEditsFailed {
+                            song_id,
+                            error: error.into(),
+                        },
+                    },
                     Ok(Err(error)) => Message::SongEditsFailed {
                         song_id,
                         error: error.into(),
                     },
                     Err(error) => {
                         tracing::warn!(%error, "Song edit worker failed");
-                        Message::ShowErrorToast("保存歌曲信息失败".into())
+                        Message::ShowErrorToast(locale.get(Key::SaveSongFailed).into())
                     }
                 }
             },
             |message| message,
         ))
+    }
+}
+
+fn optional_number(input: &str, max: u32) -> Result<Option<u32>, ()> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(None);
+    }
+    input
+        .parse::<u32>()
+        .ok()
+        .filter(|number| (1..=max).contains(number))
+        .map(Some)
+        .ok_or(())
+}
+
+#[test]
+fn numeric_drafts_distinguish_invalid_from_empty() {
+    assert_eq!(optional_number(" ", 9999), Ok(None));
+    assert_eq!(optional_number("003", 9999), Ok(Some(3)));
+    for invalid in ["0", "10000", "abc", "-1"] {
+        assert!(optional_number(invalid, 9999).is_err());
     }
 }

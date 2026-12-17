@@ -90,7 +90,7 @@ pub fn view(
     let header_height = tokens.size(60.0);
 
     let header_title = if is_fm_mode {
-        "私人FM".to_string()
+        locale.get(Key::DiscoverPersonalFm).to_string()
     } else {
         locale.get(Key::QueueTitle).to_string()
     };
@@ -102,15 +102,11 @@ pub fn view(
                 color: Some(theme::text_primary(theme))
             }),
         Space::new().width(Fill),
-        text(
-            locale
-                .get(Key::QueueSongCount)
-                .replace("{}", &queue.len().to_string()),
-        )
-        .size(tokens.text(TextRole::Caption))
-        .style(|theme| text::Style {
-            color: Some(theme::text_muted(theme))
-        }),
+        text(locale.queue_count(queue.len()),)
+            .size(tokens.text(TextRole::Caption))
+            .style(|theme| text::Style {
+                color: Some(theme::text_muted(theme))
+            }),
         Space::new().width(tokens.space(8.0)),
         button(
             svg(svg::Handle::from_memory(icons::TRASH.as_bytes()))
@@ -147,7 +143,7 @@ pub fn view(
         .enumerate()
         .map(|(idx, song)| {
             let is_current = queue_index == Some(idx);
-            build_queue_item(song.clone(), idx, is_current, tokens)
+            build_queue_item(locale, song.clone(), idx, is_current, tokens)
         })
         .collect();
 
@@ -209,6 +205,7 @@ pub fn view(
 
 /// Build a single queue item
 fn build_queue_item(
+    locale: Locale,
     song: DbSong,
     index: usize,
     is_current: bool,
@@ -241,7 +238,7 @@ fn build_queue_item(
         .width(indicator_size)
         .center_x(indicator_size);
 
-    let title = text(song.title.clone())
+    let title = text(locale.track_title(&song.title).to_owned())
         .size(tokens.text(TextRole::Label))
         .style(move |theme| text::Style {
             color: Some(if is_current {
@@ -251,11 +248,7 @@ fn build_queue_item(
             }),
         });
 
-    let artist_text = if song.artist.is_empty() {
-        "未知艺术家".to_string()
-    } else {
-        song.artist.clone()
-    };
+    let artist_text = locale.track_artist(&song.artist).to_owned();
     let artist = text(artist_text)
         .size(tokens.text(TextRole::Caption))
         .style(move |theme| text::Style {

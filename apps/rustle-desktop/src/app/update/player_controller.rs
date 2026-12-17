@@ -872,7 +872,7 @@ impl App {
         match error {
             crate::audio::PlaybackError::ControlUnavailable(_) => {
                 self.cancel_playback_transaction();
-                Self::toast_warning(error.to_string())
+                Self::toast_warning(self.core.locale.error_summary(&error.into()))
             }
             crate::audio::PlaybackError::Cancelled(_) => {
                 self.cancel_playback_transaction();
@@ -885,6 +885,7 @@ impl App {
     /// Handle playback failure with consecutive failure detection
     /// Design: Skip failed songs and continue to next, show toast after MAX_CONSECUTIVE_FAILURES
     pub fn handle_playback_failure(&mut self, failed_idx: usize, error: &str) -> Task<Message> {
+        let locale = self.core.locale;
         self.playback.consecutive_failures += 1;
 
         tracing::warn!(
@@ -928,10 +929,7 @@ impl App {
                 self.playback.consecutive_failures
             );
 
-            Self::toast_error(format!(
-                "连续 {} 首歌曲播放失败，已停止播放",
-                MAX_CONSECUTIVE_FAILURES
-            ))
+            Self::toast_error(locale.playback_stopped(MAX_CONSECUTIVE_FAILURES))
         } else {
             Task::none()
         };
@@ -1083,24 +1081,32 @@ impl App {
         request_id: Option<u64>,
         error: crate::audio::PlaybackError,
     ) -> Task<Message> {
+        let locale = self.core.locale;
         tracing::error!("Audio error: request_id={:?}, error={}", request_id, error);
 
         let unhealthy_preload = matches!(&error, crate::audio::PlaybackError::UnhealthyPreload(_));
         let toast_message = match &error {
             crate::audio::PlaybackError::UnsupportedFormat(_)
-            | crate::audio::PlaybackError::SeekUnsupported(_) => "不支持的音频格式".to_string(),
+            | crate::audio::PlaybackError::SeekUnsupported(_) => {
+                locale.get(Key::UnsupportedAudio).to_string()
+            }
             crate::audio::PlaybackError::UnsupportedStreaming(_) => {
-                "音频源不支持 Range 流式播放".to_string()
+                locale.get(Key::RangeUnsupported).to_string()
             }
             crate::audio::PlaybackError::NetworkError(_)
-            | crate::audio::PlaybackError::StreamingFailed(_) => "网络读取出错".to_string(),
-            crate::audio::PlaybackError::FileNotFound(_)
-            | crate::audio::PlaybackError::SourceUnavailable(_) => "文件不存在".to_string(),
-            crate::audio::PlaybackError::IoError(_) => "文件读取出错".to_string(),
-            crate::audio::PlaybackError::UnhealthyPreload(_) => {
-                "预加载已失效，正在重新加载".to_string()
+            | crate::audio::PlaybackError::StreamingFailed(_) => {
+                locale.get(Key::NetworkReadError).to_string()
             }
-            _ => format!("播放错误: {}", error),
+            crate::audio::PlaybackError::FileNotFound(_) => {
+                locale.get(Key::MissingFile).to_string()
+            }
+            crate::audio::PlaybackError::IoError(_) => locale.get(Key::FileReadError).to_string(),
+            crate::audio::PlaybackError::UnhealthyPreload(_) => {
+                locale.get(Key::Reloading).to_string()
+            }
+            _ => locale
+                .error_summary(&crate::error::AppError::from_code(error.code()))
+                .to_owned(),
         };
 
         if let Some(request_id) = request_id {
@@ -1618,7 +1624,7 @@ impl App {
                 Ok(context) => context,
                 Err(error) => {
                     self.playback.machine.pending = None;
-                    return Self::toast_warning(error.to_string());
+                    return Self::toast_warning(self.core.locale.error_summary(&error.into()));
                 }
             };
             let Some(target) = self.queue_target(idx) else {

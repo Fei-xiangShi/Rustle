@@ -1,427 +1,528 @@
 //! Chinese translations (简体中文)
 
 use super::Key;
-use std::collections::HashMap;
-use std::sync::LazyLock;
 
-static TRANSLATIONS: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
-    let mut m = HashMap::new();
+pub(super) const fn translate(key: Key) -> &'static str {
+    match key {
+        // App
+        Key::AppName => "Rustle",
 
-    // App
-    m.insert(Key::AppName, "Rustle");
+        // Navigation
+        Key::NavHome => "首页",
+        Key::NavDiscover => "发现",
+        Key::NavRadio => "电台",
+        Key::NavSettings => "设置",
+        Key::NavAudioEngine => "音频引擎",
+        Key::NavigationMenu => "导航菜单",
 
-    // Navigation
-    m.insert(Key::NavHome, "首页");
-    m.insert(Key::NavDiscover, "发现");
-    m.insert(Key::NavRadio, "电台");
-    m.insert(Key::NavSettings, "设置");
-    m.insert(Key::NavAudioEngine, "音频引擎");
-    m.insert(Key::NavigationMenu, "导航菜单");
+        // Library - Local
+        Key::LibraryTitle => "音乐库",
+        Key::LibraryRecentlyPlayed => "最近播放",
+        Key::ImportLocalPlaylist => "导入本地歌单",
+        // Library - Cloud
+        Key::CloudPlaylistsTitle => "我的歌单",
+        Key::CollectedPlaylistsTitle => "收藏的歌单",
+        Key::CloudPlaylistsNotLoggedIn => "登录以查看云端歌单",
 
-    // Library - Local
-    m.insert(Key::LibraryTitle, "音乐库");
-    m.insert(Key::LibraryRecentlyPlayed, "最近播放");
-    m.insert(Key::ImportLocalPlaylist, "导入本地歌单");
-    // Library - Cloud
-    m.insert(Key::CloudPlaylistsTitle, "我的歌单");
-    m.insert(Key::CollectedPlaylistsTitle, "收藏的歌单");
-    m.insert(Key::CloudPlaylistsNotLoggedIn, "登录以查看云端歌单");
+        // User
+        Key::GuestUser => "访客",
+        Key::NotLoggedIn => "未登录",
+        Key::ClickToLogin => "点击登录",
+        Key::FreeAccount => "免费账户",
+        Key::ProfileStatsFallback => "关注 0 · 粉丝 0",
+        Key::ProfileNoBio => "暂无简介",
+        Key::ProfileNoPlaylists => "暂无歌单",
 
-    // User
-    m.insert(Key::GuestUser, "访客");
-    m.insert(Key::NotLoggedIn, "未登录");
-    m.insert(Key::ClickToLogin, "点击登录");
-    m.insert(Key::FreeAccount, "免费账户");
-    m.insert(Key::ProfileStatsFallback, "关注 0 · 粉丝 0");
-    m.insert(Key::ProfileNoBio, "暂无简介");
-    m.insert(Key::ProfileNoPlaylists, "暂无歌单");
+        // Search
+        Key::SearchPlaceholder => "搜索歌曲、艺术家、专辑...",
+        Key::SearchRelated => "的相关搜索",
+        Key::SearchTabSongs => "单曲",
+        Key::SearchTabArtists => "歌手",
+        Key::SearchTabAlbums => "专辑",
+        Key::SearchTabPlaylists => "歌单",
+        Key::SearchTabVideos => "视频",
+        Key::SearchTabRadios => "播客",
 
-    // Search
-    m.insert(Key::SearchPlaceholder, "搜索歌曲、艺术家、专辑...");
-    m.insert(Key::SearchRelated, "的相关搜索");
-    m.insert(Key::SearchTabSongs, "单曲");
-    m.insert(Key::SearchTabArtists, "歌手");
-    m.insert(Key::SearchTabAlbums, "专辑");
-    m.insert(Key::SearchTabPlaylists, "歌单");
-    m.insert(Key::SearchTabVideos, "视频");
-    m.insert(Key::SearchTabRadios, "播客");
+        // Hero Banner
+        Key::HeroTitle => "2024 全球热门",
+        Key::HeroSubtitle => "来自世界各地的热门歌曲",
+        Key::PlayButton => "播放",
 
-    // Hero Banner
-    m.insert(Key::HeroTitle, "2024 全球热门");
-    m.insert(Key::HeroSubtitle, "来自世界各地的热门歌曲");
-    m.insert(Key::PlayButton, "播放");
+        // Trending
+        Key::TrendingSongs => "热门歌曲",
+        Key::SeeAll => "查看全部",
 
-    // Trending
-    m.insert(Key::TrendingSongs, "热门歌曲");
-    m.insert(Key::SeeAll, "查看全部");
+        // Recently Played
+        Key::RecentlyPlayed => "最近播放",
+        Key::RecentlyPlayedDescription => "最近播放的200首歌曲",
+        Key::RecentlyPlayedList => "最近播放",
 
-    // Recently Played
-    m.insert(Key::RecentlyPlayed, "最近播放");
-    m.insert(Key::RecentlyPlayedDescription, "最近播放的200首歌曲");
-    m.insert(Key::RecentlyPlayedList, "最近播放");
+        // Window Controls
+        Key::Minimize => "最小化",
+        Key::Maximize => "最大化",
+        Key::Restore => "向下还原",
+        Key::Close => "关闭",
+        Key::Settings => "设置",
 
-    // Window Controls
-    m.insert(Key::Minimize, "最小化");
-    m.insert(Key::Maximize, "最大化");
-    m.insert(Key::Restore, "向下还原");
-    m.insert(Key::Close, "关闭");
-    m.insert(Key::Settings, "设置");
+        // Navigation Controls
+        Key::Back => "后退",
+        Key::Forward => "前进",
 
-    // Navigation Controls
-    m.insert(Key::Back, "后退");
-    m.insert(Key::Forward, "前进");
+        // Settings Page - Tabs
+        Key::SettingsTitle => "设置",
+        Key::SettingsTabAccount => "账号",
+        Key::SettingsTabPlayback => "播放",
+        Key::SettingsTabDisplay => "界面",
+        Key::SettingsTabSystem => "系统",
+        Key::SettingsTabStorage => "存储",
+        Key::SettingsTabShortcuts => "快捷键",
+        Key::SettingsTabAbout => "关于",
 
-    // Settings Page - Tabs
-    m.insert(Key::SettingsTitle, "设置");
-    m.insert(Key::SettingsTabAccount, "账号");
-    m.insert(Key::SettingsTabPlayback, "播放");
-    m.insert(Key::SettingsTabDisplay, "界面");
-    m.insert(Key::SettingsTabSystem, "系统");
-    m.insert(Key::SettingsTabStorage, "存储");
-    m.insert(Key::SettingsTabShortcuts, "快捷键");
-    m.insert(Key::SettingsTabAbout, "关于");
+        // Settings - Playback Section
+        Key::SettingsPlaybackTitle => "播放设置",
+        Key::SettingsMusicQuality => "音质选择",
+        Key::SettingsMusicQualityDesc => "选择在线播放的音频质量",
+        Key::SettingsFadeInOut => "淡入淡出",
+        Key::SettingsFadeInOutDesc => "播放和暂停时平滑过渡音量",
+        Key::SettingsAutomix => "Automix",
+        Key::SettingsAutomixDesc => "智能分析相邻歌曲并进行节拍、响度与低频衔接",
+        Key::SettingsVolumeNormalization => "音量标准化",
+        Key::SettingsVolumeNormalizationDesc => "自动调整音量使所有歌曲音量一致",
+        Key::SettingsEqualizer => "均衡器",
+        Key::SettingsEqualizerDesc => "启用音频均衡器调节",
 
-    // Settings - Playback Section
-    m.insert(Key::SettingsPlaybackTitle, "播放设置");
-    m.insert(Key::SettingsMusicQuality, "音质选择");
-    m.insert(Key::SettingsMusicQualityDesc, "选择在线播放的音频质量");
-    m.insert(Key::SettingsFadeInOut, "淡入淡出");
-    m.insert(Key::SettingsFadeInOutDesc, "播放和暂停时平滑过渡音量");
-    m.insert(Key::SettingsAutomix, "Automix");
-    m.insert(
-        Key::SettingsAutomixDesc,
-        "智能分析相邻歌曲并进行节拍、响度与低频衔接",
-    );
-    m.insert(Key::SettingsVolumeNormalization, "音量标准化");
-    m.insert(
-        Key::SettingsVolumeNormalizationDesc,
-        "自动调整音量使所有歌曲音量一致",
-    );
-    m.insert(Key::SettingsEqualizer, "均衡器");
-    m.insert(Key::SettingsEqualizerDesc, "启用音频均衡器调节");
+        // Audio Engine Page
+        Key::AudioEngineTitle => "Rustle 音频引擎",
+        Key::AudioEngineDesc => "高级音频处理与可视化",
+        Key::AudioEngineEqualizer => "均衡器",
+        Key::AudioEngineEqualizerDesc => "10 频段参数均衡器",
+        Key::AudioEngineVolumeVisualization => "音量可视化",
+        Key::AudioEngineVolumeVisualizationDesc => "实时音量电平显示",
+        Key::AudioEngineWaveform => "波形显示",
+        Key::AudioEngineWaveformDesc => "音频波形实时可视化",
 
-    // Audio Engine Page
-    m.insert(Key::AudioEngineTitle, "Rustle 音频引擎");
-    m.insert(Key::AudioEngineDesc, "高级音频处理与可视化");
-    m.insert(Key::AudioEngineEqualizer, "均衡器");
-    m.insert(Key::AudioEngineEqualizerDesc, "10 频段参数均衡器");
-    m.insert(Key::AudioEngineVolumeVisualization, "音量可视化");
-    m.insert(Key::AudioEngineVolumeVisualizationDesc, "实时音量电平显示");
-    m.insert(Key::AudioEngineWaveform, "波形显示");
-    m.insert(Key::AudioEngineWaveformDesc, "音频波形实时可视化");
+        // Settings - Account Section
+        Key::SettingsAccountTitle => "账号设置",
+        Key::SettingsAccountNotLoggedIn => "当前未登录",
+        Key::SettingsAccountLoggedInAs => "当前登录账号",
+        Key::SettingsAccountVipStatus => "VIP 状态",
+        Key::SettingsAccountLogout => "退出登录",
 
-    // Settings - Account Section
-    m.insert(Key::SettingsAccountTitle, "账号设置");
-    m.insert(Key::SettingsAccountNotLoggedIn, "当前未登录");
-    m.insert(Key::SettingsAccountLoggedInAs, "当前登录账号");
-    m.insert(Key::SettingsAccountVipStatus, "VIP 状态");
-    m.insert(Key::SettingsAccountLogout, "退出登录");
+        // Settings - Display Section
+        Key::SettingsDisplayTitle => "界面与显示",
+        Key::SettingsDarkMode => "深色模式",
+        Key::SettingsLanguage => "应用语言",
+        Key::SettingsPowerSavingMode => "省电模式",
+        Key::SettingsPowerSavingModeDesc => "关闭动画和特效，降低 CPU 占用",
+        Key::SettingsCloseBehavior => "关闭按钮行为",
+        Key::SettingsCloseBehaviorAsk => "询问",
+        Key::SettingsCloseBehaviorExit => "退出",
+        Key::SettingsCloseBehaviorMinimize => "最小化到托盘",
+        Key::SettingsLyricsFontFamily => "歌词字体",
+        Key::SettingsLyricsFontFamilyAuto => "系统默认 (自动检测)",
 
-    // Settings - Display Section
-    m.insert(Key::SettingsDisplayTitle, "界面与显示");
-    m.insert(Key::SettingsDarkMode, "深色模式");
-    m.insert(Key::SettingsLanguage, "应用语言");
-    m.insert(Key::SettingsPowerSavingMode, "省电模式");
-    m.insert(
-        Key::SettingsPowerSavingModeDesc,
-        "关闭动画和特效，降低 CPU 占用",
-    );
-    m.insert(Key::SettingsCloseBehavior, "关闭按钮行为");
-    m.insert(Key::SettingsCloseBehaviorAsk, "询问");
-    m.insert(Key::SettingsCloseBehaviorExit, "退出");
-    m.insert(Key::SettingsCloseBehaviorMinimize, "最小化到托盘");
-    m.insert(Key::SettingsLyricsFontFamily, "歌词字体");
-    m.insert(Key::SettingsLyricsFontFamilyAuto, "系统默认 (自动检测)");
+        // Settings - System Section
+        Key::SettingsSystemTitle => "系统设置",
+        Key::SettingsAudioDevice => "音频输出设备",
+        Key::SettingsAudioBuffer => "音频缓冲区",
+        Key::SettingsAudioBufferDesc => "较大的缓冲区可减少音频卡顿",
+        Key::SettingsDefaultDevice => "默认设备",
 
-    // Settings - System Section
-    m.insert(Key::SettingsSystemTitle, "系统设置");
-    m.insert(Key::SettingsAudioDevice, "音频输出设备");
-    m.insert(Key::SettingsAudioBuffer, "音频缓冲区");
-    m.insert(Key::SettingsAudioBufferDesc, "较大的缓冲区可减少音频卡顿");
-    m.insert(Key::SettingsDefaultDevice, "默认设备");
+        // Settings - Network Section
+        Key::SettingsNetworkTitle => "网络设置",
+        Key::SettingsTabNetwork => "网络",
+        Key::SettingsOverseasCompatibility => "海外访问兼容",
+        Key::SettingsOverseasCompatibilityDesc => {
+            "尝试解决网易云在海外或部分地区的访问限制，开启后对后续请求生效"
+        }
+        Key::SettingsProxyType => "代理类型",
+        Key::SettingsProxyHost => "代理地址",
+        Key::SettingsProxyPort => "代理端口",
+        Key::SettingsProxyUsername => "用户名",
+        Key::SettingsProxyPassword => "密码",
+        Key::SettingsProxyNone => "无代理",
+        Key::SettingsProxySystem => "系统代理",
 
-    // Settings - Network Section
-    m.insert(Key::SettingsNetworkTitle, "网络设置");
-    m.insert(Key::SettingsTabNetwork, "网络");
-    m.insert(Key::SettingsOverseasCompatibility, "海外访问兼容");
-    m.insert(
-        Key::SettingsOverseasCompatibilityDesc,
-        "尝试解决网易云在海外或部分地区的访问限制，开启后对后续请求生效",
-    );
-    m.insert(Key::SettingsProxyType, "代理类型");
-    m.insert(Key::SettingsProxyHost, "代理地址");
-    m.insert(Key::SettingsProxyPort, "代理端口");
-    m.insert(Key::SettingsProxyUsername, "用户名");
-    m.insert(Key::SettingsProxyPassword, "密码");
-    m.insert(Key::SettingsProxyNone, "无代理");
-    m.insert(Key::SettingsProxySystem, "系统代理");
+        // Settings - Storage Section
+        Key::SettingsStorageTitle => "存储设置",
+        Key::SettingsCacheLocation => "缓存位置",
+        Key::SettingsCacheSize => "当前缓存大小",
+        Key::SettingsMaxCache => "最大缓存占用",
+        Key::SettingsClearCache => "清除缓存",
+        Key::SettingsClearCacheDesc => "删除所有缓存的音频文件",
+        Key::SettingsClearButton => "清除",
+        Key::SettingsDiscordRichPresence => "Discord Rich Presence",
+        Key::SettingsDiscordRichPresenceDesc => "在 Discord 上显示当前播放状态",
 
-    // Settings - Storage Section
-    m.insert(Key::SettingsStorageTitle, "存储设置");
-    m.insert(Key::SettingsCacheLocation, "缓存位置");
-    m.insert(Key::SettingsCacheSize, "当前缓存大小");
-    m.insert(Key::SettingsMaxCache, "最大缓存占用");
-    m.insert(Key::SettingsClearCache, "清除缓存");
-    m.insert(Key::SettingsClearCacheDesc, "删除所有缓存的音频文件");
-    m.insert(Key::SettingsClearButton, "清除");
-    m.insert(Key::SettingsDiscordRichPresence, "Discord Rich Presence");
-    m.insert(
-        Key::SettingsDiscordRichPresenceDesc,
-        "在 Discord 上显示当前播放状态",
-    );
+        // Settings - Shortcuts Section
+        Key::SettingsShortcutsTitle => "快捷键设置",
+        Key::SettingsShortcutsPlayback => "播放控制",
+        Key::SettingsShortcutsNavigation => "导航",
+        Key::SettingsShortcutsUI => "界面",
+        Key::SettingsShortcutsGeneral => "通用",
+        Key::SettingsShortcutFunction => "功能",
+        Key::SettingsShortcutLocal => "快捷键",
+        Key::SettingsShortcutGlobal => "全局快捷键",
+        Key::SettingsShortcutRecording => "请按快捷键...",
+        Key::SettingsGlobalShortcutError => "无法更新全局快捷键",
 
-    // Settings - Shortcuts Section
-    m.insert(Key::SettingsShortcutsTitle, "快捷键设置");
-    m.insert(Key::SettingsShortcutsPlayback, "播放控制");
-    m.insert(Key::SettingsShortcutsNavigation, "导航");
-    m.insert(Key::SettingsShortcutsUI, "界面");
-    m.insert(Key::SettingsShortcutsGeneral, "通用");
-    m.insert(Key::SettingsShortcutFunction, "功能");
-    m.insert(Key::SettingsShortcutLocal, "快捷键");
-    m.insert(Key::SettingsShortcutGlobal, "全局快捷键");
-    m.insert(Key::SettingsShortcutRecording, "请按快捷键...");
-    m.insert(Key::SettingsGlobalShortcutError, "无法更新全局快捷键");
+        // Settings - About Section
+        Key::SettingsAboutTitle => "关于",
+        Key::SettingsAppName => "应用名称",
+        Key::SettingsVersion => "版本",
+        Key::SettingsDeveloper => "开发者",
+        Key::SettingsDescription => "使用 Rust 和 Iced 构建的现代音乐播放器",
 
-    // Settings - About Section
-    m.insert(Key::SettingsAboutTitle, "关于");
-    m.insert(Key::SettingsAppName, "应用名称");
-    m.insert(Key::SettingsVersion, "版本");
-    m.insert(Key::SettingsDeveloper, "开发者");
-    m.insert(
-        Key::SettingsDescription,
-        "一个基于 Rust 的现代化本地音乐播放器",
-    );
+        // Shortcut Actions
+        Key::ActionPlayPause => "播放/暂停",
+        Key::ActionNextTrack => "下一首",
+        Key::ActionPrevTrack => "上一首",
+        Key::ActionVolumeUp => "增加音量",
+        Key::ActionVolumeDown => "减少音量",
+        Key::ActionVolumeMute => "静音",
+        Key::ActionSeekForward => "快进",
+        Key::ActionSeekBackward => "快退",
+        Key::ActionGoHome => "返回首页",
+        Key::ActionGoSearch => "搜索",
+        Key::ActionGoQueue => "播放列表",
+        Key::ActionGoSettings => "设置",
+        Key::ActionToggleQueue => "显示/隐藏播放列表",
+        Key::ActionToggleSidebar => "显示/隐藏侧边栏",
+        Key::ActionToggleFullscreen => "全屏",
+        Key::ActionEscape => "取消/关闭",
+        Key::ActionDelete => "删除",
+        Key::ActionSelectAll => "全选",
 
-    // Shortcut Actions
-    m.insert(Key::ActionPlayPause, "播放/暂停");
-    m.insert(Key::ActionNextTrack, "下一首");
-    m.insert(Key::ActionPrevTrack, "上一首");
-    m.insert(Key::ActionVolumeUp, "增加音量");
-    m.insert(Key::ActionVolumeDown, "减少音量");
-    m.insert(Key::ActionVolumeMute, "静音");
-    m.insert(Key::ActionSeekForward, "快进");
-    m.insert(Key::ActionSeekBackward, "快退");
-    m.insert(Key::ActionGoHome, "返回首页");
-    m.insert(Key::ActionGoSearch, "搜索");
-    m.insert(Key::ActionGoQueue, "播放列表");
-    m.insert(Key::ActionGoSettings, "设置");
-    m.insert(Key::ActionToggleQueue, "显示/隐藏播放列表");
-    m.insert(Key::ActionToggleSidebar, "显示/隐藏侧边栏");
-    m.insert(Key::ActionToggleFullscreen, "全屏");
-    m.insert(Key::ActionEscape, "取消/关闭");
-    m.insert(Key::ActionDelete, "删除");
-    m.insert(Key::ActionSelectAll, "全选");
+        // Playlist Page
+        Key::PlaylistTypeLabel => "歌单",
+        Key::AlbumTypeLabel => "专辑",
+        Key::UserTypeLabel => "用户",
+        Key::ArtistTypeLabel => "歌手",
+        Key::PlaylistPlayAll => "播放全部",
+        Key::PlaylistSubscribe => "收藏",
+        Key::PlaylistUnsubscribe => "取消收藏",
+        Key::PlaylistDownload => "下载",
+        Key::PlaylistHeaderNumber => "#",
+        Key::PlaylistHeaderTitle => "标题",
+        Key::PlaylistHeaderAlbum => "专辑",
+        Key::PlaylistHeaderAddedDate => "添加日期",
 
-    // Playlist Page
-    m.insert(Key::PlaylistTypeLabel, "歌单");
-    m.insert(Key::AlbumTypeLabel, "专辑");
-    m.insert(Key::UserTypeLabel, "用户");
-    m.insert(Key::ArtistTypeLabel, "歌手");
-    m.insert(Key::PlaylistLikes, "{} 次点赞");
-    m.insert(Key::PlaylistSongCount, "{} 首歌曲");
-    m.insert(Key::PlaylistPlayAll, "播放全部");
-    m.insert(Key::PlaylistSubscribe, "收藏");
-    m.insert(Key::PlaylistUnsubscribe, "取消收藏");
-    m.insert(Key::PlaylistDownload, "下载");
-    m.insert(Key::PlaylistHeaderNumber, "#");
-    m.insert(Key::PlaylistHeaderTitle, "标题");
-    m.insert(Key::PlaylistHeaderAlbum, "专辑");
-    m.insert(Key::PlaylistHeaderAddedDate, "添加日期");
+        // Discover Page
+        Key::DiscoverRecommended => "推荐歌单",
+        Key::DiscoverHot => "热门歌单",
+        Key::DiscoverOfficialPicks => "官方精选",
+        Key::DiscoverSeeAll => "查看全部",
+        Key::DiscoverDailyRecommend => "每日推荐",
+        Key::DiscoverDailyRecommendDesc => "根据你的口味生成，每天6:00更新",
+        Key::DiscoverDailyRecommendCreator => "网易云音乐",
+        Key::DiscoverPrivateRadar => "私人雷达",
+        Key::DiscoverPrivateRadarDesc => "捕捉你的近期音乐偏好",
+        Key::DiscoverPersonalFm => "私人 FM",
+        Key::DiscoverPersonalFmDesc => "即刻播放为你挑选的音乐",
+        Key::DiscoverLoadFailed => "无法加载每日推荐",
+        Key::DiscoverPlaylistLoadFailed => "无法加载歌单",
 
-    // Discover Page
-    m.insert(Key::DiscoverRecommended, "推荐歌单");
-    m.insert(Key::DiscoverHot, "热门歌单");
-    m.insert(Key::DiscoverOfficialPicks, "官方精选");
-    m.insert(Key::DiscoverSeeAll, "查看全部");
-    m.insert(Key::DiscoverDailyRecommend, "每日推荐");
-    m.insert(
-        Key::DiscoverDailyRecommendDesc,
-        "根据你的口味生成，每天6:00更新",
-    );
-    m.insert(Key::DiscoverDailyRecommendCreator, "网易云音乐");
-    m.insert(Key::DiscoverPrivateRadar, "私人雷达");
-    m.insert(Key::DiscoverPrivateRadarDesc, "捕捉你的近期音乐偏好");
-    m.insert(Key::DiscoverPersonalFm, "私人 FM");
-    m.insert(Key::DiscoverPersonalFmDesc, "即刻播放为你挑选的音乐");
-    m.insert(Key::DiscoverLoadFailed, "无法加载每日推荐");
-    m.insert(Key::DiscoverPlaylistLoadFailed, "无法加载歌单");
+        // Common UI
+        Key::Loading => "加载中...",
+        Key::Cancel => "取消",
+        Key::Save => "保存",
+        Key::Delete => "删除",
+        Key::Refresh => "刷新",
 
-    // Common UI
-    m.insert(Key::Loading, "加载中...");
-    m.insert(Key::Cancel, "取消");
-    m.insert(Key::Save, "保存");
-    m.insert(Key::Delete, "删除");
-    m.insert(Key::Refresh, "刷新");
+        // Lyrics Page
+        Key::LyricsNoLyrics => "暂无歌词",
+        Key::LyricsPureMusic => "纯音乐，请欣赏",
 
-    // Lyrics Page
-    m.insert(Key::LyricsNoLyrics, "暂无歌词");
-    m.insert(Key::LyricsPureMusic, "纯音乐，请欣赏");
+        // Artist/User detail pages
+        Key::ArtistPopularWorks => "热门作品",
+        Key::ArtistTopSongs => "热门单曲",
+        Key::ArtistAlbums => "专辑",
+        Key::ArtistNoAlbums => "暂无专辑数据",
 
-    // Artist/User detail pages
-    m.insert(Key::ArtistPopularWorks, "热门作品");
-    m.insert(Key::ArtistTopSongs, "热门单曲");
-    m.insert(Key::ArtistAlbums, "专辑");
-    m.insert(Key::ArtistNoAlbums, "暂无专辑数据");
+        // Audio Engine
+        Key::AudioEngineEqualizerDisabled => "均衡器已关闭",
+        Key::AudioEngineSpectrum => "频谱",
 
-    // Audio Engine
-    m.insert(Key::AudioEngineEqualizerDisabled, "均衡器已关闭");
-    m.insert(Key::AudioEngineSpectrum, "频谱");
+        // Queue Panel
+        Key::QueueTitle => "播放列表",
+        Key::QueueEmpty => "播放列表为空",
 
-    // Queue Panel
-    m.insert(Key::QueueTitle, "播放列表");
-    m.insert(Key::QueueSongCount, "{} 首");
-    m.insert(Key::QueueEmpty, "播放列表为空");
+        // Playlist View
+        Key::PlaylistNoSongs => "暂无歌曲",
+        Key::ExpandDescription => "展开 ▼",
+        Key::CollapseDescription => "收起 ▲",
 
-    // Playlist View
-    m.insert(Key::PlaylistNoSongs, "暂无歌曲");
-    m.insert(Key::ExpandDescription, "展开 ▼");
-    m.insert(Key::CollapseDescription, "收起 ▲");
+        // Login Popup
+        Key::LoginScanQr => "扫码登录",
+        Key::LoginGeneratingQr => "生成二维码中...",
+        Key::LoginRefreshQr => "刷新二维码",
+        Key::LoginLoggedIn => "已登录",
+        Key::LoginLogout => "退出登录",
 
-    // Login Popup
-    m.insert(Key::LoginScanQr, "扫码登录");
-    m.insert(Key::LoginGeneratingQr, "生成二维码中...");
-    m.insert(Key::LoginRefreshQr, "刷新二维码");
-    m.insert(Key::LoginLoggedIn, "已登录");
-    m.insert(Key::LoginLogout, "退出登录");
+        // Delete Playlist Dialog
+        Key::DeletePlaylistTitle => "删除歌单",
+        Key::DeletePlaylistConfirm => "确定要删除这个歌单吗？",
 
-    // Delete Playlist Dialog
-    m.insert(Key::DeletePlaylistTitle, "删除歌单");
-    m.insert(Key::DeletePlaylistConfirm, "确定要删除这个歌单吗？");
+        // Edit Playlist Dialog
+        Key::EditPlaylistTitle => "编辑歌单",
+        Key::EditPlaylistChangeCover => "更换封面",
+        Key::EditPlaylistName => "歌单名称",
+        Key::EditPlaylistNamePlaceholder => "输入歌单名称...",
+        Key::EditPlaylistDesc => "歌单描述",
+        Key::EditPlaylistDescPlaceholder => "输入歌单描述（可选）...",
+        Key::EditPlaylistWatchLibrary => "持续监听本地媒体库",
+        Key::EditPlaylistWatchLibraryDesc => "监听下面这个文件夹的变化，并自动同步到这个本地歌单。",
 
-    // Edit Playlist Dialog
-    m.insert(Key::EditPlaylistTitle, "编辑歌单");
-    m.insert(Key::EditPlaylistChangeCover, "更换封面");
-    m.insert(Key::EditPlaylistName, "歌单名称");
-    m.insert(Key::EditPlaylistNamePlaceholder, "输入歌单名称...");
-    m.insert(Key::EditPlaylistDesc, "歌单描述");
-    m.insert(Key::EditPlaylistDescPlaceholder, "输入歌单描述（可选）...");
-    m.insert(Key::EditPlaylistWatchLibrary, "持续监听本地媒体库");
-    m.insert(
-        Key::EditPlaylistWatchLibraryDesc,
-        "监听下面这个文件夹的变化，并自动同步到这个本地歌单。",
-    );
+        // Exit Dialog
+        Key::ExitDialogTitle => "退出应用",
+        Key::ExitDialogMessage => "你想要关闭应用还是最小化到系统托盘？",
+        Key::ExitDialogExit => "退出",
+        Key::ExitDialogMinimize => "最小化到托盘",
 
-    // Exit Dialog
-    m.insert(Key::ExitDialogTitle, "退出应用");
-    m.insert(
-        Key::ExitDialogMessage,
-        "你想要关闭应用还是最小化到系统托盘？",
-    );
-    m.insert(Key::ExitDialogExit, "退出");
-    m.insert(Key::ExitDialogMinimize, "最小化到托盘");
+        // 系统托盘
+        Key::TrayPlay => "播放",
+        Key::TrayPause => "暂停",
+        Key::TrayPrevious => "上一首",
+        Key::TrayNext => "下一首",
+        Key::TrayFavorite => "收藏",
+        Key::TrayUnfavorite => "取消收藏",
+        Key::TrayPlayMode => "播放模式",
+        Key::TraySequential => "顺序播放",
+        Key::TrayLoopAll => "列表循环",
+        Key::TrayLoopOne => "单曲循环",
+        Key::TrayShuffle => "随机播放",
+        Key::TrayToggleWindow => "显示/隐藏 Rustle",
+        Key::TrayQuit => "退出 Rustle",
+        Key::TrayNotPlaying => "未在播放",
+        Key::TrayUnavailable => "系统托盘当前不可用，Rustle 将保持窗口可见。",
 
-    // 系统托盘
-    m.insert(Key::TrayPlay, "播放");
-    m.insert(Key::TrayPause, "暂停");
-    m.insert(Key::TrayPrevious, "上一首");
-    m.insert(Key::TrayNext, "下一首");
-    m.insert(Key::TrayFavorite, "收藏");
-    m.insert(Key::TrayUnfavorite, "取消收藏");
-    m.insert(Key::TrayPlayMode, "播放模式");
-    m.insert(Key::TraySequential, "顺序播放");
-    m.insert(Key::TrayLoopAll, "列表循环");
-    m.insert(Key::TrayLoopOne, "单曲循环");
-    m.insert(Key::TrayShuffle, "随机播放");
-    m.insert(Key::TrayToggleWindow, "显示/隐藏 Rustle");
-    m.insert(Key::TrayQuit, "退出 Rustle");
-    m.insert(Key::TrayNotPlaying, "未在播放");
-    m.insert(
-        Key::TrayUnavailable,
-        "系统托盘当前不可用，Rustle 将保持窗口可见。",
-    );
+        Key::TrayRecovering => "系统托盘正在恢复，请稍后再试。Rustle 将保持窗口可见。",
 
-    m.insert(
-        Key::TrayRecovering,
-        "系统托盘正在恢复，请稍后再试。Rustle 将保持窗口可见。",
-    );
+        // Context Menu
+        Key::ContextMenuEditTags => "编辑标签",
 
-    // Context Menu
-    m.insert(Key::ContextMenuEditTags, "编辑标签");
+        // Song Info Dialog
+        Key::SongInfoTitle => "歌曲信息",
+        Key::SongInfoBasicSection => "基本信息",
+        Key::SongInfoDetailSection => "详细信息",
+        Key::SongInfoFileSection => "文件信息",
+        Key::SongInfoStatsSection => "统计信息",
+        Key::SongInfoTrackNumber => "曲目号",
+        Key::SongInfoYear => "年份",
+        Key::SongInfoGenre => "流派",
+        Key::SongInfoDuration => "时长",
+        Key::SongInfoFormat => "格式",
+        Key::SongInfoFilePath => "文件路径",
+        Key::SongInfoFileSize => "文件大小",
+        Key::SongInfoPlayCount => "播放次数",
+        Key::SongInfoLastPlayed => "最后播放",
+        Key::SongInfoEditButton => "编辑标签",
+        Key::SongInfoCloseButton => "关闭",
 
-    // Song Info Dialog
-    m.insert(Key::SongInfoTitle, "歌曲信息");
-    m.insert(Key::SongInfoBasicSection, "基本信息");
-    m.insert(Key::SongInfoDetailSection, "详细信息");
-    m.insert(Key::SongInfoFileSection, "文件信息");
-    m.insert(Key::SongInfoStatsSection, "统计信息");
-    m.insert(Key::SongInfoTrackNumber, "曲目号");
-    m.insert(Key::SongInfoYear, "年份");
-    m.insert(Key::SongInfoGenre, "流派");
-    m.insert(Key::SongInfoDuration, "时长");
-    m.insert(Key::SongInfoFormat, "格式");
-    m.insert(Key::SongInfoFilePath, "文件路径");
-    m.insert(Key::SongInfoFileSize, "文件大小");
-    m.insert(Key::SongInfoPlayCount, "播放次数");
-    m.insert(Key::SongInfoLastPlayed, "最后播放");
-    m.insert(Key::SongInfoEditButton, "编辑标签");
-    m.insert(Key::SongInfoCloseButton, "关闭");
+        // Song Edit Dialog
+        Key::SongEditTitle => "编辑歌曲标签",
+        Key::SongEditLabelTitle => "标题",
+        Key::SongEditLabelArtist => "艺人",
+        Key::SongEditLabelAlbum => "专辑",
+        Key::SongEditCoverReplace => "替换封面",
+        Key::SongEditCancel => "取消",
+        Key::SongEditSave => "保存",
+        Key::SongEditSaved => "标签已保存",
+        Key::SongEditFailed => "保存失败",
+        Key::SongAddedToPlaylist => "已添加到歌单",
 
-    // Song Edit Dialog
-    m.insert(Key::SongEditTitle, "编辑歌曲标签");
-    m.insert(Key::SongEditLabelTitle, "标题");
-    m.insert(Key::SongEditLabelArtist, "艺人");
-    m.insert(Key::SongEditLabelAlbum, "专辑");
-    m.insert(Key::SongEditCoverReplace, "替换封面");
-    m.insert(Key::SongEditCancel, "取消");
-    m.insert(Key::SongEditSave, "保存");
-    m.insert(Key::SongEditSaved, "标签已保存");
-    m.insert(Key::SongEditFailed, "保存失败");
-    m.insert(Key::SongAddedToPlaylist, "已添加到歌单");
+        // Context Menu Items
+        Key::ContextMenuPlayNow => "立即播放",
+        Key::ContextMenuPlayNext => "下一首播放",
+        Key::ContextMenuAddFavorites => "收藏到喜欢",
+        Key::ContextMenuRemoveFavorites => "取消喜欢",
+        Key::ContextMenuAddPlaylist => "添加到歌单...",
+        Key::ContextMenuViewArtist => "查看歌手",
+        Key::ContextMenuViewAlbum => "查看专辑",
+        Key::ContextMenuShowInFolder => "在文件夹中显示",
+        Key::ContextMenuRemoveFromList => "从列表中移除",
+        Key::ContextMenuDownload => "下载",
 
-    // Context Menu Items
-    m.insert(Key::ContextMenuPlayNow, "立即播放");
-    m.insert(Key::ContextMenuPlayNext, "下一首播放");
-    m.insert(Key::ContextMenuAddFavorites, "收藏到喜欢");
-    m.insert(Key::ContextMenuRemoveFavorites, "取消喜欢");
-    m.insert(Key::ContextMenuAddPlaylist, "添加到歌单...");
-    m.insert(Key::ContextMenuViewArtist, "查看歌手");
-    m.insert(Key::ContextMenuViewAlbum, "查看专辑");
-    m.insert(Key::ContextMenuShowInFolder, "在文件夹中显示");
-    m.insert(Key::ContextMenuRemoveFromList, "从列表中移除");
-    m.insert(Key::ContextMenuDownload, "下载");
+        // Playlist Picker
+        Key::PlaylistPickerTitle => "选择歌单",
+        Key::PlaylistPickerConfirm => "确定",
+        Key::PlaylistPickerCancel => "取消",
 
-    // Playlist Picker
-    m.insert(Key::PlaylistPickerTitle, "选择歌单");
-    m.insert(Key::PlaylistPickerConfirm, "确定");
-    m.insert(Key::PlaylistPickerCancel, "取消");
+        // Navigation
+        Key::NavDownloads => "下载",
 
-    // Navigation
-    m.insert(Key::NavDownloads, "下载");
+        // Download
+        Key::DownloadPanelTitle => "下载管理",
+        Key::DownloadActive => "下载中",
+        Key::DownloadCompleted => "已完成",
+        Key::DownloadPending => "等待中",
+        Key::DownloadNoActive => "没有正在下载的任务",
+        Key::DownloadNoCompleted => "暂无已下载的文件",
+        Key::DownloadNoFailed => "暂无失败的任务",
+        Key::DownloadSpeed => "速度",
+        Key::DownloadCancel => "取消",
+        Key::DownloadRetry => "重试",
+        Key::DownloadQueued => "已加入下载队列",
+        Key::DownloadFailed => "下载失败",
 
-    // Download
-    m.insert(Key::DownloadPanelTitle, "下载管理");
-    m.insert(Key::DownloadActive, "下载中");
-    m.insert(Key::DownloadCompleted, "已完成");
-    m.insert(Key::DownloadPending, "等待中");
-    m.insert(Key::DownloadNoActive, "没有正在下载的任务");
-    m.insert(Key::DownloadNoCompleted, "暂无已下载的文件");
-    m.insert(Key::DownloadNoFailed, "暂无失败的任务");
-    m.insert(Key::DownloadSpeed, "速度");
-    m.insert(Key::DownloadCancel, "取消");
-    m.insert(Key::DownloadRetry, "重试");
-    m.insert(Key::DownloadQueued, "已加入下载队列");
-    m.insert(Key::DownloadFailed, "下载失败");
+        // Download Playlist Dialog
+        Key::DownloadPlaylistTitle => "下载歌单",
+        Key::DownloadPlaylistConfirmBtn => "下载",
 
-    // Download Playlist Dialog
-    m.insert(Key::DownloadPlaylistTitle, "下载歌单");
-    m.insert(
-        Key::DownloadPlaylistConfirm,
-        "确定要下载歌单「{name}」中的 {count} 首歌曲吗？",
-    );
-    m.insert(Key::DownloadPlaylistConfirmBtn, "下载");
+        // Settings - Download
+        Key::SettingsDownloadLocation => "下载位置",
+        Key::SettingsDownloadQuality => "下载音质",
+        Key::SettingsDownloadLocationDesc => "下载的歌曲将保存在此目录",
+        Key::SettingsDownloadChange => "修改",
 
-    // Settings - Download
-    m.insert(Key::SettingsDownloadLocation, "下载位置");
-    m.insert(Key::SettingsDownloadQuality, "下载音质");
-    m.insert(
-        Key::SettingsDownloadLocationDesc,
-        "下载的歌曲将保存在此目录",
-    );
-    m.insert(Key::SettingsDownloadChange, "修改");
-
-    m
-});
-
-pub fn translations() -> &'static HashMap<Key, &'static str> {
-    &TRANSLATIONS
+        Key::DownloadSubtitle => "管理你的本地离线音乐库",
+        Key::SearchFailed => "搜索失败，请重试",
+        Key::PreviousPage => "上一页",
+        Key::PageNumber => "页码",
+        Key::JumpToPage => "跳转",
+        Key::NextPage => "下一页",
+        Key::Searching => "搜索中...",
+        Key::SearchPrompt => "输入关键词开始搜索",
+        Key::SearchSuggestions => "搜索建议",
+        Key::FindingSuggestions => "正在查找…",
+        Key::NoSuggestions => "暂无建议，按 Enter 搜索全部结果",
+        Key::LoginInstructions => "请使用网易云音乐App扫码",
+        Key::RememberChoice => "记住我的选择",
+        Key::UnknownTitle => "未知歌曲",
+        Key::UnknownAlbum => "未知专辑",
+        Key::UnknownPlaylist => "未知歌单",
+        Key::UnknownArtist => "未知艺术家",
+        Key::Local => "本地",
+        Key::Cached => "缓存",
+        Key::Online => "在线",
+        Key::FmModeLocked => "私人FM模式下无法更改播放模式",
+        Key::Podcast => "播客",
+        Key::Decay => "衰减",
+        Key::Preamp => "前置增益",
+        Key::Enabled => "开启",
+        Key::Disabled => "关闭",
+        Key::NoSong => "当前没有播放歌曲",
+        Key::SelectSong => "选择一首歌曲播放",
+        Key::ChooseMusicFolder => "选择音乐文件夹",
+        Key::JustNow => "刚刚",
+        Key::DownloadRemoved => "已删除下载记录",
+        Key::LoginRequired => "未登录网易云账号",
+        Key::NoDownloads => "无可下载的歌曲",
+        Key::CannotOpenFiles => "无法打开所选文件：格式不受支持或文件不可读",
+        Key::ImportComplete => "导入完成",
+        Key::WaitForImport => "请等待当前导入完成",
+        Key::LibraryStarting => "媒体库正在初始化，请稍后再试",
+        Key::ImportedPlaylist => "导入的歌单",
+        Key::WatcherFailed => "本地媒体库监听启动失败",
+        Key::Scanning => "扫描中...",
+        Key::NoAudio => "导入失败：未找到任何音频文件",
+        Key::ImportCancelled => "导入已取消",
+        Key::Cancelling => "正在取消...",
+        Key::SongsNotReady => "当前页面的歌曲数据尚未就绪，请稍后重试",
+        Key::LoadingPodcast => "加载播客…",
+        Key::LoadingEpisodes => "正在加载节目…",
+        Key::PodcastLogin => "请先登录再查看播客",
+        Key::PodcastFailed => "播客详情加载失败，请重新打开重试",
+        Key::PodcastMismatch => "播客详情不匹配，请重新打开重试",
+        Key::DuplicateEpisodes => "接口重复返回已有节目，请重新打开重试",
+        Key::IncompleteEpisodes => "节目列表未完整返回，请重新打开重试",
+        Key::PlaylistDeleted => "歌单已删除",
+        Key::UnknownSong => "无法识别这首歌曲，请刷新页面后重试",
+        Key::SeekUnsupported => "该格式不支持拖动进度条",
+        Key::UnsupportedAudio => "不支持的音频格式",
+        Key::RangeUnsupported => "音频源不支持 Range 流式播放",
+        Key::NetworkReadError => "网络读取出错",
+        Key::MissingFile => "文件不存在",
+        Key::FileReadError => "文件读取出错",
+        Key::Reloading => "预加载已失效，正在重新加载",
+        Key::AlbumFailed => "加载专辑失败",
+        Key::ArtistFailed => "加载歌手失败",
+        Key::CloudUser => "网易云用户",
+        Key::UserFailed => "加载用户失败",
+        Key::QrFailed => "生成二维码失败",
+        Key::QrWaiting => "等待扫码...",
+        Key::QrScanned => "已扫码，请在App中确认登录",
+        Key::QrRefresh => "二维码已过期，请刷新",
+        Key::QrExpired => "二维码已过期",
+        Key::LoginSuccess => "登录成功！",
+        Key::LoggedOut => "已退出登录",
+        Key::LogoutSaveFailed => "已退出登录，但本地会话状态保存失败",
+        Key::OperationFailed => "操作失败",
+        Key::NoPlayableSongs => "没有可播放的歌曲",
+        Key::ArtistNotFound => "未找到对应歌手",
+        Key::Musician => "网易云音乐人",
+        Key::Subscribed => "已收藏歌单",
+        Key::Unsubscribed => "已取消收藏",
+        Key::RemovedFromPlaylist => "已从歌单中删除",
+        Key::AddedNext => "已添加到下一首",
+        Key::OnlineFavoritesOnly => "仅支持收藏在线歌曲",
+        Key::MissingArtist => "无法找到歌手信息",
+        Key::MissingAlbum => "无法找到专辑信息",
+        Key::RemovedFromList => "已从列表移除",
+        Key::NotInQueue => "歌曲不在播放列表中",
+        Key::FileMoved => "无法找到文件，可能已被移动或清理",
+        Key::CannotReveal => "无法在文件管理器中定位文件",
+        Key::CannotOpenFolder => "打开文件位置失败",
+        Key::SongNotFound => "歌曲未找到",
+        Key::ReadSongFailed => "读取歌曲信息失败",
+        Key::SaveSongFailed => "保存歌曲信息失败",
+        Key::SpectrumBars => "柱状",
+        Key::SpectrumLine => "曲线",
+        Key::Lossless => "SQ (无损)",
+        Key::JvEffect => "高清臻音",
+        Key::Sky => "沉浸环绕声",
+        Key::Dolby => "杜比全景声",
+        Key::JyMaster => "超清母带",
+        Key::Flat => "平坦",
+        Key::Pop => "流行",
+        Key::Rock => "摇滚",
+        Key::Jazz => "爵士",
+        Key::Classical => "古典",
+        Key::Electronic => "电子",
+        Key::HipHop => "嘻哈",
+        Key::Acoustic => "原声",
+        Key::BassBoost => "低音增强",
+        Key::TrebleBoost => "高音增强",
+        Key::Vocal => "人声",
+        Key::Custom => "自定义",
+        Key::Corrupted => "文件无法读取或已损坏",
+        Key::NotAudioFile => "不是支持的音频文件",
+        Key::EmptyFile => "空文件",
+        Key::QualityHd => "臻音",
+        Key::QualitySurround => "环绕声",
+        Key::QualityMaster => "母带",
+        Key::Free => "免费",
+        Key::Purchase => "EP/购买",
+        Key::HighQualityVip => "高音质 VIP",
+        Key::Unavailable => "不可用",
+        Key::LoginFailed => "登录失败",
+        Key::RateLimited => "音乐服务请求过于频繁，请稍后重试",
+        Key::NoPlaybackUrl => "未获取到可用的音频播放地址",
+        Key::OperationCancelled => "操作已取消",
+        Key::RequestFailed => "网络请求失败",
+        Key::TimedOut => "请求超时",
+        Key::InvalidResponse => "服务返回了无效响应",
+        Key::Rejected => "服务拒绝了请求",
+        Key::AlreadyAdded => "歌曲已在此歌单中",
+        Key::InvalidSongNumbers => "曲序须为正整数，年份须在 1 到 9999 之间，也可留空。",
+        Key::InvalidPort => "请输入 1 到 65535 之间的端口号",
+        Key::SettingsSaveFailed => "设置保存失败",
+        Key::AlreadyQueued => "已在下载队列中或已下载",
+        Key::LyricsFailed => "歌词加载失败",
+        Key::StorageError => "存储操作失败",
+        Key::MediaError => "媒体操作失败",
+        Key::AudioError => "音频操作失败",
+        Key::PlatformError => "系统操作失败",
+        Key::DeviceUnavailable => "音频设备不可用",
+        Key::PermissionDenied => "权限不足",
+        Key::InsufficientSpace => "磁盘空间不足",
+        Key::DownloadTimeout => "下载超时",
+        Key::DownloadRequestFailed => "下载请求失败",
+        Key::DownloadWriteDenied => "Rustle 无法写入下载文件夹",
+        Key::DownloadSaveFailed => "Rustle 无法保存下载的文件",
+        Key::DownloadInvalid => "下载的音频文件无效",
+        Key::ControlUnavailable => "播放控制不可用",
+        Key::DecodeFailed => "音频解码失败",
+        Key::SourceUnavailable => "音频源不可用",
+    }
 }

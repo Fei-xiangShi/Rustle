@@ -24,6 +24,7 @@ impl App {
     pub fn is_viewing_playlist(&self, playlist_id: i64) -> bool {
         if let Some(current) = &self.ui.playlist_page.current {
             current.id == playlist_id
+                && !matches!(self.ui.playlist_page.load_state, PlaylistLoadState::Idle)
         } else {
             false
         }
@@ -74,16 +75,16 @@ pub fn convert_ncm_tracks_to_views_with_offset(
                     artist: meta.artist.clone(),
                     album: meta.album.clone(),
                     duration: meta.duration_display(),
-                    added_date: String::new(),
+                    added_date: None,
                     source,
                 },
             );
-            item.quality_label = track
+            item.quality = track
                 .quality_options
                 .iter()
                 .max_by_key(|option| option.level.priority())
-                .map(|option| option.level.short_name().to_string());
-            item.availability_label = track.availability.label().to_string();
+                .map(|option| option.level);
+            item.availability = track.availability.clone();
             item
         })
         .collect()
