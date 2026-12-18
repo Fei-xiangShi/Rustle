@@ -19,7 +19,7 @@ optdepends=(
 )
 options=('!strip')
 source=(
-    "$pkgname-$pkgver.AppImage::$url/releases/download/v$pkgver/rustle-linux-x86_64.AppImage"
+    "$pkgname-$pkgver.AppImage::$url/releases/download/v$pkgver/rustle-x86_64.AppImage"
 )
 sha256sums=(
     'SKIP'

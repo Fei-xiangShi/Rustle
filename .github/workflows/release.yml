@@ -85,27 +85,49 @@ jobs:
     name: Linux x86_64 AppImage
     needs: release-preflight
     runs-on: ubuntu-latest
+    container: ubuntu:22.04
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
+      - name: Install build and packaging dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            build-essential bzip2 ca-certificates clang cmake curl file git meson pkg-config python3 \
+            imagemagick libasound2-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev patchelf dbus-x11 xvfb xauth xdotool \
+            fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
+
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Set up Rust
-        run: rustup show
-
-      - name: Install build and packaging dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y imagemagick libasound2-dev libpipewire-0.3-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config patchelf dbus-x11 xvfb xauth xdotool libgl1-mesa-dri mesa-vulkan-drivers
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" show
+
+      - name: Build PipeWire with newer SPA headers on glibc 2.35
+        working-directory: /tmp
+        run: |
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/p/pipewire/pipewire_0.3.65.orig.tar.bz2 -o pipewire.tar.bz2
+          echo 'c78c95cdff2774418f0a9468e94a1b2800761d322f13104df6501e1a0dc92558  pipewire.tar.bz2' | sha256sum -c -
+          tar xf pipewire.tar.bz2
+          meson setup build pipewire-0.3.65 --prefix=/usr --buildtype=release \
+            -Dauto_features=disabled -Dsession-managers=[] -Dtests=disabled \
+            -Dexamples=disabled -Ddbus=disabled -Dflatpak=disabled
+          meson install -C build
+          ldconfig
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-linux-x86_64-ubuntu-latest
+          shared-key: rust-linux-x86_64-jammy-pipewire-0.3.65
           cache-on-failure: false
           save-if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
 
@@ -170,13 +192,31 @@ jobs:
 
       - name: Build AppImage
         run: |
-          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir ${{ env.APP_NAME }}-linux-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir ${{ env.APP_NAME }}-x86_64.AppImage
+
+      - name: Verify packaged glibc requirements
+        run: |
+          ./${{ env.APP_NAME }}-x86_64.AppImage --appimage-extract
+          python3 - <<'PY'
+          import re, subprocess
+          from pathlib import Path
+
+          for path in Path('squashfs-root').rglob('*'):
+              if path.is_symlink() or not path.is_file():
+                  continue
+              with path.open('rb') as stream:
+                  if stream.read(4) != b'\x7fELF':
+                      continue
+              versions = subprocess.check_output(['readelf', '--version-info', path], text=True)
+              for version in re.findall(r'GLIBC_(\d+(?:\.\d+)+)', versions):
+                  if tuple(map(int, version.split('.'))) > (2, 35):
+                      raise SystemExit(f'{path} requires GLIBC_{version}, exceeding GLIBC_2.35')
+          PY
 
       - name: Smoke test packaged application
         run: |
           # Check the package without inherited library search paths.
           unset LD_LIBRARY_PATH
-          ./${{ env.APP_NAME }}-linux-x86_64.AppImage --appimage-extract
           LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" ldd squashfs-root/usr/bin/${{ env.APP_NAME }} | tee appimage-dependencies.log
           if grep -q 'not found' appimage-dependencies.log; then
             exit 1
@@ -223,7 +263,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: release-product-linux-x86_64
-          path: ${{ env.APP_NAME }}-linux-x86_64.AppImage
+          path: ${{ env.APP_NAME }}-x86_64.AppImage
           if-no-files-found: error
           retention-days: 7
 
@@ -498,7 +538,7 @@ jobs:
                   or metadata['cargo_lock_sha256'] != hashlib.sha256(Path('Cargo.lock').read_bytes()).hexdigest()):
               raise SystemExit('Release metadata does not match checkout')
           expected = {
-              'rustle-linux-x86_64.AppImage', 'rustle-macos-arm64.dmg',
+              'rustle-x86_64.AppImage', 'rustle-macos-arm64.dmg',
               'rustle-macos-x86_64.dmg', 'rustle-windows-x86_64.exe',
               f'rustle-{version}-windows-x86_64.msi',
           }
