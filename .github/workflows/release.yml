@@ -190,6 +190,15 @@ jobs:
           chmod +x linuxdeploy-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir --executable target/release/${{ env.APP_NAME }} --desktop-file packaging/linux/${{ env.APP_ID }}.desktop --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/${{ env.APP_ID }}.png --custom-apprun AppRun
 
+      - name: Bundle dynamically loaded X11 keyboard libraries
+        run: |
+          for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            install -Dm644 "/usr/lib/x86_64-linux-gnu/$library" "AppDir/usr/lib/$library"
+          done
+          for package in libxkbcommon-x11-0 libxcb-xkb1; do
+            install -Dm644 "/usr/share/doc/$package/copyright" "AppDir/usr/share/licenses/$package/copyright"
+          done
+
       - name: Download appimagetool and static runtime
         run: |
           curl --fail --location --retry 3 -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -258,7 +267,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --no-install-recommends -y \
-            ca-certificates git libasound2 libx11-xcb1 libxkbcommon-x11-0 libxi6 \
+            ca-certificates git libasound2 libx11-xcb1 libxkbcommon0 libxi6 \
             dbus-x11 xvfb xauth xdotool fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -277,6 +286,13 @@ jobs:
           chmod +x ${{ env.APP_NAME }}-x86_64.AppImage
           ./${{ env.APP_NAME }}-x86_64.AppImage --appimage-extract
           test -x squashfs-root/usr/libexec/rustle-pipewire
+          for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            test -s "squashfs-root/usr/lib/$library"
+            if ldconfig -p | grep -F "$library "; then
+              echo "Smoke test must use the bundled $library, not a system copy" >&2
+              exit 1
+            fi
+          done
           if ldconfig -p | grep 'libpipewire' || find squashfs-root -name 'libpipewire*.so*' | grep .; then
             echo 'Smoke test requires a PipeWire-free runtime and package' >&2
             exit 1
