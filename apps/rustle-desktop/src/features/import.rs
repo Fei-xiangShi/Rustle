@@ -25,15 +25,4 @@ pub use progress::{ScanHandle, ScanProgress, ScanState, SkipReason, progress_cha
 pub use scanner::{ScanConfig, ScanResult, scan_and_import, scan_audio_file};
 pub use watcher::{FolderWatcher, WatchEvent, spawn_debounced_processor, watch_channel};
 
-use std::path::Path;
-
-/// Supported audio file extensions (re-exported from utils)
-pub use crate::utils::AUDIO_EXTENSIONS;
-
-/// Check if a file extension is a supported audio format
-pub fn is_audio_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| AUDIO_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
-        .unwrap_or(false)
-}
+pub use rustle_media::scan::is_audio_file;

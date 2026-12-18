@@ -89,13 +89,7 @@ fn audio_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| {
-                super::AUDIO_EXTENSIONS
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            })
-        })
+        .filter(|path| crate::domain::formats::is_audio_file(path))
 }
 
 fn cache_id(path: &Path) -> Option<u64> {

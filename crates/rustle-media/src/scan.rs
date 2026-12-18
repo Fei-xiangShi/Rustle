@@ -13,19 +13,7 @@ use crate::metadata::{
     AudioMetadata, apply_smart_parsing, extract_metadata, extract_track_gain, resolve_track_gain,
 };
 
-pub const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "m4a", "aac", "ogg", "wav", "opus", "wma", "aiff",
-];
-
-pub fn is_audio_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            AUDIO_EXTENSIONS
-                .iter()
-                .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-        })
-}
+pub use rustle_domain::formats::is_audio_file;
 
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
@@ -144,17 +132,34 @@ pub fn scan_audio_file(
         return Err(MediaError::EmptyMedia);
     }
 
-    let mut metadata = match extract_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            tracing::debug!(error = %error, "media metadata inspection failed");
-            return if has_known_audio_header(path).unwrap_or(false) {
-                Err(MediaError::InvalidMedia)
-            } else {
-                Err(MediaError::UnsupportedFormat)
-            };
+    if !file_meta.is_file() {
+        return Err(MediaError::UnsupportedFormat);
+    }
+    let probe = rustle_decode::probe(path).map_err(|error| {
+        tracing::debug!(%error, "local audio probe failed");
+        match error {
+            rustle_decode::DecodeError::Input(error) => MediaError::io("probe", error),
+            rustle_decode::DecodeError::Fallback(_) => MediaError::UnsupportedFormat,
+            _ if has_known_audio_header(path).unwrap_or(false) => MediaError::InvalidMedia,
+            _ => MediaError::UnsupportedFormat,
         }
-    };
+    })?;
+    let mut metadata = extract_metadata(path).unwrap_or_else(|error| {
+        tracing::debug!(%error, "using filename for decodable audio without readable tags");
+        AudioMetadata {
+            format: path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase(),
+            ..Default::default()
+        }
+    });
+    if metadata.duration_secs == 0
+        && let Some(duration) = probe.duration
+    {
+        metadata.duration_secs = duration.as_secs() as i64;
+    }
     if config.smart_parsing
         && let Some(filename) = path.file_name().and_then(|name| name.to_str())
     {
@@ -209,6 +214,87 @@ mod tests {
     #[test]
     fn extension_matching_is_ascii_case_insensitive() {
         assert!(is_audio_file(Path::new("track.FLAC")));
+        assert!(is_audio_file(Path::new("track.AiF")));
+        assert!(is_audio_file(Path::new("track.OGA")));
+        assert!(!is_audio_file(Path::new("video.mp4")));
         assert!(!is_audio_file(Path::new("cover.png")));
+    }
+
+    #[test]
+    fn an_extension_and_header_do_not_prove_playability() {
+        let dir = crate::test_support::TestDir::new("invalid-audio");
+        let path = dir.0.join("broken.flac");
+        std::fs::write(&path, b"fLaCinvalid stream").unwrap();
+        assert!(matches!(
+            scan_audio_file(&path, &ScanConfig::default(), None),
+            Err(MediaError::InvalidMedia)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg with libopus and wmav2 encoders"]
+    fn local_format_matrix() {
+        let dir = crate::test_support::TestDir::new("format-matrix");
+        let config = ScanConfig {
+            analyze_loudness: false,
+            ..Default::default()
+        };
+        for (name, codec) in [
+            ("曲目 01.mp3", "libmp3lame"),
+            ("lossless.flac", "flac"),
+            ("aac.m4a", "aac"),
+            ("lossless.m4a", "alac"),
+            ("raw.aac", "aac"),
+            ("pcm.wav", "pcm_s16le"),
+            ("pcm.aiff", "pcm_s16be"),
+            ("alias.aif", "pcm_s16be"),
+            ("vorbis.ogg", "libvorbis"),
+            ("alias.oga", "libvorbis"),
+            ("opus.ogg", "libopus"),
+            ("音频 02.opus", "libopus"),
+            ("windows.wma", "wmav2"),
+        ] {
+            let path = dir.0.join(name);
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=2",
+                    "-c:a",
+                    codec,
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{name}");
+            let scan = scan_audio_file(&path, &config, None);
+            if std::env::var_os("RUSTLE_FFMPEG").is_some_and(|value| value == "0")
+                && matches!(codec, "libopus" | "wmav2")
+            {
+                assert!(scan.is_err(), "{name}");
+                assert!(rustle_decode::open(&path).is_err(), "{name}");
+                continue;
+            }
+            assert!(scan.is_ok(), "{name}: {scan:?}");
+            let probe = rustle_decode::probe(&path).unwrap();
+            let mut source = rustle_decode::open(&path).unwrap();
+            if matches!(codec, "libopus" | "wmav2") {
+                assert_eq!(probe.backend, rustle_decode::Backend::Ffmpeg);
+                assert_eq!(probe.duration, source.total_duration());
+                assert!(resolve_track_gain(&path).is_some(), "{name}");
+                assert!(
+                    source.total_duration().unwrap().as_secs_f32() > 1.8,
+                    "{name}"
+                );
+                source.try_seek(std::time::Duration::from_secs(1)).unwrap();
+            } else {
+                assert_eq!(probe.backend, rustle_decode::Backend::Native);
+            }
+            assert!(source.any(|sample| sample.abs() > 0.001), "{name}");
+        }
     }
 }

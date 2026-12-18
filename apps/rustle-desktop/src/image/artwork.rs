@@ -7,11 +7,7 @@ use std::{
 };
 
 pub fn load(path: &Path) -> Option<image::DynamicImage> {
-    if path.extension().is_some_and(|ext| {
-        crate::utils::AUDIO_EXTENSIONS
-            .iter()
-            .any(|known| ext.eq_ignore_ascii_case(known))
-    }) {
+    if crate::domain::formats::is_audio_file(path) {
         return rustle_media::cover::read_audio_cover(path).ok().flatten();
     }
     image::open(path).ok()

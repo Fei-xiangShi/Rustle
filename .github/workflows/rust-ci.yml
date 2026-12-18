@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libasound2-dev libpipewire-0.3-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+          sudo apt-get install --no-install-recommends -y ffmpeg libasound2-dev libpipewire-0.3-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 
       - name: Set up Rust
         run: rustup show
@@ -56,6 +56,13 @@ jobs:
           cargo check --locked --workspace
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --workspace --all-targets --all-features
+
+      - name: Verify local audio with and without FFmpeg
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked -p rustle-media local_format_matrix -- --ignored
+          cargo test --locked -p rustle-audio ffmpeg_pcm_reaches_native_processing_and_automix -- --ignored
+          RUSTLE_FFMPEG=0 cargo test --locked -p rustle-media local_format_matrix -- --ignored
 
       - name: Check formatting, docs and dependencies
         if: runner.os == 'Linux'

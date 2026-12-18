@@ -357,7 +357,6 @@ jobs:
                       <string>Alternate</string>
                       <key>LSItemContentTypes</key>
                       <array>
-                          <string>public.audio</string>
                           <string>public.mp3</string>
                           <string>org.xiph.flac</string>
                           <string>public.mpeg-4-audio</string>

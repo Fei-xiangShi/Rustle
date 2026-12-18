@@ -179,19 +179,15 @@ pub fn format_relative_time(locale: crate::i18n::Locale, timestamp: i64) -> Stri
 // Audio Format Detection
 // ============================================================================
 
-/// Common audio file extensions for cache lookup
-pub const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "m4a", "aac", "ogg", "wav", "opus", "wma", "aiff",
-];
-
 /// Enumerate cache formats so callers can validate every candidate instead
 /// of allowing a stale extension to hide a complete file.
 pub fn cached_audio_candidates<'a>(
     dir: &'a Path,
     stem: &'a str,
 ) -> impl Iterator<Item = PathBuf> + 'a {
-    AUDIO_EXTENSIONS
+    crate::domain::formats::LOCAL_FORMATS
         .iter()
+        .flat_map(|format| format.extensions)
         .map(move |ext| dir.join(format!("{stem}.{ext}")))
 }
 

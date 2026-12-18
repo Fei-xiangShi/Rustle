@@ -153,6 +153,7 @@ struct AtlasRow {
 
 /// SDF 纹理图集
 pub struct SdfAtlas {
+    generation: u64,
     /// GPU 纹理（RGB 格式）
     texture: wgpu::Texture,
     /// 缓存的字形信息
@@ -187,6 +188,7 @@ impl SdfAtlas {
         });
 
         Self {
+            generation: 0,
             texture,
             glyphs: HashMap::new(),
             rows: Vec::new(),
@@ -273,6 +275,9 @@ impl SdfAtlas {
     fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         let padded_width = width + ATLAS_GUTTER * 2;
         let padded_height = height + ATLAS_GUTTER * 2;
+        if padded_width > self.width || padded_height > self.height {
+            return None;
+        }
 
         // 尝试放入现有行
         for row in &mut self.rows {
@@ -303,6 +308,7 @@ impl SdfAtlas {
 
     /// 清空图集
     pub fn clear(&mut self, queue: &Queue) {
+        self.generation += 1;
         self.glyphs.clear();
         self.rows.clear();
         self.y_cursor = 0;
@@ -350,6 +356,10 @@ pub struct SdfCache {
 }
 
 impl SdfCache {
+    pub(super) fn generation(&self) -> u64 {
+        self.atlas.lock().generation
+    }
+
     /// Create with debug logging enabled
     pub fn with_debug(device: &Device, debug_logging: bool) -> Self {
         Self {
@@ -361,9 +371,12 @@ impl SdfCache {
     /// 获取或缓存字形
     ///
     /// Uses shared Swash/SDF results at 64px; geometry scales these metrics.
-    ///
-    /// 当图集空间不足时，会自动清空图集并重试。
-    pub fn get_glyph(&self, queue: &Queue, cache_key: CacheKey) -> Option<SdfGlyphInfo> {
+    pub fn get_glyph(
+        &self,
+        queue: &Queue,
+        cache_key: CacheKey,
+        reset_generation: Option<u64>,
+    ) -> Option<SdfGlyphInfo> {
         let atlas_key = base_sdf_cache_key(cache_key);
 
         // 先检查图集缓存
@@ -376,21 +389,31 @@ impl SdfCache {
 
         // Empty/missing images are retained too, so spaces never rasterize per frame.
         let bitmap = glyph_bitmap(atlas_key)?;
+        self.cache_bitmap(queue, atlas_key, &bitmap, reset_generation)
+    }
 
-        // 缓存到图集
+    fn cache_bitmap(
+        &self,
+        queue: &Queue,
+        atlas_key: CacheKey,
+        bitmap: &SdfBitmap,
+        reset_generation: Option<u64>,
+    ) -> Option<SdfGlyphInfo> {
         let mut atlas = self.atlas.lock();
 
-        // 尝试缓存，如果失败（图集满了），清空后重试
-        match atlas.cache(queue, atlas_key, &bitmap) {
+        match atlas.cache(queue, atlas_key, bitmap) {
             Some(info) => Some(info),
-            None => {
-                // 图集空间不足，清空后重试
+            None if reset_generation == Some(atlas.generation)
+                && bitmap.width + ATLAS_GUTTER * 2 <= atlas.width
+                && bitmap.height + ATLAS_GUTTER * 2 <= atlas.height =>
+            {
                 if self.debug_logging {
                     tracing::info!("[SdfCache] Atlas full, clearing and retrying...");
                 }
                 atlas.clear(queue);
-                atlas.cache(queue, atlas_key, &bitmap)
+                atlas.cache(queue, atlas_key, bitmap)
             }
+            None => None,
         }
     }
 
@@ -440,6 +463,35 @@ mod tests {
             cosmic_text::CacheKeyFlags::empty(),
         )
         .0
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local graphics adapter"]
+    async fn overflow_resets_once_and_preserves_retry_glyphs() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+        let cache = SdfCache::with_debug(&device, false);
+        {
+            let mut atlas = cache.atlas.lock();
+            atlas.width = 1 + ATLAS_GUTTER * 2;
+            atlas.height = atlas.width;
+            assert!(atlas.allocate(2, 1).is_none());
+        }
+        let bitmap = SdfBitmap {
+            data: vec![255],
+            width: 1,
+            height: 1,
+            bearing_x: 0,
+            bearing_y: 0,
+        };
+        let insert = |id, generation| cache.cache_bitmap(&queue, key(id), &bitmap, generation);
+        assert!(insert(1, Some(0)).is_some());
+        assert!(insert(2, Some(0)).is_some());
+        assert!(insert(3, Some(0)).is_none());
+        assert!(insert(1, None).is_none());
+        assert_eq!(cache.generation(), 1);
+        assert!(cache.atlas.lock().get(&key(2)).is_some());
     }
 
     #[test]

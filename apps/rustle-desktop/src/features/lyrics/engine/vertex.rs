@@ -55,22 +55,13 @@ pub struct LyricGlyphVertex {
     // === Line info (8 bytes) ===
     /// Line index (for per-line effects)
     pub line_index: u32,
-    /// Flags: bit 0 = is_active, bit 1 = emphasize, bit 2 = is_bg, bit 3 = is_duet
+    /// Flags: bit 1 = emphasize, bit 2 = is_bg, bit 3 = is_duet
     ///        bit 4 = is_translation, bit 5 = is_romanized,
     ///        bit 6 = is_last_word, bit 7 = is_non_dynamic
     pub flags: u32,
 
-    // === Visual properties (8 bytes) ===
     /// Base color (packed RGBA)
     pub color: u32,
-    /// Emphasis progress (0.0-1.0, for glow/scale effects)
-    pub emphasis_progress: f32,
-
-    // === Corner info (8 bytes) ===
-    /// Corner X (0.0 = left, 1.0 = right)
-    pub corner_x: f32,
-    /// Corner Y (0.0 = top, 1.0 = bottom)
-    pub corner_y: f32,
 
     // === Per-character animation (16 bytes) ===
     /// Character index within word (for wave effect)
@@ -94,7 +85,7 @@ impl LyricGlyphVertex {
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
+            step_mode: wgpu::VertexStepMode::Instance,
             attributes: &[
                 // pos_x, pos_y
                 wgpu::VertexAttribute {
@@ -138,43 +129,31 @@ impl LyricGlyphVertex {
                     shader_location: 6,
                     format: wgpu::VertexFormat::Uint32x2,
                 },
-                // color, emphasis_progress
                 wgpu::VertexAttribute {
                     offset: 56,
                     shader_location: 7,
                     format: wgpu::VertexFormat::Uint32,
                 },
-                wgpu::VertexAttribute {
-                    offset: 60,
-                    shader_location: 8,
-                    format: wgpu::VertexFormat::Float32,
-                },
-                // corner_x, corner_y
-                wgpu::VertexAttribute {
-                    offset: 64,
-                    shader_location: 9,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
                 // char_index, char_count
                 wgpu::VertexAttribute {
-                    offset: 72,
+                    offset: 60,
                     shader_location: 10,
                     format: wgpu::VertexFormat::Float32x2,
                 },
                 // char_delay_ms, word_duration_ms
                 wgpu::VertexAttribute {
-                    offset: 80,
+                    offset: 68,
                     shader_location: 11,
                     format: wgpu::VertexFormat::Float32x2,
                 },
                 // visual_line_info, pos_in_visual_line
                 wgpu::VertexAttribute {
-                    offset: 88,
+                    offset: 76,
                     shader_location: 12,
                     format: wgpu::VertexFormat::Uint32,
                 },
                 wgpu::VertexAttribute {
-                    offset: 92,
+                    offset: 80,
                     shader_location: 13,
                     format: wgpu::VertexFormat::Float32,
                 },
@@ -198,24 +177,12 @@ impl LyricGlyphVertex {
             line_index: 0,
             flags: 0,
             color: 0xFFFFFFFF,
-            emphasis_progress: 0.0,
-            corner_x: 0.0,
-            corner_y: 0.0,
             char_index: 0.0,
             char_count: 1.0,
             char_delay_ms: 0.0,
             word_duration_ms: 0.0,
             visual_line_info: 0x00010000, // index=0, count=1
             pos_in_visual_line: 0.0,
-        }
-    }
-
-    /// Set active flag
-    pub fn set_active(&mut self, active: bool) {
-        if active {
-            self.flags |= 1;
-        } else {
-            self.flags &= !1;
         }
     }
 
@@ -291,7 +258,7 @@ impl Default for LyricGlyphVertex {
 
 /// Per-line uniform data
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct LineUniform {
     /// Y position (after scroll)
     pub y_position: f32,

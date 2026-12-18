@@ -24,6 +24,7 @@ quick-xml = "0.42.0"
 rayon = "1.12.0"
 rodio = { version = "0.22.2", features = ["symphonia-all"] }
 rustle-application.workspace = true
+rustle-decode.workspace = true
 rustle-domain.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }

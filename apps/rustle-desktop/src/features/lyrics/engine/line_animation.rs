@@ -36,6 +36,14 @@ const AMLL_EASE_X2: f32 = 0.25;
 const AMLL_EASE_Y2: f32 = 1.0;
 const AMLL_MAX_BLUR: f32 = 5.0;
 
+fn mask_duration(target: f32) -> f32 {
+    if target > 0.2 {
+        AMLL_MASK_ACTIVE_DURATION
+    } else {
+        AMLL_MASK_INACTIVE_DURATION
+    }
+}
+
 #[inline]
 fn cubic_bezier_axis(t: f32, p1: f32, p2: f32) -> f32 {
     let one_minus_t = 1.0 - t;
@@ -104,9 +112,7 @@ pub struct ScrollBounds {
 ///
 /// ```ignore
 /// let mut buffers = AnimationBuffers::default();
-/// buffers.ensure_capacity(line_count);
 /// buffers.update_from_manager(&line_animation_manager);
-/// // Now use buffers.positions(), buffers.scales(), etc.
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct AnimationBuffers {
@@ -131,32 +137,6 @@ impl AnimationBuffers {
         Self::default()
     }
 
-    /// Ensure buffers have enough capacity for the given line count
-    ///
-    /// This resizes buffers only when necessary, avoiding allocations
-    /// when the line count hasn't changed.
-    pub fn ensure_capacity(&mut self, line_count: usize) {
-        Self::ensure_buffer(&mut self.positions, line_count, 0.0);
-        Self::ensure_buffer(&mut self.scales, line_count, 1.0);
-        Self::ensure_buffer(&mut self.blur_levels, line_count, 0.0);
-        Self::ensure_buffer(&mut self.opacities, line_count, 1.0);
-        Self::ensure_buffer(&mut self.bg_slide_y, line_count, 0.0);
-        Self::ensure_buffer(&mut self.bright_mask_alpha, line_count, 0.2);
-        Self::ensure_buffer(&mut self.dark_mask_alpha, line_count, 0.2);
-    }
-
-    fn ensure_buffer(buffer: &mut Arc<Vec<f32>>, line_count: usize, fill: f32) {
-        if let Some(values) = Arc::get_mut(buffer) {
-            if values.len() != line_count {
-                values.resize(line_count, fill);
-            }
-        } else {
-            if buffer.len() != line_count {
-                *buffer = Arc::new(vec![fill; line_count]);
-            }
-        }
-    }
-
     /// Update buffers from LineAnimationManager (in-place, no allocations)
     ///
     /// This copies the current animation state from the manager into
@@ -164,9 +144,6 @@ impl AnimationBuffers {
     pub fn update_from_manager(&mut self, manager: &LineAnimationManager) {
         let animations = manager.animations_slice();
         let len = animations.len();
-
-        // Ensure capacity
-        self.ensure_capacity(len);
 
         // Update in-place when unique; otherwise write into a fresh buffer instead of
         // cloning the previous frame only to overwrite every value below.
@@ -248,45 +225,6 @@ impl AnimationBuffers {
     #[inline]
     pub fn dark_mask_alpha_arc(&self) -> Arc<Vec<f32>> {
         Arc::clone(&self.dark_mask_alpha)
-    }
-
-    /// Get positions slice (no allocation)
-    #[inline]
-    pub fn positions(&self) -> &[f32] {
-        &self.positions
-    }
-
-    /// Get scales slice (no allocation)
-    #[inline]
-    pub fn scales(&self) -> &[f32] {
-        &self.scales
-    }
-
-    /// Get blur levels slice (no allocation)
-    #[inline]
-    pub fn blur_levels(&self) -> &[f32] {
-        &self.blur_levels
-    }
-
-    /// Get opacities slice (no allocation)
-    #[inline]
-    pub fn opacities(&self) -> &[f32] {
-        &self.opacities
-    }
-
-    #[inline]
-    pub fn bg_slide_y(&self) -> &[f32] {
-        &self.bg_slide_y
-    }
-
-    #[inline]
-    pub fn bright_mask_alpha(&self) -> &[f32] {
-        &self.bright_mask_alpha
-    }
-
-    #[inline]
-    pub fn dark_mask_alpha(&self) -> &[f32] {
-        &self.dark_mask_alpha
     }
 
     /// Clear all buffers
@@ -495,21 +433,19 @@ impl LineAnimation {
         self.scale.update(delta as f64);
         self.bg_slide_y.update(delta as f64);
 
-        // Match AMLL's `filter 0.4s ease` and `opacity 0.4s ease` transitions.
+        if self.blur_transition_elapsed >= AMLL_TRANSITION_DURATION
+            && self.opacity_transition_elapsed >= AMLL_TRANSITION_DURATION
+            && self.bright_mask_transition_elapsed >= mask_duration(self.target_bright_mask_alpha)
+            && self.dark_mask_transition_elapsed >= mask_duration(self.target_dark_mask_alpha)
+        {
+            return;
+        }
         self.blur_transition_elapsed =
             (self.blur_transition_elapsed + delta).min(AMLL_TRANSITION_DURATION);
         self.opacity_transition_elapsed =
             (self.opacity_transition_elapsed + delta).min(AMLL_TRANSITION_DURATION);
-        let bright_duration = if self.target_bright_mask_alpha > 0.2 {
-            AMLL_MASK_ACTIVE_DURATION
-        } else {
-            AMLL_MASK_INACTIVE_DURATION
-        };
-        let dark_duration = if self.target_dark_mask_alpha > 0.2 {
-            AMLL_MASK_ACTIVE_DURATION
-        } else {
-            AMLL_MASK_INACTIVE_DURATION
-        };
+        let bright_duration = mask_duration(self.target_bright_mask_alpha);
+        let dark_duration = mask_duration(self.target_dark_mask_alpha);
         self.bright_mask_transition_elapsed =
             (self.bright_mask_transition_elapsed + delta).min(bright_duration);
         self.dark_mask_transition_elapsed =

@@ -87,6 +87,10 @@
                         <RegistryValue Root="HKLM" Key="Software\FeiXiangShi\Rustle\Capabilities\FileAssociations" Name=".wav" Type="string" Value="Rustle.AudioFile" />
                         <RegistryValue Root="HKLM" Key="Software\Classes\.aiff\OpenWithProgids" Name="Rustle.AudioFile" Type="string" Value="Rustle.AudioFile" />
                         <RegistryValue Root="HKLM" Key="Software\FeiXiangShi\Rustle\Capabilities\FileAssociations" Name=".aiff" Type="string" Value="Rustle.AudioFile" />
+                        <RegistryValue Root="HKLM" Key="Software\Classes\.aif\OpenWithProgids" Name="Rustle.AudioFile" Type="string" Value="Rustle.AudioFile" />
+                        <RegistryValue Root="HKLM" Key="Software\FeiXiangShi\Rustle\Capabilities\FileAssociations" Name=".aif" Type="string" Value="Rustle.AudioFile" />
+                        <RegistryValue Root="HKLM" Key="Software\Classes\.oga\OpenWithProgids" Name="Rustle.AudioFile" Type="string" Value="Rustle.AudioFile" />
+                        <RegistryValue Root="HKLM" Key="Software\FeiXiangShi\Rustle\Capabilities\FileAssociations" Name=".oga" Type="string" Value="Rustle.AudioFile" />
                     </Component>
                 </Directory>
             </Directory>

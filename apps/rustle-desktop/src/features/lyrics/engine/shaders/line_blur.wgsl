@@ -33,8 +33,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn full_kernel(in: VertexOutput) -> vec4<f32> {
     let texture_size = blur.texture_size_and_direction.xy;
     let direction = blur.texture_size_and_direction.zw;
     let radius = blur.radius_and_padding.x;
@@ -49,8 +48,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     //
     let sigma = max(radius, 0.5);
     let kernel_extent_px = max(1.0, sigma * 3.0);
-    // 之前固定 15 tap，在大半径时采样点会被拉得很稀，容易出现网格和分层。
-    // 改成 41 tap，并尽量把采样间距压到 1px 附近，超大半径时再逐步放大。
     let sample_step_px = max(1.0, kernel_extent_px / 20.0);
     let uv_step = direction / texture_size * sample_step_px;
 
@@ -58,14 +55,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var alpha = 0.0;
     var total_weight = 0.0;
 
-    for (var i = -20; i <= 20; i = i + 1) {
-        let pixel_offset = f32(i) * sample_step_px;
+    for (var tap = -20; tap <= 20; tap += 1) {
+        let pixel_offset = f32(tap) * sample_step_px;
         if abs(pixel_offset) > kernel_extent_px {
             continue;
         }
         let weight = exp(-(pixel_offset * pixel_offset) / (2.0 * sigma * sigma));
         let sample_color =
-            textureSample(source_texture, source_sampler, in.uv + uv_step * f32(i));
+            textureSample(source_texture, source_sampler, in.uv + uv_step * f32(tap));
 
         premul += sample_color.rgb * weight;
         alpha += sample_color.a * weight;
@@ -82,4 +79,39 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(premul, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return full_kernel(in);
+}
+
+@fragment
+fn fs_text(in: VertexOutput) -> @location(0) vec4<f32> {
+    let radius = blur.radius_and_padding.x;
+    let kernel_extent_px = radius * 3.0;
+    if radius < 0.5 || kernel_extent_px > 20.0 {
+        return full_kernel(in);
+    }
+    let uv_step = blur.texture_size_and_direction.zw / blur.texture_size_and_direction.xy;
+    let denominator = 2.0 * radius * radius;
+    var color = textureSample(source_texture, source_sampler, in.uv);
+    var total_weight = 1.0;
+    for (var tap = 1.0; tap <= kernel_extent_px; tap += 2.0) {
+        let next = tap + 1.0;
+        let first_weight = exp(-tap * tap / denominator);
+        let next_weight = select(0.0, exp(-next * next / denominator), next <= kernel_extent_px);
+        let weight = first_weight + next_weight;
+        let offset = uv_step * (tap + next_weight / weight);
+        let pair = textureSample(source_texture, source_sampler, in.uv - offset)
+                 + textureSample(source_texture, source_sampler, in.uv + offset);
+        color += pair * weight;
+        total_weight += 2.0 * weight;
+    }
+    color /= total_weight;
+    if color.a < 0.001 {
+        return vec4<f32>(0.0);
+    }
+
+    return color;
 }

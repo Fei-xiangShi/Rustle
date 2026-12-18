@@ -154,6 +154,7 @@ struct QueuedPosition {
 /// - Caches solver functions for performance
 /// - Supports delayed target changes for staggered animations
 pub struct Spring {
+    resting: bool,
     current_position: Num,
     target_position: Num,
     current_time: Num,
@@ -186,6 +187,7 @@ impl Spring {
     pub fn new(current_position: Num) -> Self {
         let target = current_position;
         Self {
+            resting: true,
             current_position,
             target_position: target,
             current_time: 0.0,
@@ -223,6 +225,7 @@ impl Spring {
 
     /// Reset solver with current state
     fn reset_solver(&mut self) {
+        self.resting = false;
         let cur_v = (self.get_v)(self.current_time);
         self.current_time = 0.0;
         self.current_solver = solve_spring(
@@ -247,6 +250,7 @@ impl Spring {
 
     /// Set position immediately without animation
     pub fn set_position(&mut self, target_position: Num) {
+        self.resting = true;
         self.target_position = target_position;
         self.current_position = target_position;
         let target = target_position;
@@ -259,6 +263,9 @@ impl Spring {
     ///
     /// @param delta 距上次更新的时间（秒）
     pub fn update(&mut self, delta: Num) {
+        if self.resting && self.queue_params.is_none() && self.queue_position.is_none() {
+            return;
+        }
         self.current_time += delta;
         self.current_position = (self.current_solver)(self.current_time);
 
@@ -347,6 +354,7 @@ impl Spring {
 
     /// Set velocity (resets solver)
     pub fn set_velocity(&mut self, value: Num) {
+        self.resting = false;
         // Store current position, set new velocity, reset solver
         let pos = self.current_position;
         self.current_time = 0.0;
@@ -359,6 +367,7 @@ impl Spring {
 impl Clone for Spring {
     fn clone(&self) -> Self {
         Self {
+            resting: self.resting,
             current_position: self.current_position,
             target_position: self.target_position,
             current_time: self.current_time,
@@ -387,6 +396,24 @@ impl Default for Spring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settled_solver_sleeps_but_delayed_targets_and_velocity_wake_it() {
+        let mut spring = Spring::new(10.0);
+        let solver = spring.current_solver.clone();
+        spring.update(0.1);
+        assert!(Arc::ptr_eq(&solver, &spring.current_solver));
+        spring.set_target_with_delay(50.0, 0.1);
+        spring.update(0.05);
+        assert_eq!(spring.position(), 10.0);
+        spring.update(0.05);
+        spring.update(0.016);
+        assert!(spring.position() > 10.0);
+        spring.set_position(0.0);
+        spring.set_velocity(100.0);
+        spring.update(0.016);
+        assert!(spring.position() > 0.0);
+    }
 
     #[test]
     fn test_spring_basic() {

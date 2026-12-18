@@ -21,8 +21,10 @@
 use super::{LyricsEngine, LyricsEngineConfig};
 use crate::features::lyrics::engine::{
     CachedShapedLine,
+    geometry::LyricsFrame,
     gpu_pipeline::LyricsGpuPipeline,
     types::{ComputedLineStyle, LyricLineData, LyricsLineTraits},
+    vertex::GlobalUniform,
 };
 use iced::Rectangle;
 use iced::wgpu;
@@ -54,18 +56,7 @@ fn background_slide_scale(slide_y: f32) -> f32 {
 pub struct LyricsEnginePipeline {
     /// The GPU pipeline for text rendering
     gpu_pipeline: Option<LyricsGpuPipeline>,
-    /// Whether the pipeline is initialized
-    initialized: bool,
-    /// Cached render parameters for blur pass
-    cached_render_params: Option<CachedRenderParams>,
-}
-
-/// Cached parameters for render pass (set in prepare, used in render)
-#[derive(Clone)]
-struct CachedRenderParams {
-    viewport_width: u32,
-    viewport_height: u32,
-    enable_blur: bool,
+    offscreen: bool,
 }
 
 impl LyricsEnginePipeline {
@@ -73,8 +64,7 @@ impl LyricsEnginePipeline {
     pub fn new() -> Self {
         Self {
             gpu_pipeline: None,
-            initialized: false,
-            cached_render_params: None,
+            offscreen: false,
         }
     }
 }
@@ -90,8 +80,7 @@ impl Pipeline for LyricsEnginePipeline {
         let gpu_pipeline = LyricsGpuPipeline::new(device, format);
         Self {
             gpu_pipeline: Some(gpu_pipeline),
-            initialized: true,
-            cached_render_params: None,
+            offscreen: false,
         }
     }
 }
@@ -223,71 +212,28 @@ impl LyricsEnginePrimitive {
         // These snapshots are Arc clones so Program::draw() can clone primitives without
         // copying per-line animation arrays.
         let buffers = engine.animation_buffers();
-        let line_positions = if buffers.positions().len() < line_count {
-            let mut values = buffers.positions().to_vec();
+        let padded = |mut snapshot: Arc<Vec<f32>>, fallback: f32| {
+            if snapshot.len() < line_count {
+                Arc::make_mut(&mut snapshot).resize(line_count, fallback);
+            }
+            snapshot
+        };
+        let mut line_positions = buffers.positions_arc();
+        if line_positions.len() < line_count {
+            let start = line_positions.len();
             let default_y = config.align_position * 800.0 * 2.0;
-            while values.len() < line_count {
-                values.push(default_y + (values.len() as f32 * 100.0));
-            }
-            Arc::new(values)
-        } else {
-            buffers.positions_arc()
-        };
-        let line_scales = if buffers.scales().len() < line_count {
-            let mut values = buffers.scales().to_vec();
-            while values.len() < line_count {
-                values.push(config.inactive_scale);
-            }
-            Arc::new(values)
-        } else {
-            buffers.scales_arc()
-        };
-        let line_blur_levels = if buffers.blur_levels().len() < line_count {
-            let mut values = buffers.blur_levels().to_vec();
-            while values.len() < line_count {
-                values.push(3.0);
-            }
-            Arc::new(values)
-        } else {
-            buffers.blur_levels_arc()
-        };
-        let line_opacities = if buffers.opacities().len() < line_count {
-            let mut values = buffers.opacities().to_vec();
-            let default_opacity = if line_traits.is_non_dynamic { 0.2 } else { 1.0 };
-            while values.len() < line_count {
-                values.push(default_opacity);
-            }
-            Arc::new(values)
-        } else {
-            buffers.opacities_arc()
-        };
-        let line_bg_slide_y = if buffers.bg_slide_y().len() < line_count {
-            let mut values = buffers.bg_slide_y().to_vec();
-            while values.len() < line_count {
-                values.push(0.0);
-            }
-            Arc::new(values)
-        } else {
-            buffers.bg_slide_y_arc()
-        };
-        let line_bright_mask_alpha = if buffers.bright_mask_alpha().len() < line_count {
-            let mut values = buffers.bright_mask_alpha().to_vec();
-            while values.len() < line_count {
-                values.push(0.2);
-            }
-            Arc::new(values)
-        } else {
-            buffers.bright_mask_alpha_arc()
-        };
-        let line_dark_mask_alpha = if buffers.dark_mask_alpha().len() < line_count {
-            let mut values = buffers.dark_mask_alpha().to_vec();
-            while values.len() < line_count {
-                values.push(0.2);
-            }
-            Arc::new(values)
-        } else {
-            buffers.dark_mask_alpha_arc()
-        };
+            Arc::make_mut(&mut line_positions)
+                .extend((start..line_count).map(|index| default_y + index as f32 * 100.0));
+        }
+        let line_scales = padded(buffers.scales_arc(), config.inactive_scale);
+        let line_blur_levels = padded(buffers.blur_levels_arc(), 3.0);
+        let line_opacities = padded(
+            buffers.opacities_arc(),
+            if line_traits.is_non_dynamic { 0.2 } else { 1.0 },
+        );
+        let line_bg_slide_y = padded(buffers.bg_slide_y_arc(), 0.0);
+        let line_bright_mask_alpha = padded(buffers.bright_mask_alpha_arc(), 0.2);
+        let line_dark_mask_alpha = padded(buffers.dark_mask_alpha_arc(), 0.2);
 
         // Get cached shaped lines (Single Source of Truth)
         let shaped_lines = engine.cached_shaped_lines();
@@ -500,10 +446,6 @@ impl Primitive for LyricsEnginePrimitive {
         bounds: &Rectangle,
         viewport: &iced::widget::shader::Viewport,
     ) {
-        if !pipeline.initialized {
-            return;
-        }
-
         let Some(gpu_pipeline) = &mut pipeline.gpu_pipeline else {
             return;
         };
@@ -529,31 +471,28 @@ impl Primitive for LyricsEnginePrimitive {
         // Compute line styles based on scroll position (using physical pixels)
         let line_styles = self.compute_line_styles_physical(bounds, scale);
 
-        // Prepare GPU pipeline with new data
-        // Use cached shaped_lines from LyricsEngine (Single Source of Truth)
-        // This avoids duplicate text shaping in GPU pipeline
-        gpu_pipeline.prepare_with_shaped_lines(
+        pipeline.offscreen = gpu_pipeline.prepare_frame(
             device,
             queue,
-            full_viewport_width,
-            full_viewport_height,
-            bounds_x,
-            bounds_y,
-            bounds_width,
-            bounds_height,
-            &self.lines,        // Arc<Vec<T>> derefs to &[T]
-            &self.shaped_lines, // Pre-shaped lines from LyricsEngine
-            &line_styles,
-            &self.cached_line_heights, // Logical pixels; GPU pipeline scales on demand.
-            self.line_traits,
-            self.current_time_ms,
-            self.scroll_position,
-            font_size,
-            self.config.word_fade_width,
-            self.config.resolved_overscan(),
-            scale, // Scale factor for logical to physical conversion
-            self.config.trans_height_ratio,
-            self.config.roman_height_ratio,
+            LyricsFrame {
+                globals: GlobalUniform {
+                    viewport_size: [full_viewport_width, full_viewport_height],
+                    bounds_offset: [bounds_x, bounds_y],
+                    bounds_size: [bounds_width, bounds_height],
+                    current_time_ms: self.current_time_ms,
+                    font_size,
+                    scroll_y: self.scroll_position,
+                    word_fade_width: self.config.word_fade_width,
+                    ..Default::default()
+                },
+                lines: &self.lines,
+                shaped: &self.shaped_lines,
+                styles: &line_styles,
+                traits: self.line_traits,
+                overscan: self.config.resolved_overscan(),
+                scale,
+            },
+            self.config.enable_blur,
         );
 
         gpu_pipeline.clear_interlude_dots();
@@ -579,22 +518,6 @@ impl Primitive for LyricsEnginePrimitive {
                 },
             );
         }
-
-        // Prepare blur rendering resources only when the current frame has
-        // visible line blur or emphasis glow work.
-        let enable_blur = self.config.enable_blur && gpu_pipeline.has_preparable_blur();
-        if enable_blur {
-            gpu_pipeline.prepare_blur(device, queue);
-        } else {
-            gpu_pipeline.clear_prepared_blur();
-        }
-
-        // Cache render parameters
-        pipeline.cached_render_params = Some(CachedRenderParams {
-            viewport_width: viewport.physical_width(),
-            viewport_height: viewport.physical_height(),
-            enable_blur,
-        });
     }
 
     fn render(
@@ -604,34 +527,13 @@ impl Primitive for LyricsEnginePrimitive {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        if !pipeline.initialized {
-            return;
-        }
-
         let Some(gpu_pipeline) = &pipeline.gpu_pipeline else {
             return;
         };
 
-        // 检查是否启用模糊效果并且有缓存的渲染参数
-        let use_blur = pipeline
-            .cached_render_params
-            .as_ref()
-            .map(|p| p.enable_blur)
-            .unwrap_or(false);
-
-        if use_blur {
-            // 逐行模糊渲染模式
-            // 每行歌词独立渲染和模糊，避免不同行之间的模糊混合
-            if let Some(ref params) = pipeline.cached_render_params {
-                gpu_pipeline.render_with_per_line_blur(
-                    encoder,
-                    target,
-                    clip_bounds,
-                    params.viewport_width,
-                    params.viewport_height,
-                );
-                return;
-            }
+        if pipeline.offscreen {
+            gpu_pipeline.render_with_per_line_blur(encoder, target, clip_bounds);
+            return;
         }
 
         // 直接渲染模式（不使用多 pass 模糊）

@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::hash::Hasher;
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -730,13 +730,7 @@ where
     if is_cancelled() {
         return Err("Automix analysis cancelled".to_string());
     }
-    let file = fs::File::open(path).map_err(|error| format!("open {:?}: {error}", path))?;
-    let byte_len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    let mut decoder = rodio::Decoder::builder()
-        .with_data(BufReader::new(file))
-        .with_byte_len(byte_len)
-        .with_seekable(true)
-        .build()
+    let mut decoder = rustle_decode::open_for_analysis(path)
         .map_err(|error| format!("decode {:?}: {error}", path))?;
     let duration = decoder.total_duration().unwrap_or(Duration::ZERO);
     let sample_rate = decoder.sample_rate().get();
@@ -1405,6 +1399,51 @@ mod tests {
         assert_eq!(cache.load("song", config).unwrap(), Some(analysis));
         let _ = fs::remove_file(claim);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg with libopus"]
+    fn ffmpeg_pcm_reaches_native_processing_and_automix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stereo sample.opus");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=sample_rate=48000:duration=4",
+                "-ac",
+                "2",
+                "-c:a",
+                "libopus",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let source = crate::player::decode_local_source(&path).unwrap();
+        assert_eq!(source.channels().get(), 2);
+        assert_eq!(source.sample_rate().get(), 48_000);
+        let chain = crate::chain::AudioProcessingChain::new();
+        let runtime = chain.create_runtime();
+        runtime.set_fade_volume(0.0);
+        let mut processed = crate::player::process_local_source(&chain, source, 1.0, &runtime);
+        assert!(processed.by_ref().take(512).all(|sample| sample == 0.0));
+        runtime.set_fade_volume(1.0);
+        assert!(processed.take(512).any(|sample| sample.abs() > 0.001));
+        let mut analysis = rustle_decode::open_for_analysis(&path).unwrap();
+        analysis.try_seek(Duration::from_secs(3)).unwrap();
+        assert!((95_000..=97_000).contains(&analysis.count()));
+        let config = AnalysisConfig {
+            max_seconds: 2,
+            ..Default::default()
+        };
+        let result = analyze_file_cancellable(&path, "opus-test", config, &|| false).unwrap();
+        assert!(result.energy > 0.0);
+        assert!(result.duration >= Duration::from_secs(4));
     }
 
     #[test]

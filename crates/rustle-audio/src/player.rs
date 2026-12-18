@@ -6,8 +6,6 @@
 //! - Audio processing chain integration
 //! - Pre-decoded Sink creation for seamless track switching
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,27 +23,41 @@ use super::streaming::{
 pub type PlaybackResult<T> = Result<T, PlaybackError>;
 
 /// Local-file decoder probed off the control actor.
-pub(crate) type PreparedLocalSource = Decoder<BufReader<File>>;
+pub(crate) type PreparedLocalSource = rustle_decode::LocalSource;
+
+pub(crate) fn process_local_source(
+    chain: &AudioProcessingChain,
+    mut source: PreparedLocalSource,
+    track_gain: f32,
+    runtime: &PlaybackProcessingRuntime,
+) -> impl Source + Send + use<> {
+    use rustle_decode::BufferEvent;
+    let stats = runtime.starvation_stats();
+    stats.reset();
+    source.observe_buffering(Box::new(move |event| match event {
+        BufferEvent::Silence(duration) => {
+            stats.set_engaged(true);
+            stats.add_gated_nanos(duration.as_nanos() as u64);
+        }
+        BufferEvent::Resumed => stats.clear_engaged(),
+        BufferEvent::Seek => stats.reset(),
+    }));
+    let source: Box<dyn Source + Send> = source;
+    chain.apply(source, track_gain, runtime.clone())
+}
 
 /// Open and probe a local file. Runs on preparation workers for preloads so
 /// disk latency never stalls the control actor's maintenance.
 pub(crate) fn decode_local_source(path: &Path) -> PlaybackResult<PreparedLocalSource> {
-    let file = File::open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
+    rustle_decode::open(path).map_err(|error| match error {
+        rustle_decode::DecodeError::Input(error)
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
             PlaybackError::FileNotFound(path.display().to_string())
-        } else {
-            PlaybackError::IoError(error.to_string())
         }
-    })?;
-    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let reader = BufReader::new(file);
-
-    Decoder::builder()
-        .with_data(reader)
-        .with_byte_len(file_len)
-        .with_seekable(true)
-        .build()
-        .map_err(|error| PlaybackError::DecodeError(error.to_string()))
+        rustle_decode::DecodeError::Input(error) => PlaybackError::IoError(error.to_string()),
+        other => PlaybackError::DecodeError(other.to_string()),
+    })
 }
 
 /// Streaming decoder guarded against blocking inside the output callback.
@@ -355,10 +367,6 @@ impl AudioPlayer {
         self.state.lock().unwrap().volume
     }
 
-    fn decode_local_file(path: &Path) -> PlaybackResult<PreparedLocalSource> {
-        decode_local_source(path)
-    }
-
     fn prepare_runtime(&self, fade_in: bool) -> PlaybackProcessingRuntime {
         let runtime = self.chain.create_runtime();
         runtime.set_fade_volume(if fade_in { 0.0 } else { 1.0 });
@@ -396,10 +404,10 @@ impl AudioPlayer {
         let runtime = self.prepare_runtime(fade_in);
         self.chain.activate_runtime(Some(&runtime));
 
-        let source = Self::decode_local_file(&path)?;
+        let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
 
-        let processed = self.chain.apply(source, track_gain, runtime.clone());
+        let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
         let sink = Sink::connect_new(self._stream.mixer());
         sink.append(processed);
@@ -439,7 +447,7 @@ impl AudioPlayer {
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
 
         let runtime = self.prepare_runtime(false);
-        let processed = self.chain.apply(source, track_gain, runtime.clone());
+        let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
         let sink = Sink::connect_new(self._stream.mixer());
         sink.append(processed);
@@ -483,9 +491,9 @@ impl AudioPlayer {
             self.chain.activate_runtime(Some(&runtime));
         }
 
-        let source = Self::decode_local_file(&path)?;
+        let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
-        let processed = self.chain.apply(source, track_gain, runtime.clone());
+        let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
         let sink = Sink::connect_new(self._stream.mixer());
         sink.append(processed);
@@ -647,9 +655,9 @@ impl AudioPlayer {
         let runtime = self.prepare_runtime(fade_in);
         self.chain.activate_runtime(Some(&runtime));
 
-        let source = Self::decode_local_file(&path)?;
+        let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
-        let processed = self.chain.apply(source, track_gain, runtime.clone());
+        let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
         let sink = Sink::connect_new(self._stream.mixer());
         sink.append(processed);
@@ -1234,7 +1242,7 @@ impl AudioPlayer {
 
         // Decode before tearing down the old sink so a failed reload keeps the
         // current playback alive instead of leaving a sink-less "Playing" state.
-        let source = Self::decode_local_file(&path)?;
+        let source = decode_local_source(&path)?;
 
         if let Some(old_sink) = self.current_sink.take() {
             old_sink.stop();
@@ -1246,7 +1254,7 @@ impl AudioPlayer {
             .clone()
             .unwrap_or_else(|| self.prepare_runtime(false));
         self.chain.activate_runtime(Some(&runtime));
-        let processed = self.chain.apply(source, track_gain, runtime.clone());
+        let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
         let new_sink = Sink::connect_new(self._stream.mixer());
         new_sink.append(processed);

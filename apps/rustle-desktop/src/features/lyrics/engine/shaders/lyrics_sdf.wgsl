@@ -32,8 +32,7 @@ struct VertexInput {
     @location(5) glyph_word_pos: vec2<f32>,
     @location(6) line_info: vec2<u32>,
     @location(7) color: u32,
-    @location(8) emphasis: f32,
-    @location(9) corner: vec2<f32>,
+    @builtin(vertex_index) corner: u32,
     @location(10) char_info: vec2<f32>,
     @location(11) char_timing: vec2<f32>,
     @location(12) visual_line_info: u32,
@@ -132,7 +131,6 @@ fn calculate_global_visual_pos(
     return line_start + pos_in_visual_line * line_fraction;
 }
 
-fn is_active(flags: u32) -> bool { return (flags & 1u) != 0u; }
 fn is_emphasize(flags: u32) -> bool { return (flags & 2u) != 0u; }
 fn is_bg(flags: u32) -> bool { return (flags & 4u) != 0u; }
 fn is_duet(flags: u32) -> bool { return (flags & 8u) != 0u; }
@@ -545,13 +543,13 @@ fn calculate_basic_float_progress(
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     
-    let line_idx = in.line_info.x;
+    let line_idx = select(in.line_info.x, 0u, arrayLength(&lines) == 1u);
     let line = lines[line_idx];
     let non_dynamic = is_non_dynamic(in.line_info.y);
     let is_sub_line = is_translation(in.line_info.y) || is_romanized(in.line_info.y);
     
-    let corner_x = in.corner.x;
-    let corner_y = in.corner.y;
+    let corner_x = select(0.0, 1.0, in.corner == 1u || in.corner == 2u);
+    let corner_y = select(0.0, 1.0, in.corner >= 2u);
     
     var pos = in.pos;
     pos.y += line.y_position;

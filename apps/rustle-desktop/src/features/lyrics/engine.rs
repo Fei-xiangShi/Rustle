@@ -18,6 +18,7 @@
 //! - `Spring`: Spring-based animation system
 
 // Core modules
+mod geometry;
 pub mod gpu_pipeline;
 pub mod interlude_dots;
 pub mod line_animation;

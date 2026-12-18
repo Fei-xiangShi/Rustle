@@ -12,7 +12,7 @@
 //! pipelines apply unchanged.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,14 +24,10 @@ use crate::app::helpers::load_songs;
 use crate::app::message::{ContextMenuAction, Message};
 use crate::app::state::{App, OpenFilesState};
 use crate::database::{Database, DbSong};
-use crate::features::import::{CoverCache, ScanConfig, is_audio_file, scan_audio_file};
+use crate::features::import::{CoverCache, ScanConfig, scan_audio_file};
 
 /// Quiet period that ends one open gesture. Each new request restarts it.
 const OPEN_FILES_DEBOUNCE: Duration = Duration::from_millis(400);
-
-/// Library extensions the playback decoder cannot handle (no Opus or WMA
-/// codec is available); opening them directly would only fail at playback.
-const UNDECODABLE_EXTENSIONS: &[&str] = &["opus", "wma"];
 
 impl OpenFilesState {
     fn invalidate_for_message(&mut self, message: &Message) {
@@ -194,18 +190,6 @@ impl App {
     }
 }
 
-fn is_playable_audio_file(path: &Path) -> bool {
-    is_audio_file(path)
-        && !path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                UNDECODABLE_EXTENSIONS
-                    .iter()
-                    .any(|undecodable| extension.eq_ignore_ascii_case(undecodable))
-            })
-}
-
 /// Import files in request order, dropping duplicates and unreadable files.
 async fn import_opened_files(
     db: Arc<Database>,
@@ -237,9 +221,6 @@ async fn import_opened_file(
     cache: Option<Arc<CoverCache>>,
     path: PathBuf,
 ) -> Result<DbSong> {
-    anyhow::ensure!(is_playable_audio_file(&path), "unsupported audio format");
-    anyhow::ensure!(path.is_file(), "file is not available");
-
     // Playback starts immediately; loudness is analyzed lazily by the player
     // when the file carries no gain tag.
     let config = ScanConfig {

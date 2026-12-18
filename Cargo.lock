@@ -5780,7 +5780,7 @@ dependencies = [
 
 [[package]]
 name = "rustle"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5820,14 +5820,14 @@ dependencies = [
 
 [[package]]
 name = "rustle-application"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "rustle-domain",
 ]
 
 [[package]]
 name = "rustle-audio"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "objc2-core-audio",
  "parking_lot",
@@ -5835,10 +5835,12 @@ dependencies = [
  "reqwest 0.13.4",
  "rodio",
  "rustle-application",
+ "rustle-decode",
  "rustle-domain",
  "serde",
  "serde_json",
  "spectrum-analyzer",
+ "tempfile",
  "tokio",
  "tracing",
  "windows 0.62.2",
@@ -5847,11 +5849,21 @@ dependencies = [
 
 [[package]]
 name = "rustle-cleanup"
-version = "0.5.8"
+version = "0.5.9"
+
+[[package]]
+name = "rustle-decode"
+version = "0.5.9"
+dependencies = [
+ "rodio",
+ "rustle-domain",
+ "thiserror 2.0.20",
+ "tracing",
+]
 
 [[package]]
 name = "rustle-domain"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "regex",
  "serde",
@@ -5860,7 +5872,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-media"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "base64",
  "encoding_rs",
@@ -5872,6 +5884,7 @@ dependencies = [
  "rayon",
  "rodio",
  "rustle-application",
+ "rustle-decode",
  "rustle-domain",
  "serde_json",
  "thiserror 2.0.20",
@@ -5883,7 +5896,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-ncm"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "base64",
  "directories",
@@ -5905,7 +5918,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-observability"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "directories",
  "serde",
@@ -5919,7 +5932,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-platform"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "cosmic-text",
  "discord-rich-presence",
@@ -5945,7 +5958,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-storage"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "anyhow",
  "directories",
@@ -5965,7 +5978,7 @@ dependencies = [
 
 [[package]]
 name = "rustle-ui"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "bytemuck",
  "iced",

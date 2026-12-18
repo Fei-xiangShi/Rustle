@@ -224,12 +224,17 @@ impl StarvationStats {
         self.inner.engaged.store(false, Ordering::Release);
     }
 
-    fn set_engaged(&self, engaged: bool) {
+    pub(crate) fn set_engaged(&self, engaged: bool) {
         self.inner.engaged.store(engaged, Ordering::Release);
     }
 
-    fn add_gated_nanos(&self, nanos: u64) {
+    pub(crate) fn add_gated_nanos(&self, nanos: u64) {
         self.inner.gated_nanos.fetch_add(nanos, Ordering::AcqRel);
+    }
+
+    pub(crate) fn reset(&self) {
+        self.clear_engaged();
+        self.inner.gated_nanos.store(0, Ordering::Release);
     }
 }
 

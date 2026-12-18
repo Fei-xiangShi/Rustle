@@ -7,9 +7,7 @@ use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
 use lofty::tag::{Accessor, ItemKey, Tag, TagType};
-use rodio::{Decoder, Source};
-use std::fs::File;
-use std::io::BufReader;
+use rodio::Source;
 use std::path::Path;
 
 use super::encoding::{decode_string, normalize_string};
@@ -53,6 +51,8 @@ impl Default for AudioMetadata {
 pub fn extract_metadata(path: &Path) -> MediaResult<AudioMetadata> {
     let tagged_file = Probe::open(path)
         .map_err(|error| MediaError::metadata("open audio file", error))?
+        .guess_file_type()
+        .map_err(|error| MediaError::metadata("probe audio file", error))?
         .read()
         .map_err(|error| MediaError::metadata("read audio file", error))?;
 
@@ -190,9 +190,7 @@ fn db_to_linear(db: f32) -> f32 {
 }
 
 fn analyze_track_gain(path: &Path) -> Option<f32> {
-    let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
-    let decoder = Decoder::new(reader).ok()?;
+    let decoder = rustle_decode::open_for_analysis(path).ok()?;
 
     let channels = decoder.channels().get() as usize;
     let sample_rate = decoder.sample_rate().get() as usize;

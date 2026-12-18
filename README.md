@@ -144,6 +144,14 @@ cargo build --release --locked
 
 ---
 
+## 本地音频与可选 FFmpeg
+
+Rustle 内置支持 MP3、FLAC、AAC、M4A（AAC / ALAC）、Ogg Vorbis（`.ogg` / `.oga`）、WAV 和 AIFF（`.aiff` / `.aif`）。可通过系统「打开方式」、拖放或命令行打开。打开文件会将歌曲写入本地库并替换播放队列。
+
+本地 Ogg、Opus 或 WMA 文件无法由内置解码器打开时，Rustle 会尝试从 `PATH` 查找 `ffmpeg`，无需安装 `ffprobe`。可在启动前设置 `RUSTLE_FFMPEG` 为可信的可执行文件绝对路径，或设为 `0` 禁用。此功能不下载程序，也不处理网络流。系统文件关联不单独注册依赖 FFmpeg 的 `.opus` 和 `.wma`。
+
+FFmpeg 只负责将第一条音轨解码成 Float32 PCM，通过管道按需送入 Rustle 的有界缓冲区，不写临时 WAV，也不修改原文件。均衡器、音量、淡入淡出、频谱、响度分析和 Automix 仍由 Rustle 处理。跳转时会从目标位置重新启动解码，可能短暂静音。无法读取标签或时长时，曲库使用文件名，时长可能未知。
+
 ## 🎮 快捷键
 
 | 播放控制                  |             | 导航       |      |
