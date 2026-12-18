@@ -104,6 +104,22 @@ impl App {
                 Some(Task::batch(tasks))
             }
 
+            Message::DownloadCoverVisible(generation, path) => {
+                if *generation == self.ui.image_state.generation
+                    && matches!(self.ui.current_route, Route::Downloads)
+                    && let Some(id) = crate::image::download_cover_id(path)
+                {
+                    self.ui.image_state.enqueue_variant_with_scope(
+                        ImageKind::LocalSongCover,
+                        id,
+                        ImageVariant::Thumbnail,
+                        path.clone(),
+                        ImageRequestScope::Page,
+                    );
+                    return Some(self.pump_image_downloads());
+                }
+                Some(Task::none())
+            }
             Message::ImageViewportChanged(generation, images) => {
                 if *generation != self.ui.image_state.generation {
                     return Some(Task::none());
@@ -125,6 +141,7 @@ impl App {
         if matches!(
             message,
             Message::ImageDownloadReady(..)
+                | Message::DownloadCoverVisible(..)
                 | Message::ImageDownloadFailed(..)
                 | Message::PlaybackTick
                 | Message::AnimationTick(_)

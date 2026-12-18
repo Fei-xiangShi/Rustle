@@ -654,6 +654,7 @@ pub enum Message {
     CurrentSongImageSourceResolved(i64, u64, Option<String>),
     /// Image references entering a virtual list's visible/overscan range.
     ImageViewportChanged(u64, Vec<(crate::image::ImageKind, u64, String)>),
+    DownloadCoverVisible(u64, String),
 
     /// Toggle playlist subscription (subscribe/unsubscribe)
     TogglePlaylistSubscribe(i64),
@@ -1362,6 +1363,7 @@ impl std::fmt::Debug for Message {
                 ncm_id,
                 url.is_some()
             ),
+            Self::DownloadCoverVisible(..) => simple!("DownloadCoverVisible"),
             Self::ImageViewportChanged(generation, images) => {
                 simple!(
                     "ImageViewportChanged",

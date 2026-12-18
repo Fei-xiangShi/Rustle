@@ -195,6 +195,13 @@ pub fn song_cover_key_for_source(song_id: i64, file_path: &str) -> Option<(Image
     }
 }
 
+pub fn download_cover_id(path: &str) -> Option<u64> {
+    if path.is_empty() || is_remote_url(path) || path.starts_with("ncm://") {
+        return None;
+    }
+    Some(source_url_digest(path) | (1_u64 << 63))
+}
+
 /// Cache identity for a membership badge. User, semantic tier, and icon URL
 /// are all part of the key so Black Vinyl VIP and SVIP cannot share imagery,
 /// even when the API returns the same URL. FNV-1a keeps the key deterministic
@@ -270,6 +277,21 @@ pub fn is_valid_local_path(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn download_covers_are_local_and_disjoint_from_library_ids() {
+        for source in [
+            "",
+            "https://example.org/cover.jpg",
+            "http://example.org",
+            "ncm://42",
+        ] {
+            assert_eq!(super::download_cover_id(source), None);
+        }
+        let first = super::download_cover_id("/downloads/a.flac").unwrap();
+        assert!(first > i64::MAX as u64);
+        assert_ne!(Some(first), super::download_cover_id("/downloads/b.flac"));
+    }
+
     use super::{
         IMAGE_PROCESSING_VERSION, ImageKind, ImageVariant, remote_file_stem,
         remote_variant_file_is_usable, song_cover_key_for_source, source_url_digest, vip_badge_key,
