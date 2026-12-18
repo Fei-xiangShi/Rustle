@@ -98,8 +98,12 @@ yay -S rustle-bin
 yay -S rustle
 ```
 
+两个 AUR 包运行时都不强制安装 PipeWire。源码包默认构建原生设备监听器，需要 `clang` 和 `libpipewire`；若构建时也想跳过它们，可在本地 `PKGBUILD` 中设置 `_build_pipewire=false` 后用 `makepkg -si` 构建，或直接安装 `rustle-bin`。
+
 <details>
 <summary><b>从源码构建</b></summary>
+
+Linux 主程序通过 ALSA 播放，不要求安装 PipeWire。下列 PipeWire 和 Clang 开发依赖用于检查整个工作区及构建可选的原生设备监听器。打包时将 `rustle-pipewire` 安装到与 `bin` 同级的 `libexec` 目录；监听器或服务不可用时，程序每 3 秒检查一次输出设备列表。
 
 ```bash
 git clone https://github.com/Fei-xiangShi/Rustle

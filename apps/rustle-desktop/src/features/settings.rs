@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::domain::playback::PlayMode;
 
 use super::KeyBindings;
-use crate::i18n::{Key, Locale};
+use crate::i18n::{Key, Language, Locale};
 
 /// Close behavior when clicking the X button
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -281,6 +281,7 @@ pub struct DisplaySettings {
     /// Dark mode enabled
     pub dark_mode: bool,
     /// Application language
+    #[serde(default = "default_language")]
     pub language: String,
     /// Power saving mode - disables animations and uses simple rendering
     #[serde(default)]
@@ -440,11 +441,21 @@ impl Default for PlaybackSettings {
     }
 }
 
+fn language_for_locale(locale: Option<&str>) -> Language {
+    locale.and_then(Language::from_code).unwrap_or_default()
+}
+
+fn default_language() -> String {
+    language_for_locale(sys_locale::get_locale().as_deref())
+        .code()
+        .to_owned()
+}
+
 impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             dark_mode: true,
-            language: "zh".to_string(),
+            language: default_language(),
             power_saving_mode: false,
         }
     }
@@ -571,6 +582,29 @@ impl std::error::Error for SettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_chinese_locales_default_to_chinese() {
+        for locale in ["zh", "zh_CN.UTF-8", "zh-Hant-TW", "ZH-hk"] {
+            assert_eq!(language_for_locale(Some(locale)), Language::Chinese);
+        }
+        for locale in [None, Some(""), Some("C"), Some("en-US"), Some("ja_JP")] {
+            assert_eq!(language_for_locale(locale), Language::English);
+        }
+    }
+
+    #[test]
+    fn saved_language_takes_precedence_over_system_locale() {
+        let mut display = serde_json::to_value(DisplaySettings::default()).unwrap();
+        for language in ["en", "zh"] {
+            display["language"] = language.into();
+            let loaded: DisplaySettings = serde_json::from_value(display.clone()).unwrap();
+            assert_eq!(loaded.language, language);
+        }
+        display.as_object_mut().unwrap().remove("language");
+        let loaded: DisplaySettings = serde_json::from_value(display).unwrap();
+        assert_eq!(loaded.language, default_language());
+    }
 
     #[test]
     fn overseas_compatibility_migrates_old_settings_and_round_trips() {

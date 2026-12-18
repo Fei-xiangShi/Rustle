@@ -109,8 +109,7 @@ jobs:
           apt-get install --no-install-recommends -y \
             build-essential bzip2 ca-certificates clang cmake curl file git meson pkg-config python3 \
             imagemagick libasound2-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev patchelf dbus-x11 xvfb xauth xdotool libxi6 \
-            fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
+            libxkbcommon-dev libxkbcommon-x11-dev patchelf
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -144,7 +143,7 @@ jobs:
           save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_cache }}
 
       - name: Build release
-        run: cargo build --locked --release --package rustle --bin rustle
+        run: cargo build --locked --release --package rustle --package rustle-pipewire --bins
 
       - name: Create AppImage directory structure
         run: |
@@ -207,6 +206,7 @@ jobs:
 
       - name: Build AppImage
         run: |
+          install -Dm755 target/release/rustle-pipewire AppDir/usr/libexec/rustle-pipewire
           ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir ${{ env.APP_NAME }}-x86_64.AppImage
 
       - name: Verify packaged glibc requirements
@@ -228,28 +228,6 @@ jobs:
                       raise SystemExit(f'{path} requires GLIBC_{version}, exceeding GLIBC_2.35')
           PY
 
-      - name: Smoke test packaged application
-        run: |
-          # Check the package without inherited library search paths.
-          unset LD_LIBRARY_PATH
-          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" ldd squashfs-root/usr/bin/${{ env.APP_NAME }} | tee appimage-dependencies.log
-          if grep -q 'not found' appimage-dependencies.log; then
-            exit 1
-          fi
-          dbus-run-session -- xvfb-run -a bash .github/scripts/smoke-appimage.sh ./squashfs-root/AppRun
-
-      - name: Upload AppImage diagnostics
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: appimage-diagnostics
-          path: |
-            appimage-*.log
-            appimage-logs/rustle-session-*.log
-            appimage-logs/rustle-crash-*.jsonl
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Upload artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -263,6 +241,68 @@ jobs:
         shell: bash
         run: |
           echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
+
+  linux-smoke:
+    name: Ubuntu 22.04 runtime without PipeWire
+    needs: [release-preflight, linux-appimage]
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install minimal desktop runtime
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            ca-certificates git libasound2 libx11-xcb1 libxkbcommon-x11-0 libxi6 \
+            dbus-x11 xvfb xauth xdotool fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release-preflight.outputs.commit }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-product-linux-x86_64
+
+      - name: Smoke test packaged application
+        run: |
+          unset LD_LIBRARY_PATH LANGUAGE
+          export LC_ALL=C.UTF-8 LANG=C.UTF-8
+          chmod +x ${{ env.APP_NAME }}-x86_64.AppImage
+          ./${{ env.APP_NAME }}-x86_64.AppImage --appimage-extract
+          test -x squashfs-root/usr/libexec/rustle-pipewire
+          if ldconfig -p | grep 'libpipewire' || find squashfs-root -name 'libpipewire*.so*' | grep .; then
+            echo 'Smoke test requires a PipeWire-free runtime and package' >&2
+            exit 1
+          fi
+          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" ldd squashfs-root/usr/bin/${{ env.APP_NAME }} | tee appimage-dependencies.log
+          if grep -E 'not found|libpipewire' appimage-dependencies.log; then
+            exit 1
+          fi
+          export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound.conf"
+          printf '</usr/share/alsa/alsa.conf>\npcm.!default { type null }\n' > "$ALSA_CONFIG_PATH"
+          export RUSTLE_LOG=info,rustle_audio=debug
+          dbus-run-session -- xvfb-run -a bash .github/scripts/smoke-appimage.sh ./squashfs-root/AppRun
+          grep -F 'Initial audio output is ready' appimage-logs/rustle-session-*.log
+          grep -F 'Switching to audio device polling' appimage-logs/rustle-session-*.log
+
+      - name: Upload AppImage diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: appimage-diagnostics
+          path: |
+            appimage-*.log
+            appimage-logs/rustle-session-*.log
+            appimage-logs/rustle-crash-*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
   macos:
     name: macOS ${{ matrix.arch }} DMG
@@ -513,7 +553,7 @@ jobs:
 
   verify:
     name: Verify release bundle
-    needs: [release-preflight, linux-appimage, macos, windows]
+    needs: [release-preflight, linux-smoke, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

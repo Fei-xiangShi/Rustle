@@ -1,0 +1,13 @@
+[package]
+name = "rustle-pipewire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { version = "0.10.0", features = ["v0_3_53"] }

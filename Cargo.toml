@@ -2,6 +2,7 @@
 members = [
     "apps/rustle-cleanup",
     "apps/rustle-desktop",
+    "apps/rustle-pipewire",
     "crates/rustle-application",
     "crates/rustle-audio",
     "crates/rustle-decode",
@@ -17,7 +18,7 @@ default-members = ["apps/rustle-desktop"]
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.98.0"
 authors = ["Fei_xiangShi"]

@@ -6,15 +6,15 @@ pkgdesc="A modern music player built with Rust and iced, supporting NetEase Clou
 arch=('x86_64')
 url="https://github.com/Fei-xiangShi/Rustle"
 license=('AGPL-3.0-or-later')
-depends=(
-    'dbus'
-    'alsa-lib'
-)
+depends=('alsa-lib')
 provides=('rustle')
 conflicts=('rustle')
 optdepends=(
-    'libpulse: PulseAudio support'
-    'pipewire-pulse: PipeWire audio support'
+    'dbus: System tray and MPRIS media controls'
+    'ffmpeg: Fallback decoding for local Ogg, Opus and WMA files'
+    'libpipewire: Native device monitoring with a running PipeWire service'
+    'pipewire-alsa: Route ALSA playback through PipeWire'
+    'pulseaudio-alsa: Route ALSA playback through PulseAudio'
     'vulkan-icd-loader: GPU acceleration'
 )
 options=('!strip')
