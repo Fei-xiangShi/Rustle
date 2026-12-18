@@ -1,0 +1,73 @@
+name: AUR
+
+on:
+  workflow_call:
+    inputs:
+      tag: {required: true, type: string}
+    secrets:
+      AUR_USERNAME: {required: true}
+      AUR_EMAIL: {required: true}
+      AUR_SSH_PRIVATE_KEY: {required: true}
+  workflow_dispatch:
+    inputs:
+      tag: {description: Published stable tag, required: true, type: string}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribute-aur
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify published AppImage
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 .github/scripts/stable_release.py aur
+
+      - name: Prepare checksummed recipes
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          APPIMAGE_SHA: ${{ steps.release.outputs.sha256 }}
+        run: |
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/archive/v$VERSION.tar.gz" -o "$RUNNER_TEMP/source.tar.gz"
+          source_sha=$(sha256sum "$RUNNER_TEMP/source.tar.gz" | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=$VERSION/;s/'SKIP'/'$source_sha'/" aur/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=$VERSION/;s/'SKIP'/'$APPIMAGE_SHA'/" aur-bin/PKGBUILD
+          for recipe in aur/PKGBUILD aur-bin/PKGBUILD; do
+            bash -n "$recipe"
+            grep -Fx "pkgver=$VERSION" "$recipe"
+            if grep -q SKIP "$recipe"; then exit 1; fi
+          done
+          grep -F "$source_sha" aur/PKGBUILD
+          grep -F "$APPIMAGE_SHA" aur-bin/PKGBUILD
+
+      - name: Publish source package
+        uses: KSXGitHub/github-actions-deploy-aur@abe8ac26b51011c88be58c8809fd2ac674068ea5
+        with:
+          pkgname: rustle
+          pkgbuild: aur/PKGBUILD
+          commit_username: ${{ secrets.AUR_USERNAME }}
+          commit_email: ${{ secrets.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ steps.release.outputs.version }}
+
+      - name: Publish binary package
+        uses: KSXGitHub/github-actions-deploy-aur@abe8ac26b51011c88be58c8809fd2ac674068ea5
+        with:
+          pkgname: rustle-bin
+          pkgbuild: aur-bin/PKGBUILD
+          commit_username: ${{ secrets.AUR_USERNAME }}
+          commit_email: ${{ secrets.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ steps.release.outputs.version }}

@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      warm_cache:
+        description: Save release dependencies (main only; never publish)
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -30,9 +35,14 @@ jobs:
       channel: ${{ steps.metadata.outputs.channel }}
       commit: ${{ steps.metadata.outputs.commit }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          persist-credentials: false
           fetch-depth: 0
+
+      - name: Reject cache writes outside main
+        if: inputs.warm_cache && github.ref != 'refs/heads/main'
+        run: exit 1
 
       - name: Validate release source
         shell: bash
@@ -74,7 +84,7 @@ jobs:
           echo "commit=$(jq -r '.commit' target/release-metadata.json)" >> "$GITHUB_OUTPUT"
 
       - name: Upload release metadata
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-metadata
           path: target/release-metadata.json
@@ -99,11 +109,12 @@ jobs:
           apt-get install --no-install-recommends -y \
             build-essential bzip2 ca-certificates clang cmake curl file git meson pkg-config python3 \
             imagemagick libasound2-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev patchelf dbus-x11 xvfb xauth xdotool \
+            libxkbcommon-dev libxkbcommon-x11-dev patchelf dbus-x11 xvfb xauth xdotool libxi6 \
             fonts-dejavu-core libgl1-mesa-dri mesa-vulkan-drivers
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          persist-credentials: false
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Set up Rust
@@ -125,11 +136,12 @@ jobs:
           ldconfig
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        id: cargo-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: rust-linux-x86_64-jammy-pipewire-0.3.65
           cache-on-failure: false
-          save-if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_cache }}
 
       - name: Build release
         run: cargo build --locked --release --package rustle --bin rustle
@@ -175,6 +187,7 @@ jobs:
       - name: Bundle shared libraries
         run: |
           curl --fail --location --retry 3 -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          echo '36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1  linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x linuxdeploy-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir --executable target/release/${{ env.APP_NAME }} --desktop-file packaging/linux/${{ env.APP_ID }}.desktop --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/${{ env.APP_ID }}.png --custom-apprun AppRun
 
@@ -182,6 +195,8 @@ jobs:
         run: |
           curl --fail --location --retry 3 -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           curl --fail --location --retry 3 -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo 'e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  appimagetool-x86_64.AppImage' | sha256sum -c -
+          echo '617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  runtime-x86_64' | sha256sum -c -
           chmod +x appimagetool-x86_64.AppImage
           # The runtime must not require the host's ELF loader or libfuse2.
           readelf --file-header runtime-x86_64 > /dev/null
@@ -221,51 +236,33 @@ jobs:
           if grep -q 'not found' appimage-dependencies.log; then
             exit 1
           fi
-          export XDG_CONFIG_HOME="$(mktemp -d)"
-          export XDG_DATA_HOME="$(mktemp -d)"
-          export XDG_CACHE_HOME="$(mktemp -d)"
-          dbus-run-session -- xvfb-run -a bash <<'SH'
-          set -euo pipefail
-          unset WAYLAND_DISPLAY
-          ./squashfs-root/AppRun > appimage-startup.log 2>&1 &
-          app_pid=$!
-          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 30); do
-            if ! kill -0 "$app_pid" 2>/dev/null; then
-              cat appimage-startup.log
-              echo 'Packaged application exited before showing a window' >&2
-              exit 1
-            fi
-            if xdotool search --onlyvisible --pid "$app_pid" >/dev/null 2>&1; then
-              sleep 5
-              if kill -0 "$app_pid" 2>/dev/null; then
-                exit 0
-              fi
-              break
-            fi
-            sleep 1
-          done
-          cat appimage-startup.log
-          echo 'Packaged application failed the window/liveness check' >&2
-          exit 1
-          SH
+          dbus-run-session -- xvfb-run -a bash .github/scripts/smoke-appimage.sh ./squashfs-root/AppRun
 
       - name: Upload AppImage diagnostics
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: appimage-diagnostics
-          path: appimage-*.log
+          path: |
+            appimage-*.log
+            appimage-logs/rustle-session-*.log
+            appimage-logs/rustle-crash-*.jsonl
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-product-linux-x86_64
           path: ${{ env.APP_NAME }}-x86_64.AppImage
           if-no-files-found: error
           retention-days: 7
+
+      - name: Report release cache
+        if: always()
+        shell: bash
+        run: |
+          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     name: macOS ${{ matrix.arch }} DMG
@@ -283,8 +280,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          persist-credentials: false
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Set up Rust
@@ -293,11 +291,12 @@ jobs:
           rustup target add ${{ matrix.target }}
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        id: cargo-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: rust-macos-${{ matrix.arch }}
           cache-on-failure: false
-          save-if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_cache }}
 
       - name: Build release
         run: cargo build --locked --release --package rustle --bin rustle --target ${{ matrix.target }}
@@ -427,12 +426,18 @@ jobs:
           hdiutil create -volname "${{ env.APP_DISPLAY_NAME }}" -srcfolder "${{ env.APP_DISPLAY_NAME }}.app" -ov -format UDZO "${{ env.APP_NAME }}-macos-${{ matrix.arch }}.dmg"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-product-macos-${{ matrix.arch }}
           path: ${{ env.APP_NAME }}-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
+
+      - name: Report release cache
+        if: always()
+        shell: bash
+        run: |
+          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
 
   windows:
     name: Windows x86_64 EXE and MSI
@@ -440,31 +445,35 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          persist-credentials: false
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Set up Rust
         run: rustup show
+
+      - name: Cache Cargo dependencies
+        id: cargo-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: rust-windows-x86_64
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_cache }}
 
       - name: Install packaging tools
         shell: pwsh
         run: |
           choco install imagemagick --no-progress -y
           choco install wixtoolset --version=3.14.1 --no-progress -y
-          cargo install cargo-wix --version 0.3.9 --locked
+          if ((cargo install --list) -notcontains 'cargo-wix v0.3.9:') {
+            cargo install cargo-wix --version 0.3.9 --locked --force
+          }
 
       - name: Generate Windows ICO icon
         shell: pwsh
         run: |
           magick assets/icons/icon.png -define icon:auto-resize=256,128,64,48,32,16 assets/icons/icon.ico
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-windows-x86_64
-          cache-on-failure: false
-          save-if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
 
       - name: Build Windows release
         shell: pwsh
@@ -487,7 +496,7 @@ jobs:
             --output "rustle-$env:VERSION-windows-x86_64.msi"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-product-windows-x86_64
           path: |
@@ -496,26 +505,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Verify and publish release
+      - name: Report release cache
+        if: always()
+        shell: bash
+        run: |
+          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: Verify release bundle
     needs: [release-preflight, linux-appimage, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      actions: read
+      contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          persist-credentials: false
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Download release metadata
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: release-metadata
           path: release-input
 
       - name: Download product artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: release-product-*
           path: release-input/products
@@ -561,58 +578,91 @@ jobs:
           (cd release-bundle && sha256sum --check SHA256SUMS.txt)
 
       - name: Upload verified release bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-bundle
           path: release-bundle
           if-no-files-found: error
           retention-days: 7
 
-      - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+      - name: Summarize build timings
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json"
+          {
+            echo '| Target | Cargo restore (s) | Build (s) | Job total (s) |'
+            echo '| --- | ---: | ---: | ---: |'
+            jq -r '
+              def seconds: (.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601);
+              .jobs[] | select(.conclusion == "success") |
+              (.steps[] | select(.name == "Cache Cargo dependencies")) as $cache |
+              (.steps[] | select(.name == "Build release" or .name == "Build Windows release")) as $build |
+              "| \(.name) | \($cache | seconds) | \($build | seconds) | \(seconds) |"
+            ' "$RUNNER_TEMP/jobs.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  quality-gate:
+    name: Require successful main CI for this commit
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          files: release-bundle/*
-          draft: false
-          prerelease: ${{ needs.release-preflight.outputs.channel == 'preview' }}
-          generate_release_notes: true
+          persist-credentials: false
+      - run: python3 .github/scripts/check_release_ci.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    name: Publish verified release
+    needs: [release-preflight, quality-gate]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-bundle
+          path: release-bundle
+      - name: Confirm bundle and tag, then publish without overwriting an existing release
+        working-directory: release-bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ needs.release-preflight.outputs.channel }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" '.commit == $sha and .tag == $tag' release-manifest.json
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          flags=(--verify-tag --generate-notes)
+          if [[ $CHANNEL == preview ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" ./*
 
   aur:
-    name: Publish stable AUR packages
-    needs: [release-preflight, release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    if: startsWith(github.ref, 'refs/tags/') && needs.release-preflight.outputs.channel == 'stable'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.release-preflight.outputs.commit }}
+    needs: [release-preflight, publish]
+    if: needs.release-preflight.outputs.channel == 'stable'
+    uses: ./.github/workflows/aur.yml
+    with:
+      tag: ${{ needs.release-preflight.outputs.tag }}
+    secrets:
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
 
-      - name: Update PKGBUILD versions
-        env:
-          VERSION: ${{ needs.release-preflight.outputs.version }}
-        run: |
-          sed -i "s/pkgver=.*/pkgver=$VERSION/" aur/PKGBUILD
-          sed -i "s/pkgver=.*/pkgver=$VERSION/" aur-bin/PKGBUILD
-
-      - name: Publish rustle to AUR
-        uses: KSXGitHub/github-actions-deploy-aur@v4.1.2
-        with:
-          pkgname: rustle
-          pkgbuild: aur/PKGBUILD
-          commit_username: ${{ secrets.AUR_USERNAME }}
-          commit_email: ${{ secrets.AUR_EMAIL }}
-          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: "Update to ${{ needs.release-preflight.outputs.version }}"
-          force_push: true
-
-      - name: Publish rustle-bin to AUR
-        uses: KSXGitHub/github-actions-deploy-aur@v4.1.2
-        with:
-          pkgname: rustle-bin
-          pkgbuild: aur-bin/PKGBUILD
-          commit_username: ${{ secrets.AUR_USERNAME }}
-          commit_email: ${{ secrets.AUR_EMAIL }}
-          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: "Update to ${{ needs.release-preflight.outputs.version }}"
-          force_push: true
+  winget:
+    needs: [release-preflight, publish]
+    if: needs.release-preflight.outputs.channel == 'stable'
+    uses: ./.github/workflows/winget.yml
+    with:
+      tag: ${{ needs.release-preflight.outputs.tag }}
+    secrets:
+      WINGET_CREATE_TOKEN: ${{ secrets.WINGET_CREATE_TOKEN }}

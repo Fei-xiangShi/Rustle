@@ -123,6 +123,17 @@ cargo build --release --locked
 
 ---
 
+<details>
+<summary><b>维护者：Actions 验包、发布与恢复</b></summary>
+
+1. 将版本和锁文件一起推送到 `main`。`Rust CI` 在 Linux、Windows 和 macOS 上检查相同提交；PR 的新提交会取消同一 PR 的旧检查。工作流策略可在本地运行 `python3 -B -m unittest discover -s .github/scripts`、`bash -n .github/scripts/smoke-appimage.sh` 和 `actionlint`。
+2. 验包时在 Actions → Release → Run workflow 选择 `main`。默认只读缓存，不发布。需要连续发布或工具链、依赖大幅变化时可勾选 `warm_cache`，让这次完整验包同时保存各平台的 Release 依赖。预热本身也消耗构建时间，不必每次改版本都跑。对比 Summary 的精确命中结果和各平台耗时；非精确命中可能是部分恢复，详见缓存步骤日志。
+3. 正式发布只由推送与工作区版本一致的 `v` 标签触发。四平台并行打包，验证五件产物和摘要后，最多等待 15 分钟确认同一 SHA 的 `main` push CI 已成功。若 CI 失败，先重跑该提交的失败检查，再重试原发布的失败任务。手动选择标签验包不会创建 Release。已发布版本不覆盖；需要改代码或工作流时使用新提交和新版本，不移动旧标签。
+4. 只有稳定版自动分发。AUR 和 WinGet 可从 `main` 分别手动补跑，输入最新已发布的稳定标签。先核对已有 AUR 提交、WinGet 清单和待合并 PR。仓库密钥为 `AUR_USERNAME`、`AUR_EMAIL`、`AUR_SSH_PRIVATE_KEY` 和可选的 `WINGET_CREATE_TOKEN`。缺少后者会跳过 WinGet 提交。首次上架仍需手动创建 WinGet 清单。
+5. Linux 启动失败时下载 `appimage-diagnostics`，核对退出状态、窗口、动态库和 Rustle 崩溃记录。工具校验失败时先核对上游发布与摘要，再单独更新工作流；不要绕过校验。若工作流回退，先用只读验包验证，再发布新版本。
+
+</details>
+
 ## ✨ 特性
 
 | 🎧 音乐播放            | 🎨 界面设计          |

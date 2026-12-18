@@ -1,82 +1,78 @@
-# Updates the Rustle package on microsoft/winget-pkgs whenever a release is
-# published. Requires the following repository configuration:
-#   - Secret:   WINGET_CREATE_TOKEN  (GitHub PAT with permission to fork and
-#                                     open PRs against microsoft/winget-pkgs)
-#   - Variable: WINGET_PACKAGE_ID    (optional; defaults to FeiXiangShi.Rustle)
-# The first submission must be done manually with `wingetcreate new`; this
-# workflow only handles `wingetcreate update` for subsequent releases.
 name: WinGet
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types:
-      - completed
+  workflow_call:
+    inputs:
+      tag: {required: true, type: string}
+    secrets:
+      WINGET_CREATE_TOKEN: {required: false}
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag
-        required: true
-      version:
-        description: Optional package version without the leading v
-        required: false
+      tag: {description: Published stable tag, required: true, type: string}
 
-env:
-  APP_NAME: rustle
-  PACKAGE_ID: ${{ vars.WINGET_PACKAGE_ID || 'FeiXiangShi.Rustle' }}
-  WINGET_CREATE_TOKEN: ${{ secrets.WINGET_CREATE_TOKEN }}
+permissions:
+  contents: read
+
+concurrency:
+  group: distribute-winget
+  cancel-in-progress: false
 
 jobs:
   update:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
-    permissions:
-      contents: read
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    timeout-minutes: 20
+    env:
+      PACKAGE_ID: ${{ vars.WINGET_PACKAGE_ID || 'FeiXiangShi.Rustle' }}
     steps:
-      - name: Resolve release metadata
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify published MSI
         id: release
-        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python .github/scripts/stable_release.py winget
+
+      - name: Check existing package and pending submissions
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
-          $tag = "${{ github.event.workflow_run.head_branch }}"
-          if (-not $tag) {
-            $tag = "${{ inputs.tag }}"
+          if ($env:PACKAGE_ID -notmatch '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$') { throw 'Invalid package ID' }
+          $path = $env:PACKAGE_ID.Substring(0,1).ToLowerInvariant() + '/' + $env:PACKAGE_ID.Replace('.', '/')
+          $versions = gh api "repos/microsoft/winget-pkgs/contents/manifests/$path" --jq '.[].name'
+          if ($LASTEXITCODE) { throw 'Cannot verify existing versions' }
+          $pending = gh api -X GET search/issues -f "q=repo:microsoft/winget-pkgs is:pr is:open in:title $env:PACKAGE_ID $env:VERSION" --jq '.total_count'
+          if ($LASTEXITCODE) { throw 'Cannot verify pending submissions' }
+          $published = $versions | Where-Object { $_ -match '^\d+\.\d+\.\d+$' -and [version]$_ -ge [version]$env:VERSION }
+          if ($published -or [int]$pending -gt 0) {
+            Write-Host 'Already published or pending; no submission needed.'
+          } else {
+            'submit=true' >> $env:GITHUB_OUTPUT
           }
-          if (-not $tag) {
-            throw "A release tag is required."
+
+      - name: Verify WinGetCreate
+        if: steps.check.outputs.submit == 'true'
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile wingetcreate.exe
+          if ((Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') {
+            throw 'WinGetCreate checksum mismatch'
           }
 
-          $version = "${{ inputs.version }}"
-          if (-not $version) {
-            $version = $tag.TrimStart('v')
+      - name: Submit manifest
+        if: steps.check.outputs.submit == 'true'
+        env:
+          WINGET_CREATE_TOKEN: ${{ secrets.WINGET_CREATE_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          MSI_URL: ${{ steps.release.outputs.url }}
+        run: |
+          if (-not $env:WINGET_CREATE_TOKEN) {
+            Write-Host '::notice::WINGET_CREATE_TOKEN is not set. Skipping WinGet update.'
+            exit 0
           }
-
-          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/rustle-$version-windows-x86_64.msi"
-          $releaseNotesUrl = "https://github.com/${{ github.repository }}/releases/tag/$tag"
-
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "url=$url" >> $env:GITHUB_OUTPUT
-          "releaseNotesUrl=$releaseNotesUrl" >> $env:GITHUB_OUTPUT
-
-      - name: Skip when token is not configured
-        if: ${{ env.WINGET_CREATE_TOKEN == '' }}
-        shell: pwsh
-        run: |
-          Write-Host "::notice::WINGET_CREATE_TOKEN is not set. Skipping WinGet update."
-
-      - name: Download wingetcreate
-        if: ${{ env.WINGET_CREATE_TOKEN != '' }}
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-
-      - name: Update WinGet manifest
-        if: ${{ env.WINGET_CREATE_TOKEN != '' }}
-        shell: pwsh
-        run: |
-          .\wingetcreate.exe update "${{ env.PACKAGE_ID }}" `
-            -u "${{ steps.release.outputs.url }}|x64|machine" `
-            -v "${{ steps.release.outputs.version }}" `
-            --release-notes-url "${{ steps.release.outputs.releaseNotesUrl }}" `
-            -t "$env:WINGET_CREATE_TOKEN" `
-            --submit
+          .\wingetcreate.exe update $env:PACKAGE_ID -u "$env:MSI_URL|x64|machine" -v $env:VERSION `
+            --release-notes-url "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/v$env:VERSION" `
+            -t $env:WINGET_CREATE_TOKEN --submit

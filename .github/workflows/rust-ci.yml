@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: rust-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -34,9 +34,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+
+      - name: Check formatting and release policy
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check
+          python3 -m unittest discover -s .github/scripts
+          bash -n .github/scripts/smoke-appimage.sh
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -47,15 +54,18 @@ jobs:
       - name: Set up Rust
         run: rustup show
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
-      - name: Check and test
-        run: |
-          cargo check --locked --workspace
-          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          cargo test --locked --workspace --all-targets --all-features
+      - name: Check default features
+        run: cargo check --locked --workspace
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test all features
+        run: cargo test --locked --workspace --all-targets --all-features
 
       - name: Verify local audio with and without FFmpeg
         if: runner.os == 'Linux'
@@ -64,14 +74,20 @@ jobs:
           cargo test --locked -p rustle-audio ffmpeg_pcm_reaches_native_processing_and_automix -- --ignored
           RUSTLE_FFMPEG=0 cargo test --locked -p rustle-media local_format_matrix -- --ignored
 
-      - name: Check formatting, docs and dependencies
+      - name: Check documentation
+        if: runner.os == 'Linux'
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+
+      - name: Check unused dependencies
         if: runner.os == 'Linux'
         run: |
-          cargo fmt --all --check
-          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
-          cargo install cargo-deny --version "$(cat .cargo-deny-version)" --locked
           cargo install cargo-machete --version "$(cat .cargo-machete-version)" --locked
           cargo machete
+
+      - name: Audit all distribution targets
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-deny --version "$(cat .cargo-deny-version)" --locked
           for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
             cargo deny --locked --workspace --all-features --target "$target" check --allow license-not-encountered --allow unmatched-source --allow unmatched-skip --allow unnecessary-skip advisories licenses bans sources
           done
