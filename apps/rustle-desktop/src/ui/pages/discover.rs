@@ -160,7 +160,7 @@ fn personal_feature_row<'a>(
     } else {
         Length::Fixed(feature_metrics.width)
     };
-    let day = chrono::Local::now().format("%d").to_string();
+    let day = format!("{:02}", jiff::ZonedDateTime::now().day());
     let daily = feature_card::view(
         locale.get(Key::DiscoverDailyRecommend).to_string(),
         locale.get(Key::DiscoverDailyRecommendDesc).to_string(),

@@ -10,6 +10,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "Linux platform/Iced dependencies ksni, mpris-server and mundy still require zbus 5 and standalone zvariant; this is a maintenance notice, not a known vulnerability; remove when those owners migrate to zbus 6 with its integrated wire module" },
     { id = "RUSTSEC-2026-0371", reason = "Linux platform/Iced dependencies ksni, mpris-server and mundy still require zbus 5 and standalone zbus_names; this is a maintenance notice, not a known vulnerability; remove when those owners migrate to zbus 6 with its integrated names module" },
     { id = "RUSTSEC-2026-0372", reason = "Linux platform/Iced dependencies ksni, mpris-server and mundy still require zbus 5 and standalone zvariant_derive; this is a maintenance notice, not a known vulnerability; remove when those owners migrate to zbus 6 with its integrated derive macros" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (no vulnerability); Rustle code uses jiff, but the pinned ncm-api-rs protocol adapter still depends on chrono for request timestamps; remove when ncm-api-rs migrates to jiff/time or is replaced" },
 ]
 
 [licenses]
