@@ -886,6 +886,7 @@ impl App {
         song_id: i64,
         cover_path: String,
         artwork: Option<std::sync::Arc<image::DynamicImage>>,
+        palette: Option<crate::utils::DominantColors>,
     ) -> (Task<Message>, Task<Message>) {
         use crate::ui::effects::background::color_to_array;
 
@@ -924,6 +925,17 @@ impl App {
                 None => Message::Noop,
             },
         );
+
+        if let Some(colors) = palette {
+            let colors_task = Task::done(Message::LyricsBackgroundReady(
+                song_id,
+                path_msg_colors,
+                color_to_array(colors.primary),
+                color_to_array(colors.secondary),
+                color_to_array(colors.tertiary),
+            ));
+            return (image_task, colors_task);
+        }
 
         let colors_task = Task::perform(
             async move {
@@ -965,13 +977,14 @@ impl App {
         song_id: i64,
         cover_path: std::path::PathBuf,
     ) -> Task<Message> {
-        let artwork = self
+        let entry = self
             .ui
             .image_state
             .entries
             .values()
-            .find(|entry| entry.path == cover_path)
-            .and_then(|entry| entry.artwork.clone());
+            .find(|entry| entry.path == cover_path);
+        let artwork = entry.and_then(|entry| entry.artwork.clone());
+        let palette = entry.and_then(|entry| entry.palette.clone());
         let cover_path = cover_path.to_string_lossy().to_string();
         self.playback
             .preload_coordinator
@@ -986,7 +999,7 @@ impl App {
         }
 
         let (image_task, colors_task) =
-            Self::prepare_background_for_song_task(song_id, cover_path, artwork);
+            Self::prepare_background_for_song_task(song_id, cover_path, artwork, palette);
         Task::batch([image_task, colors_task])
     }
 

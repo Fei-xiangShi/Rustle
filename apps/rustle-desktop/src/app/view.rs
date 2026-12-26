@@ -356,10 +356,11 @@ impl App {
             .map(|idx| idx == 0)
             .unwrap_or(true);
 
-        let current_song_cover = self.playback.current_song.as_ref().and_then(|song| {
+        let cover_entry = self.playback.current_song.as_ref().and_then(|song| {
             let (kind, id) = crate::image::song_cover_key_for_source(song.id, &song.file_path)?;
-            self.ui.image_state.get(kind, id)
+            self.ui.image_state.thumbnail_entry(kind, id)
         });
+        let current_song_cover = cover_entry.map(|entry| &entry.handle);
 
         let current_favorite = self.playback.current_song.as_ref().and_then(|song| {
             (song.id < 0).then(|| {
@@ -374,6 +375,9 @@ impl App {
         });
 
         let progress_colors = self.playback.current_song.as_ref().and_then(|song| {
+            if let Some(colors) = cover_entry.and_then(|entry| entry.palette.as_ref()) {
+                return Some([colors.primary, colors.secondary, colors.tertiary]);
+            }
             self.playback
                 .preload_coordinator
                 .progress_colors(song.id)

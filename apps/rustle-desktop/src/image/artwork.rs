@@ -51,9 +51,7 @@ pub fn prepare(
         });
     ImageEntry {
         backing_file,
-        palette: Some(crate::utils::ColorPalette {
-            primary: crate::utils::DominantColors::from_image(&image).primary,
-        }),
+        palette: Some(crate::utils::DominantColors::from_image(&image)),
         path,
         handle,
         dimensions,
@@ -86,6 +84,28 @@ mod tests {
                 image::Rgb([color, 0, 0]),
             )),
         )
+    }
+
+    #[test]
+    fn cached_thumbnail_keeps_its_full_palette_when_hero_arrives() {
+        let mut state = crate::app::ImageState::default();
+        let kind = ImageKind::SongCover;
+        let thumbnail = entry(200, "thumbnail");
+        let expected =
+            crate::utils::DominantColors::from_image(thumbnail.artwork.as_ref().unwrap());
+        let handle = thumbnail.handle.id();
+        state.insert_prepared(kind, 42, ImageVariant::Thumbnail, thumbnail);
+        let check = |state: &crate::app::ImageState| {
+            let cached = state.thumbnail_entry(kind, 42).unwrap();
+            let colors = cached.palette.as_ref().unwrap();
+            assert_eq!(cached.handle.id(), handle);
+            assert_eq!(colors.primary, expected.primary);
+            assert_eq!(colors.secondary, expected.secondary);
+            assert_eq!(colors.tertiary, expected.tertiary);
+        };
+        check(&state);
+        state.insert_prepared(kind, 42, ImageVariant::Hero, entry(50, "hero"));
+        check(&state);
     }
 
     #[test]

@@ -66,12 +66,7 @@ pub(crate) fn remove_cached_image(dir: &Path, stem: &str) {
 // Color Extraction
 // ============================================================================
 
-/// Extracted color palette from an image (simple 2-color version)
-#[derive(Debug, Clone)]
-pub struct ColorPalette {
-    /// Primary dominant color
-    pub primary: Color,
-}
+pub type ColorPalette = DominantColors;
 
 impl ColorPalette {
     /// Extract dominant color from an image file
@@ -86,9 +81,7 @@ impl ColorPalette {
                     colors.primary.g,
                     colors.primary.b
                 );
-                Some(Self {
-                    primary: colors.primary,
-                })
+                Some(colors)
             }
             None => {
                 tracing::warn!("Failed to extract colors from {:?}", path);

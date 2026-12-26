@@ -189,12 +189,21 @@ impl ImageState {
         self.entries.insert(key, entry);
     }
 
+    pub(crate) fn thumbnail_entry(
+        &self,
+        kind: crate::image::ImageKind,
+        id: u64,
+    ) -> Option<&ImageEntry> {
+        self.entries
+            .get(&(kind, id, crate::image::ImageVariant::Thumbnail))
+    }
+
     pub fn get(
         &self,
         kind: crate::image::ImageKind,
         id: u64,
     ) -> Option<&iced::widget::image::Handle> {
-        self.get_variant(kind, id, crate::image::ImageVariant::Thumbnail)
+        self.thumbnail_entry(kind, id).map(|entry| &entry.handle)
     }
 
     pub fn get_variant(
