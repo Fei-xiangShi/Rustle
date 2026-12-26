@@ -32,9 +32,12 @@ pub fn init_audio(
     let audio_chain = AudioProcessingChain::new();
 
     // Apply settings to the chain
+    audio_chain.set_normalization(settings.playback.volume_normalization);
+    audio_chain.set_automix(settings.playback.automix_enabled);
     audio_chain.set_equalizer_enabled(settings.playback.equalizer_enabled);
     audio_chain.set_equalizer_gains(settings.playback.equalizer_values);
     audio_chain.set_preamp(settings.playback.equalizer_preamp);
+    audio_chain.set_analysis_decay(settings.playback.spectrum_decay);
 
     // Spawn audio thread
     let device_name = settings.system.audio_output_device.as_deref();

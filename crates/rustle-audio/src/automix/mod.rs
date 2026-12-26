@@ -21,7 +21,6 @@ pub const ANALYSIS_SCHEMA_VERSION: u32 = 3;
 pub const ANALYZER_VERSION: &str = "rustle-native-v3";
 pub const DEFAULT_ANALYSIS_MAX_SECONDS: u32 = 60;
 pub const BASELINE_CROSSFADE_MS: u32 = 5_000;
-pub const MANUAL_CROSSFADE_MS: u32 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisConfig {
@@ -837,6 +836,9 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionFallback {
+    AnalysisMissing,
+    Late,
+    EntryUnavailable,
     LowConfidence,
     InvalidBounds,
 }
@@ -850,6 +852,8 @@ pub enum TransitionKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransitionDirective {
+    pub revision: u32,
+    pub fallback: Option<TransitionFallback>,
     pub kind: TransitionKind,
     pub duration: Duration,
     pub entry: Duration,
@@ -859,10 +863,27 @@ pub struct TransitionDirective {
 }
 
 impl TransitionDirective {
+    pub fn downgrade(&self, reason: TransitionFallback) -> Self {
+        Self {
+            revision: self.revision,
+            fallback: Some(reason),
+            ..Self::baseline_natural(self.group)
+        }
+    }
+
+    pub fn authorized(&self, revision: u32) -> bool {
+        self.kind != TransitionKind::Manual
+            && self.revision == revision
+            && revision & 1 != 0
+            && !self.duration.is_zero()
+    }
+
     pub fn manual(group: ScheduleGroup) -> Self {
         Self {
+            revision: 0,
+            fallback: None,
             kind: TransitionKind::Manual,
-            duration: Duration::from_millis(MANUAL_CROSSFADE_MS.into()),
+            duration: Duration::ZERO,
             entry: Duration::ZERO,
             expected_exit: None,
             group,
@@ -872,6 +893,8 @@ impl TransitionDirective {
 
     pub fn baseline_natural(group: ScheduleGroup) -> Self {
         Self {
+            revision: 0,
+            fallback: None,
             kind: TransitionKind::BaselineNatural,
             duration: Duration::from_millis(BASELINE_CROSSFADE_MS.into()),
             entry: Duration::ZERO,
@@ -887,6 +910,8 @@ impl TransitionDirective {
         automation: AdvancedAutomation,
     ) -> Self {
         Self {
+            revision: 0,
+            fallback: None,
             kind: TransitionKind::Automix,
             duration: plan.duration,
             entry: plan.entry,
@@ -1718,10 +1743,7 @@ mod tests {
     #[test]
     fn transition_directives_keep_manual_and_natural_policies_separate() {
         let group = ScheduleGroup(7);
-        assert_eq!(
-            TransitionDirective::manual(group).duration,
-            Duration::from_millis(MANUAL_CROSSFADE_MS.into())
-        );
+        assert_eq!(TransitionDirective::manual(group).duration, Duration::ZERO);
         assert_eq!(
             TransitionDirective::baseline_natural(group).duration,
             Duration::from_millis(BASELINE_CROSSFADE_MS.into())

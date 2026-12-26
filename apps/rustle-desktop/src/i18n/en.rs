@@ -83,10 +83,12 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::SettingsMusicQuality => "Music Quality",
         Key::SettingsMusicQualityDesc => "Select audio quality for online streaming",
         Key::SettingsFadeInOut => "Fade In/Out",
-        Key::SettingsFadeInOutDesc => "Smooth volume transition when playing/pausing",
+        Key::SettingsFadeInOutDesc => {
+            "Fade on play, pause and manual skips, not between consecutive tracks"
+        }
         Key::SettingsAutomix => "Automix",
         Key::SettingsAutomixDesc => {
-            "Analyze adjacent tracks for beat, loudness, and bass-aware transitions"
+            "Mix adjacent tracks automatically, falling back to a crossfade. Off plays tracks without overlap."
         }
         Key::SettingsVolumeNormalization => "Volume Normalization",
         Key::SettingsVolumeNormalizationDesc => "Auto-adjust volume for consistent playback",
@@ -94,6 +96,19 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::SettingsEqualizerDesc => "Enable audio equalizer",
 
         // Audio Engine Page
+        Key::EffectsIdle => "Ready",
+        Key::EffectsScheduled => "Scheduled",
+        Key::EffectsCrossfade => "Crossfade",
+        Key::EffectsReleasing => "Releasing",
+        Key::EffectsPausing => "Fading to pause",
+        Key::EffectsMissing => "Analysis unavailable",
+        Key::EffectsConfidence => "Low confidence",
+        Key::EffectsBounds => "Invalid timing",
+        Key::EffectsLate => "Late handoff",
+        Key::EffectsEntry => "Entry seek unavailable",
+        Key::EffectsSwitching => "Switching tracks",
+        Key::EffectsBass => "Bass swap",
+        Key::EffectsActive => "Mixing",
         Key::AudioEngineTitle => "Rustle Audio Engine",
         Key::AudioEngineDesc => "Advanced audio processing and visualization",
         Key::AudioEngineEqualizer => "Equalizer",

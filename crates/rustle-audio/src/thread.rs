@@ -553,6 +553,7 @@ struct OutputRecoveryBase {
     intent: OutputRecoveryIntent,
     volume: f32,
     track_gain: f32,
+    anchors: (u32, [f32; 2]),
     pending_seek: Option<super::identity::SeekNonce>,
 }
 
@@ -729,6 +730,7 @@ fn capture_output_recovery_base(
         intent,
         volume: info.volume,
         track_gain: player.current_track_gain(),
+        anchors: player.anchors(),
         pending_seek: None,
     }
 }
@@ -1011,6 +1013,7 @@ fn handle_output_recovery_result(
             let resolved_selection = candidate.selected_device_id();
             let active_device = candidate.active_device().clone();
             let final_intent = base.intent;
+            candidate.restore_anchors(base.anchors);
             if final_intent == OutputRecoveryIntent::Playing
                 && !matches!(&base.source, OutputRecoverySource::Idle)
             {
@@ -1331,6 +1334,8 @@ async fn audio_thread_main(
         super::automix::SCHEDULER_HORIZON_MS,
     ));
 
+    let mut switching: Option<(AudioCommand, Instant)> = None;
+    let mut queued = None;
     let mut next_maintenance = tokio::time::Instant::now() + CONTROL_MAINTENANCE_INTERVAL;
 
     loop {
@@ -1338,19 +1343,34 @@ async fn audio_thread_main(
         // wake at its audio-clock deadline so the handoff lands within timer
         // resolution instead of up to one maintenance interval late.
         let wake_at = transition_wake_deadline(
-            transition_scheduler.next_deadline(),
+            transition_scheduler.next_deadline().filter(|_| {
+                !player.has_pending_pause() && state.get_info().status == PlaybackStatus::Playing
+            }),
             &player.get_info(),
             tokio::time::Instant::now(),
         )
         .map_or(next_maintenance, |deadline| deadline.min(next_maintenance));
-        let event = next_control_event(
-            &mut command_rx,
-            &mut preparation_result_rx,
-            &mut seek_result_rx,
-            &mut output_recovery_result_rx,
-            wake_at,
-        )
-        .await;
+        let completing_switch = switching.as_ref().is_some_and(|(_, started)| {
+            player.switch_fade_complete() || started.elapsed() >= Duration::from_millis(500)
+        });
+        let event = if completing_switch {
+            ControlEvent::Command(switching.take().unwrap().0)
+        } else if let Some(command) = queued.take() {
+            ControlEvent::Command(command)
+        } else {
+            next_control_event(
+                &mut command_rx,
+                &mut preparation_result_rx,
+                &mut seek_result_rx,
+                &mut output_recovery_result_rx,
+                if switching.is_some() || player.has_pending_pause() {
+                    wake_at.min(tokio::time::Instant::now() + Duration::from_millis(5))
+                } else {
+                    wake_at
+                },
+            )
+            .await
+        };
         let now = tokio::time::Instant::now();
         let maintenance_due = now >= next_maintenance;
         if maintenance_due {
@@ -1637,56 +1657,58 @@ async fn audio_thread_main(
             ControlEvent::Command(cmd) => cmd,
         };
 
-        if matches!(
-            &cmd,
-            AudioCommand::Play { .. }
-                | AudioCommand::LoadPaused { .. }
-                | AudioCommand::LoadPausedStreaming { .. }
-                | AudioCommand::PlayAt { .. }
-                | AudioCommand::PlayStreaming { .. }
-                | AudioCommand::Stop { .. }
-                | AudioCommand::PlayPreloaded { .. }
-        ) {
-            output_recovery.note_source_changed();
-        }
-
-        if matches!(
-            &cmd,
-            AudioCommand::Play { .. }
-                | AudioCommand::LoadPaused { .. }
-                | AudioCommand::LoadPausedStreaming { .. }
-                | AudioCommand::PlayAt { .. }
-                | AudioCommand::PlayStreaming { .. }
-                | AudioCommand::Stop { .. }
-                | AudioCommand::Seek { .. }
-                | AudioCommand::PlayPreloaded { .. }
-                | AudioCommand::SwitchDevice { .. }
-        ) {
-            cancel_scheduled_transition(
-                &mut scheduled_transition,
-                &mut transition_scheduler,
-                &mut preloaded_sinks,
+        let interrupts_switch = cmd.replaces_source()
+            || matches!(
+                &cmd,
+                AudioCommand::Pause { .. }
+                    | AudioCommand::Resume { .. }
+                    | AudioCommand::Seek { .. }
+                    | AudioCommand::SwitchDevice { .. }
             );
-        }
-        if matches!(
-            &cmd,
-            AudioCommand::Play { .. }
-                | AudioCommand::LoadPaused { .. }
-                | AudioCommand::LoadPausedStreaming { .. }
-                | AudioCommand::PlayAt { .. }
-                | AudioCommand::PlayStreaming { .. }
-                | AudioCommand::Stop { .. }
-                | AudioCommand::PlayPreloaded { .. }
-                | AudioCommand::SwitchDevice { .. }
-        ) {
-            seek_worker.cancel_active();
-            preparation_pool.cancel_active_playback();
+        let (cmd, completing_switch) =
+            if interrupts_switch && let Some((pending, started)) = switching.take() {
+                if cmd.resolves(&pending) {
+                    switching = Some((cmd, started));
+                    continue;
+                }
+                queued = Some(cmd);
+                (pending, true)
+            } else {
+                (cmd, completing_switch)
+            };
+        if !completing_switch {
+            let replace = cmd.replaces_source();
+            let detach = replace || matches!(cmd, AudioCommand::SwitchDevice { .. });
+            if replace {
+                output_recovery.note_source_changed();
+            }
+            if detach || matches!(cmd, AudioCommand::Seek { .. }) {
+                cancel_scheduled_transition(
+                    &mut scheduled_transition,
+                    &mut transition_scheduler,
+                    &mut preloaded_sinks,
+                );
+            }
+            if detach {
+                seek_worker.cancel_active();
+                preparation_pool.cancel_active_playback();
+            }
         }
         // Every command path falls through to the shared maintenance pass
         // below. Early exits must leave this block rather than `continue` the
         // actor loop, otherwise a due maintenance tick (finish detection,
         // transition deadlines, fade completion) would be silently dropped.
         'command: {
+            if !completing_switch
+                && cmd
+                    .fade_owner()
+                    .is_some_and(|owner| generation.accepts(owner))
+                && state.get_info().status == PlaybackStatus::Playing
+                && player.begin_switch_fade()
+            {
+                switching = Some((cmd, Instant::now()));
+                break 'command;
+            }
             match cmd {
                 AudioCommand::Play {
                     context,
@@ -1913,6 +1935,7 @@ async fn audio_thread_main(
                                 buf.policy().low_water_mark_bytes()
                             );
                             let position = player.get_info().position;
+                            player.defer_resume(fade_in);
                             enter_buffering(
                                 &mut player,
                                 &state,
@@ -1933,7 +1956,7 @@ async fn audio_thread_main(
                     let _ = event_tx.send(AudioEvent::Resumed { context });
                 }
 
-                AudioCommand::Stop { context } => {
+                AudioCommand::Stop { context, .. } => {
                     if !generation.accepts(&context) {
                         break 'command;
                     }
@@ -2231,7 +2254,8 @@ async fn audio_thread_main(
                     if !owner_current {
                         break 'command;
                     }
-                    if !generation.accepts_preload(&identity)
+                    if !transition.authorized(player.processing_chain().automix_revision())
+                        || !generation.accepts_preload(&identity)
                         || owner.generation != identity.generation
                         || owner.cancellation != identity.cancellation
                         || !preload_ready
@@ -2384,6 +2408,9 @@ async fn audio_thread_main(
                 AudioCommand::DeviceSignalWake => {}
             }
         }
+        if completing_switch {
+            player.undo_switch_fade();
+        }
 
         if run_control_maintenance(
             &mut player,
@@ -2478,8 +2505,17 @@ fn run_control_maintenance(
     // before the scheduled deadline (metadata duration longer than the real
     // audio), the deadline would never be reached; promote immediately.
     let outgoing_ended = playback_reached_end(player, current_buffer.as_ref());
-    let mut due_transition = transition_scheduler.poll(player.get_info().position);
+    let info = player.get_info();
+    let advancing = info.status == PlaybackStatus::Playing
+        && !player.has_pending_pause()
+        && state.get_info().status == PlaybackStatus::Playing;
+    let mut due_transition = if advancing {
+        transition_scheduler.poll(info.position)
+    } else {
+        None
+    };
     if due_transition.is_none()
+        && advancing
         && outgoing_ended
         && let Some(group) = scheduled_transition
             .as_ref()
@@ -2551,9 +2587,8 @@ fn run_control_maintenance(
                         if action.underrun
                             && transition.kind == super::automix::TransitionKind::Automix
                         {
-                            transition = super::automix::TransitionDirective::baseline_natural(
-                                transition.group,
-                            );
+                            transition =
+                                transition.downgrade(super::automix::TransitionFallback::Late);
                         }
                         finished_guard.reset();
                         let outgoing_shared_buffer = if will_overlap {
@@ -2598,6 +2633,11 @@ fn run_control_maintenance(
     }
 
     let _ = player.poll_transition();
+    player.sync_effects(
+        scheduled_transition
+            .as_ref()
+            .map(|scheduled| &scheduled.transition),
+    );
 
     if player.poll_pending_pause() {
         update_state_from_player(player, state);
@@ -4081,6 +4121,9 @@ fn check_playback_finished(
     }
 
     if player.is_finished()
+        && !player.switching()
+        && !player.has_pending_pause()
+        && player.get_info().status != PlaybackStatus::Paused
         && let Some(context) = context
         && generation.accepts(context)
         && finished_guard.try_mark(context.generation)
@@ -4181,6 +4224,7 @@ mod tests {
         critical_tx
             .try_send(AudioCommand::Stop {
                 context: stop_context.clone(),
+                fade_out: false,
             })
             .unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4196,7 +4240,7 @@ mod tests {
         ));
         assert!(matches!(
             event,
-            ControlEvent::Command(AudioCommand::Stop { context }) if context == stop_context
+            ControlEvent::Command(AudioCommand::Stop { context, .. }) if context == stop_context
         ));
 
         let started = Instant::now();

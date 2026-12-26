@@ -90,7 +90,10 @@ pub enum AudioCommand {
         fade_in: bool,
     },
     /// Stop playback
-    Stop { context: PlaybackContext },
+    Stop {
+        context: PlaybackContext,
+        fade_out: bool,
+    },
     /// Seek to position
     Seek {
         context: PlaybackContext,
@@ -145,6 +148,62 @@ pub enum AudioCommand {
     BufferDataAvailable,
     /// Wake the actor to drain coalesced native device/output signals.
     DeviceSignalWake,
+}
+
+impl AudioCommand {
+    pub(crate) fn replaces_source(&self) -> bool {
+        matches!(
+            self,
+            Self::Play { .. }
+                | Self::PlayAt { .. }
+                | Self::PlayStreaming { .. }
+                | Self::PlayPreloaded { .. }
+                | Self::LoadPaused { .. }
+                | Self::LoadPausedStreaming { .. }
+                | Self::Stop { .. }
+        )
+    }
+
+    pub(crate) fn fade_owner(&self) -> Option<&PlaybackContext> {
+        match self {
+            Self::Play {
+                context,
+                fade_in: true,
+                ..
+            }
+            | Self::PlayAt {
+                context,
+                fade_in: true,
+                ..
+            }
+            | Self::PlayStreaming {
+                context,
+                fade_in: true,
+                ..
+            }
+            | Self::PlayPreloaded {
+                context,
+                fade_in: true,
+                ..
+            }
+            | Self::Stop {
+                context,
+                fade_out: true,
+            } => Some(context),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolves(&self, pending: &Self) -> bool {
+        let Self::Stop {
+            context: owner,
+            fade_out: true,
+        } = pending
+        else {
+            return false;
+        };
+        matches!(self, Self::Play {context, ..} | Self::PlayStreaming {context, ..} | Self::PlayAt {context, ..} if context == owner)
+    }
 }
 
 impl std::fmt::Debug for AudioCommand {
@@ -888,6 +947,29 @@ pub fn audio_event_channel() -> (AudioEventSender, AudioEventReceiver) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_matching_resolution_can_reuse_an_inflight_switch_fade() {
+        let generation = crate::identity::PlaybackGenerationController::new();
+        let context = generation.activate_generation();
+        let pending = AudioCommand::Stop {
+            context: context.clone(),
+            fade_out: true,
+        };
+        let play = |context| AudioCommand::Play {
+            context,
+            request_id: 5,
+            path: PathBuf::new(),
+            fade_in: true,
+            track_gain: 1.0,
+        };
+        assert!(play(context.clone()).resolves(&pending));
+        assert!(!play(generation.activate_generation()).resolves(&pending));
+        assert!(!play(context.clone()).resolves(&AudioCommand::Stop {
+            context,
+            fade_out: false
+        }));
+    }
 
     #[test]
     fn display_position_pins_seek_target_until_the_actor_takes_the_command() {

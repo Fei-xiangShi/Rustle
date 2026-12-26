@@ -278,7 +278,7 @@ impl AudioAnalysisData {
         ) {
             let freq_data = spectrum.data();
             let mut freq_idx = 0;
-            for bar_idx in 0..SPECTRUM_BARS {
+            for (bar_idx, bar) in reader.spectrum_db.iter_mut().enumerate() {
                 let t0 = bar_idx as f32 / SPECTRUM_BARS as f32;
                 let t1 = (bar_idx + 1) as f32 / SPECTRUM_BARS as f32;
                 let freq_low = MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(t0);
@@ -307,8 +307,8 @@ impl AudioAnalysisData {
                 } else {
                     -60.0
                 };
-                let current = reader.spectrum_db[bar_idx];
-                reader.spectrum_db[bar_idx] = if db > current {
+                let current = *bar;
+                *bar = if db > current {
                     // Attack: fast rise
                     current * attack_keep + db * (1.0 - attack_keep)
                 } else {

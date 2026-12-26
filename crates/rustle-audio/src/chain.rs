@@ -1,12 +1,3 @@
-//! Audio processing chain
-//!
-//! Unified audio processing pipeline that combines:
-//! - Preamp (gain control before EQ)
-//! - 10-band parametric equalizer
-//! - Fade envelope
-//! - Real-time audio analyzer for visualization
-//!
-
 use rodio::Source;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
@@ -15,7 +6,42 @@ use super::analyzer::{AnalyzingSource, AudioAnalysisData};
 use super::equalizer::{Equalizer, EqualizerParams};
 use super::fade::{FadeControl, FadeEnvelope};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransitionPhase {
+    #[default]
+    Idle,
+    Scheduled,
+    Switching,
+    Crossfade,
+    Automix,
+    Releasing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EffectSnapshot {
+    pub phase: TransitionPhase,
+    pub fallback: Option<super::automix::TransitionFallback>,
+    pub pausing: bool,
+    pub normalizing: bool,
+    pub gain_db: f32,
+    pub track_gain_db: f32,
+    pub rate: Option<f32>,
+    pub bass_swap: bool,
+    pub revision: u32,
+    pub automix_enabled: bool,
+}
+
+pub(crate) struct MasterBus {
+    pub mixer: rodio::mixer::Mixer,
+    pub transport: FadeControl,
+    pub volume: FadeControl,
+    pub analysis: AudioAnalysisData,
+}
+
 struct AudioProcessingChainShared {
+    normalize: AtomicBool,
+    automix_revision: AtomicU32,
+    snapshot: RwLock<EffectSnapshot>,
     preamp_linear_bits: Arc<AtomicU32>,
     eq_params: EqualizerParams,
     analysis_enabled: AtomicBool,
@@ -24,26 +50,18 @@ struct AudioProcessingChainShared {
     idle_analysis: AudioAnalysisData,
 }
 
-/// Shared audio processing chain configuration.
-///
-/// Only persistent DSP configuration lives here. Per-playback runtime state
-/// such as fades and analyzer buffers live in `PlaybackProcessingRuntime`.
 #[derive(Clone)]
 pub struct AudioProcessingChain {
     shared: Arc<AudioProcessingChainShared>,
 }
 
-/// Per-playback processing runtime state.
-///
-/// Each sink gets its own runtime so current playback and preloaded sinks do
-/// not share fade or analyzer state.
 #[derive(Clone)]
 pub struct PlaybackProcessingRuntime {
     fade_control: FadeControl,
     automix_gain_bits: Arc<AtomicU32>,
     bass_control: BassAutomationControl,
     natural_end: Arc<AtomicBool>,
-    analysis: AudioAnalysisData,
+    normalized_automix_gain_bits: Arc<AtomicU32>,
     starvation: super::streaming::StarvationStats,
 }
 
@@ -63,6 +81,9 @@ impl AudioProcessingChain {
 
         Self {
             shared: Arc::new(AudioProcessingChainShared {
+                normalize: AtomicBool::new(false),
+                automix_revision: AtomicU32::new(0),
+                snapshot: RwLock::new(EffectSnapshot::default()),
                 preamp_linear_bits: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
                 eq_params: EqualizerParams::new(),
                 analysis_enabled: AtomicBool::new(false),
@@ -148,13 +169,78 @@ impl AudioProcessingChain {
     // ========================================================================
 
     pub fn create_runtime(&self) -> PlaybackProcessingRuntime {
-        PlaybackProcessingRuntime::new(self.analysis_decay())
+        PlaybackProcessingRuntime::new()
     }
 
-    pub fn activate_runtime(&self, runtime: Option<&PlaybackProcessingRuntime>) {
-        let analysis = if let Some(runtime) = runtime {
-            runtime.prepare_analysis(self.analysis_enabled(), self.analysis_decay());
-            runtime.analysis.clone()
+    pub fn set_normalization(&self, enabled: bool) {
+        self.shared.normalize.store(enabled, Ordering::Release);
+    }
+
+    pub fn normalization_enabled(&self) -> bool {
+        self.shared.normalize.load(Ordering::Acquire)
+    }
+
+    pub fn set_automix(&self, enabled: bool) {
+        let mut revision = self.automix_revision();
+        while (revision & 1 != 0) != enabled {
+            match self.shared.automix_revision.compare_exchange_weak(
+                revision,
+                revision.wrapping_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(current) => revision = current,
+            }
+        }
+    }
+
+    pub fn automix_revision(&self) -> u32 {
+        self.shared.automix_revision.load(Ordering::Acquire)
+    }
+
+    pub fn effects(&self) -> EffectSnapshot {
+        self.shared
+            .snapshot
+            .read()
+            .map(|value| *value)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn publish(&self, snapshot: EffectSnapshot) {
+        if let Ok(mut value) = self.shared.snapshot.write() {
+            *value = snapshot;
+        }
+    }
+
+    pub(crate) fn master(
+        &self,
+        channels: rodio::ChannelCount,
+        rate: rodio::SampleRate,
+    ) -> (MasterBus, impl Source<Item = f32> + Send + use<>) {
+        let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+        mixer.add(rodio::source::Zero::new(channels, rate));
+        let bus = MasterBus {
+            mixer,
+            transport: FadeControl::new(1.0),
+            volume: FadeControl::new(1.0),
+            analysis: AudioAnalysisData::new(),
+        };
+        bus.analysis.set_enabled(false);
+        let preamp = GainSource::new(mixed, Gain::Preamp(self.shared.clone()));
+        let eq = Equalizer::new(preamp, self.shared.eq_params.clone());
+        let transport = FadeEnvelope::new(eq, bus.transport.clone());
+        let volume = FadeEnvelope::new(transport, bus.volume.clone());
+        let output = AnalyzingSource::new(SoftClipSource::new(volume), bus.analysis.clone());
+        (bus, output)
+    }
+
+    pub(crate) fn activate_master(&self, bus: Option<&MasterBus>) {
+        let analysis = if let Some(bus) = bus {
+            bus.analysis.set_decay(self.analysis_decay());
+            bus.analysis.reset();
+            bus.analysis.set_enabled(self.analysis_enabled());
+            bus.analysis.clone()
         } else {
             self.shared.idle_analysis.reset();
             self.shared.idle_analysis.set_enabled(false);
@@ -189,8 +275,6 @@ impl AudioProcessingChain {
     where
         S: Source<Item = f32>,
     {
-        // Each equalizer instance derives its sample rate from its own source;
-        // a preload at a different rate must not retune the playing track.
         ProcessedSource::new(source, self.shared.clone(), runtime, track_gain)
     }
 }
@@ -202,17 +286,13 @@ impl Default for AudioProcessingChain {
 }
 
 impl PlaybackProcessingRuntime {
-    fn new(analysis_decay: f32) -> Self {
-        let analysis = AudioAnalysisData::new();
-        analysis.set_enabled(false);
-        analysis.set_decay(analysis_decay);
-
+    fn new() -> Self {
         Self {
+            normalized_automix_gain_bits: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
             fade_control: FadeControl::new(1.0),
             automix_gain_bits: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
             bass_control: BassAutomationControl::new(1.0),
             natural_end: Arc::new(AtomicBool::new(false)),
-            analysis,
             starvation: super::streaming::StarvationStats::default(),
         }
     }
@@ -240,10 +320,6 @@ impl PlaybackProcessingRuntime {
         self.fade_control.fade_to(volume, duration);
     }
 
-    pub(crate) fn fade_from_to(&self, from: f32, volume: f32, duration: std::time::Duration) {
-        self.fade_control.fade_from_to(from, volume, duration);
-    }
-
     pub(crate) fn crossfade_to(&self, volume: f32, duration: std::time::Duration) {
         self.fade_control.fade_to_equal_power(volume, duration);
     }
@@ -261,20 +337,27 @@ impl PlaybackProcessingRuntime {
         self.fade_control.is_complete()
     }
 
-    pub(crate) fn set_automix_gain_db(&self, gain_db: f32) {
-        let gain_db = if gain_db.is_finite() { gain_db } else { 0.0 };
-        let linear = 10.0_f32.powf(gain_db.clamp(-9.0, 9.0) / 20.0);
-        self.automix_gain_bits
-            .store(linear.to_bits(), Ordering::Release);
+    pub(crate) fn set_automix_gains(&self, gains: [f32; 2]) {
+        for (bits, db) in [&self.automix_gain_bits, &self.normalized_automix_gain_bits]
+            .into_iter()
+            .zip(gains)
+        {
+            let db = if db.is_finite() {
+                db.clamp(-9.0, 9.0)
+            } else {
+                0.0
+            };
+            bits.store(10.0_f32.powf(db / 20.0).to_bits(), Ordering::Release);
+        }
     }
 
-    pub(crate) fn automix_gain_db(&self) -> f32 {
-        let linear = f32::from_bits(self.automix_gain_bits.load(Ordering::Acquire));
-        if linear.is_finite() && linear > 0.0 {
-            20.0 * linear.log10()
+    pub(crate) fn automix_gain_db(&self, normalized: bool) -> f32 {
+        let bits = if normalized {
+            &self.normalized_automix_gain_bits
         } else {
-            0.0
-        }
+            &self.automix_gain_bits
+        };
+        20.0 * f32::from_bits(bits.load(Ordering::Acquire)).log10()
     }
 
     pub(crate) fn set_bass_mix(&self, mix: f32) {
@@ -295,7 +378,7 @@ impl PlaybackProcessingRuntime {
     }
 
     pub(crate) fn reset_automix(&self) {
-        self.set_automix_gain_db(0.0);
+        self.set_automix_gains([0.0; 2]);
         self.reset_automix_transition();
     }
 
@@ -311,12 +394,6 @@ impl PlaybackProcessingRuntime {
 
     pub(crate) fn reset_natural_end(&self) {
         self.natural_end.store(false, Ordering::Release);
-    }
-
-    fn prepare_analysis(&self, enabled: bool, decay: f32) {
-        self.analysis.set_decay(decay);
-        self.analysis.reset();
-        self.analysis.set_enabled(enabled);
     }
 }
 
@@ -349,19 +426,8 @@ impl BassAutomationControl {
     }
 }
 
-type ProcessingPipeline<S> = CompletionSource<
-    AnalyzingSource<
-        FadeEnvelope<
-            SoftClipSource<
-                BassSwapSource<AutomixGainSource<Equalizer<PreampSource<TrackGainSource<S>>>>>,
-            >,
-        >,
-    >,
->;
+type ProcessingPipeline<S> = CompletionSource<FadeEnvelope<BassSwapSource<GainSource<S>>>>;
 
-/// Audio source with processing chain applied
-///
-/// This wraps the source and applies track gain, preamp, EQ, fade, and analysis in sequence.
 pub struct ProcessedSource<S>
 where
     S: Source<Item = f32>,
@@ -380,18 +446,21 @@ where
         runtime: PlaybackProcessingRuntime,
         track_gain: f32,
     ) -> Self {
-        // Source -> TrackGain -> Preamp -> EQ -> Automix loudness -> Bass Swap
-        // -> SoftClip -> Fade -> Analyzer -> natural-end signal.
-        let track_gain_source = TrackGainSource::new(source, track_gain);
-        let preamp_source = PreampSource::new(track_gain_source, shared.preamp_linear_bits.clone());
-        let eq_source = Equalizer::new(preamp_source, shared.eq_params.clone());
-        let gain_source = AutomixGainSource::new(eq_source, runtime.automix_gain_bits.clone());
-        let bass_source = BassSwapSource::new(gain_source, runtime.bass_control.clone());
-        let clip_source = SoftClipSource::new(bass_source);
-        let fade_source = FadeEnvelope::new(clip_source, runtime.fade_control.clone());
-        let analyzed = AnalyzingSource::new(fade_source, runtime.analysis.clone());
-        let completed = CompletionSource::new(analyzed, runtime.natural_end.clone());
-
+        let gain = Gain::Track {
+            shared,
+            raw: if track_gain.is_finite() && track_gain > 0.0 {
+                track_gain
+            } else {
+                1.0
+            },
+            anchors: [
+                runtime.automix_gain_bits,
+                runtime.normalized_automix_gain_bits,
+            ],
+        };
+        let bass = BassSwapSource::new(GainSource::new(source, gain), runtime.bass_control);
+        let fade = FadeEnvelope::new(bass, runtime.fade_control);
+        let completed = CompletionSource::new(fade, runtime.natural_end);
         Self { inner: completed }
     }
 }
@@ -436,180 +505,82 @@ where
     }
 }
 
-/// Per-track gain applied from normalization metadata or waveform analysis.
-struct TrackGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    source: S,
-    gain: f32,
+enum Gain {
+    Preamp(Arc<AudioProcessingChainShared>),
+    Track {
+        shared: Arc<AudioProcessingChainShared>,
+        raw: f32,
+        anchors: [Arc<AtomicU32>; 2],
+    },
 }
 
-impl<S> TrackGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    fn new(source: S, gain: f32) -> Self {
+impl Gain {
+    fn target(&self) -> f32 {
+        match self {
+            Self::Preamp(shared) if shared.eq_params.is_enabled() => {
+                f32::from_bits(shared.preamp_linear_bits.load(Ordering::Acquire))
+            }
+            Self::Preamp(_) => 1.0,
+            Self::Track {
+                shared,
+                raw,
+                anchors,
+            } => {
+                let normalize = shared.normalize.load(Ordering::Acquire);
+                let anchor =
+                    f32::from_bits(anchors[usize::from(normalize)].load(Ordering::Acquire));
+                anchor * if normalize { *raw } else { 1.0 }
+            }
+        }
+    }
+}
+
+struct GainSource<S> {
+    source: S,
+    gain: Gain,
+    current: f32,
+    target: f32,
+    remaining: u32,
+    channel: u16,
+}
+
+impl<S: Source> GainSource<S> {
+    fn new(source: S, gain: Gain) -> Self {
         Self {
             source,
-            gain: if gain.is_finite() && gain > 0.0 {
-                gain
-            } else {
-                1.0
-            },
+            gain,
+            current: f32::NAN,
+            target: f32::NAN,
+            remaining: 0,
+            channel: 0,
         }
     }
 }
 
-impl<S> Iterator for TrackGainSource<S>
-where
-    S: Source<Item = f32>,
-{
+impl<S: Source> Iterator for GainSource<S> {
     type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
+    fn next(&mut self) -> Option<f32> {
         let sample = self.source.next()?;
-        let gain = self.gain;
-
-        if (gain - 1.0).abs() < 0.001 {
-            Some(sample)
-        } else {
-            Some(sample * gain)
+        if self.channel == 0 {
+            let target = self.gain.target();
+            if self.target != target {
+                self.target = target;
+                if !self.current.is_finite() {
+                    self.current = target;
+                }
+                self.remaining = (self.source.sample_rate().get() / 50).max(1);
+            }
+            if self.remaining > 0 {
+                self.current += (self.target - self.current) / self.remaining as f32;
+                self.remaining -= 1;
+            }
         }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.source.size_hint()
+        self.channel = (self.channel + 1) % self.source.channels();
+        Some(sample * self.current)
     }
 }
 
-impl<S> Source for TrackGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    fn current_span_len(&self) -> Option<usize> {
-        self.source.current_span_len()
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        self.source.channels()
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        self.source.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        self.source.total_duration()
-    }
-
-    fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), rodio::source::SeekError> {
-        self.source.try_seek(pos)
-    }
-}
-
-/// Shared preamp wrapper driven by UI settings.
-struct PreampSource<S>
-where
-    S: Source<Item = f32>,
-{
-    source: S,
-    preamp_linear_bits: Arc<AtomicU32>,
-}
-
-impl<S> PreampSource<S>
-where
-    S: Source<Item = f32>,
-{
-    fn new(source: S, preamp_linear_bits: Arc<AtomicU32>) -> Self {
-        Self {
-            source,
-            preamp_linear_bits,
-        }
-    }
-
-    fn preamp_linear(&self) -> f32 {
-        f32::from_bits(self.preamp_linear_bits.load(Ordering::Acquire))
-    }
-}
-
-impl<S> Iterator for PreampSource<S>
-where
-    S: Source<Item = f32>,
-{
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let sample = self.source.next()?;
-        let gain = self.preamp_linear();
-
-        if (gain - 1.0).abs() < 0.001 {
-            Some(sample)
-        } else {
-            Some(sample * gain)
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.source.size_hint()
-    }
-}
-
-impl<S> Source for PreampSource<S>
-where
-    S: Source<Item = f32>,
-{
-    fn current_span_len(&self) -> Option<usize> {
-        self.source.current_span_len()
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        self.source.channels()
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        self.source.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        self.source.total_duration()
-    }
-
-    fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), rodio::source::SeekError> {
-        self.source.try_seek(pos)
-    }
-}
-
-struct AutomixGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    source: S,
-    gain_bits: Arc<AtomicU32>,
-}
-
-impl<S> AutomixGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    fn new(source: S, gain_bits: Arc<AtomicU32>) -> Self {
-        Self { source, gain_bits }
-    }
-}
-
-impl<S> Iterator for AutomixGainSource<S>
-where
-    S: Source<Item = f32>,
-{
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let gain = f32::from_bits(self.gain_bits.load(Ordering::Acquire));
-        self.source.next().map(|sample| sample * gain)
-    }
-}
-
-impl<S> Source for AutomixGainSource<S>
+impl<S> Source for GainSource<S>
 where
     S: Source<Item = f32>,
 {
@@ -895,6 +866,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normalization_changes_apply_to_running_and_prepared_tracks() {
+        let chain = AudioProcessingChain::new();
+        let make = || {
+            let runtime = chain.create_runtime();
+            runtime.set_automix_gains([0.0, 6.0]);
+            let source = rodio::buffer::SamplesBuffer::new(
+                rodio::ChannelCount::new(2).unwrap(),
+                rodio::SampleRate::new(1000).unwrap(),
+                vec![0.25; 200],
+            );
+            chain.apply(source, 0.25, runtime)
+        };
+        let mut playing = make();
+        let mut prepared = make();
+        assert_eq!(playing.nth(1), Some(0.25));
+        chain.set_normalization(true);
+        let normalized = 0.25 * 0.25 * 10.0_f32.powf(0.3);
+        assert_eq!(prepared.next(), Some(normalized));
+        let first = playing.next().unwrap();
+        assert!(first > normalized && first < 0.25);
+        assert_eq!(playing.next(), Some(first));
+        assert_eq!(playing.nth(39), Some(normalized));
+        chain.set_normalization(false);
+        assert_eq!(playing.nth(41), Some(0.25));
+    }
+
+    #[test]
+    fn disabling_and_reenabling_invalidates_scheduled_policy_without_eq_churn() {
+        use crate::automix::{ScheduleGroup, TransitionDirective};
+        let chain = AudioProcessingChain::new();
+        let mut plan = TransitionDirective::baseline_natural(ScheduleGroup(1));
+        assert!(!plan.authorized(chain.automix_revision()));
+        chain.set_automix(true);
+        plan.revision = chain.automix_revision();
+        chain.set_equalizer_enabled(true);
+        chain.set_normalization(true);
+        chain.set_automix(true);
+        assert!(plan.authorized(chain.automix_revision()));
+        chain.set_automix(false);
+        assert!(!plan.authorized(chain.automix_revision()));
+        chain.set_automix(true);
+        assert!(!plan.authorized(chain.automix_revision()));
+    }
+
+    #[test]
     fn completion_signal_is_set_by_source_exhaustion() {
         let chain = AudioProcessingChain::new();
         let runtime = chain.create_runtime();
@@ -919,7 +935,9 @@ mod tests {
                 rodio::SampleRate::new(1_000).unwrap(),
                 vec![0.25],
             );
-            let mut gained = TrackGainSource::new(source, gain);
+            let chain = AudioProcessingChain::new();
+            chain.set_normalization(true);
+            let mut gained = chain.apply(source, gain, chain.create_runtime());
             assert_eq!(gained.next(), Some(0.25));
         }
     }
@@ -929,7 +947,7 @@ mod tests {
         let chain = AudioProcessingChain::new();
         let runtime = chain.create_runtime();
         runtime.set_bass_mix(0.0);
-        runtime.set_automix_gain_db(-6.0);
+        runtime.set_automix_gains([-6.0; 2]);
         let source = rodio::buffer::SamplesBuffer::new(
             rodio::ChannelCount::new(1).unwrap(),
             rodio::SampleRate::new(1_000).unwrap(),
@@ -940,13 +958,13 @@ mod tests {
         let output: Vec<_> = processed.by_ref().collect();
         assert!(output[0].abs() < output[100].abs());
         runtime.reset_automix_transition();
-        assert!((runtime.automix_gain_db() + 6.0).abs() < 1e-4);
+        assert!((runtime.automix_gain_db(false) + 6.0).abs() < 1e-4);
         assert_eq!(
             f32::from_bits(runtime.bass_control.target_bits.load(Ordering::Acquire)),
             1.0
         );
         runtime.reset_automix();
-        assert!(runtime.automix_gain_db().abs() < 1e-5);
+        assert!(runtime.automix_gain_db(false).abs() < 1e-5);
         assert_eq!(
             f32::from_bits(runtime.bass_control.target_bits.load(Ordering::Acquire)),
             1.0

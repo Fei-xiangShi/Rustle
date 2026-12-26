@@ -198,6 +198,7 @@ where
     current_channel: usize,
     channels: u16,
     enabled: bool,
+    wet: f32,
     /// Settings version reflected in `coeffs`.
     applied_version: u64,
     /// Sample rate `coeffs` were computed for (this source's own rate).
@@ -222,12 +223,14 @@ where
             current_channel: 0,
             channels,
             enabled: false,
+            wet: 0.0,
             applied_version: 0,
             sample_rate,
             samples_until_rate_check: SAMPLE_RATE_CHECK_INTERVAL,
         };
 
         eq.update_coefficients();
+        eq.wet = if eq.enabled { 1.0 } else { 0.0 };
         eq
     }
 
@@ -241,11 +244,8 @@ where
         self.enabled = enabled;
 
         if !enabled {
-            // Set all filters to unity gain (bypass)
-            self.coeffs.fill(unity_coeffs());
             return;
         }
-
         let gains = self.params.gains();
         // Q factor for each band - wider at low frequencies, narrower at high
         let q_values: [f32; 10] = [0.7, 0.8, 1.0, 1.2, 1.4, 1.4, 1.4, 1.2, 1.0, 0.8];
@@ -279,9 +279,18 @@ where
 
         let sample = self.source.next()?;
 
-        // Check if EQ is enabled
-        if !self.enabled {
-            // Bypass - return original sample
+        if self.current_channel == 0 {
+            let step = 50.0 / self.sample_rate as f32;
+            if self.enabled {
+                self.wet = (self.wet + step).min(1.0);
+            } else if self.wet > 0.0 {
+                self.wet = (self.wet - step).max(0.0);
+                if self.wet == 0.0 {
+                    self.states.fill([BiquadState::default(); 10]);
+                }
+            }
+        }
+        if self.wet == 0.0 {
             self.current_channel = (self.current_channel + 1) % usize::from(self.channels.max(1));
             return Some(sample);
         }
@@ -296,10 +305,8 @@ where
             output = self.states[channel][i].process(coeff, output);
         }
 
-        // Peak protection is applied once, after the whole per-track chain
-        // (`SoftClipSource`); clipping here as well would double-process.
         self.current_channel = (self.current_channel + 1) % usize::from(self.channels.max(1));
-        Some(output)
+        Some(sample + (output - sample) * self.wet)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

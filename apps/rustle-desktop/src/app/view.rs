@@ -284,6 +284,7 @@ impl App {
                 &self.core.settings,
                 self.core.locale,
                 Some(self.playback_analysis_data()),
+                self.audio_effects(),
                 context,
             ),
         };

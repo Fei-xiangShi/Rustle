@@ -13,8 +13,8 @@ use iced::Task;
 use crate::api::{ArtistSummary, Track};
 use crate::app::message::Message;
 use crate::app::playback_machine::{
-    Handoff, PendingPlaybackKind, PendingPlaybackRequest, PlaybackOrigin, PlaybackTarget,
-    PlaybackTransaction, TransportIntent,
+    Handoff, HandoffMode, PendingPlaybackKind, PendingPlaybackRequest, PlaybackOrigin,
+    PlaybackTarget, PlaybackTransaction, StartCause, TransportIntent,
 };
 use crate::app::state::App;
 use crate::database::DbSong;
@@ -184,6 +184,11 @@ impl App {
         }
     }
 
+    fn handoff_mode(&self, cause: StartCause) -> HandoffMode {
+        let settings = &self.core.settings.playback;
+        cause.mode(settings.fade_in_out, settings.automix_enabled)
+    }
+
     fn fade_in_enabled(&self) -> bool {
         self.core.settings.playback.fade_in_out
     }
@@ -238,6 +243,7 @@ impl App {
     pub(super) fn queue_target(&self, idx: usize) -> Option<PlaybackTarget> {
         let (entry, origin) = self.playback.queue.entry(idx)?;
         Some(PlaybackTarget {
+            cause: StartCause::User,
             entry: Some(entry),
             song: self.playback.queue.get(idx)?.clone(),
             origin,
@@ -304,6 +310,7 @@ impl App {
                 .or_else(|| queue_index.and_then(|idx| self.queue_target(idx)))
         }
         .unwrap_or(PlaybackTarget {
+            cause: StartCause::User,
             entry: None,
             song: song.clone(),
             origin: PlaybackOrigin::Normal,
@@ -389,10 +396,6 @@ impl App {
         song: &DbSong,
         gain_mode: TrackGainMode,
     ) -> f32 {
-        if !self.core.settings.playback.volume_normalization {
-            return 1.0;
-        }
-
         if let Some(cached_gain) = song.normalization_gain {
             return cached_gain as f32;
         }
@@ -423,7 +426,9 @@ impl App {
         // Play immediately with unity gain to avoid blocking the UI thread.
         // Result is saved to DB for the next session; no in-memory update needed
         // because the gain won't apply until the next play or restart anyway.
-        if matches!(gain_mode, TrackGainMode::AnalyzeIfMissing) {
+        if self.core.settings.playback.volume_normalization
+            && matches!(gain_mode, TrackGainMode::AnalyzeIfMissing)
+        {
             let path_buf = path.to_path_buf();
             let db = self.core.db.clone();
             let song_id = song.id;
@@ -448,58 +453,16 @@ impl App {
         1.0
     }
 
-    pub(super) fn play_audio_path_for_song(
-        &mut self,
-        song: &DbSong,
-        path: PathBuf,
-        gain_mode: TrackGainMode,
-    ) -> crate::audio::PlaybackResult<u64> {
-        let track_gain = self.resolve_track_gain_for_song(song, gain_mode);
-        let fade_in = self.fade_in_enabled();
-        self.play_audio_file(path, fade_in, track_gain)
-    }
-
-    pub(super) fn play_audio_path_at_position_for_song(
-        &mut self,
-        song: &DbSong,
-        path: PathBuf,
-        gain_mode: TrackGainMode,
-        position: std::time::Duration,
-    ) -> crate::audio::PlaybackResult<u64> {
-        let track_gain = self.resolve_track_gain_for_song(song, gain_mode);
-        let fade_in = self.fade_in_enabled();
-        self.play_audio_file_at_position(path, position, fade_in, track_gain)
-    }
-
-    pub(super) fn play_streaming_buffer_for_song(
-        &mut self,
-        song: &DbSong,
-        buffer: crate::audio::SharedBuffer,
-        duration_secs: Option<u64>,
-        finalized_cache_path: Option<String>,
-    ) -> crate::audio::PlaybackResult<u64> {
-        let track_gain = self.resolve_track_gain_for_song(song, TrackGainMode::MetadataOnly);
-        let fade_in = self.fade_in_enabled();
-        let duration =
-            std::time::Duration::from_secs(duration_secs.unwrap_or(song.duration_secs as u64));
-        let cache_path = finalized_cache_path.map(PathBuf::from);
-        self.play_streaming_audio(buffer, duration, cache_path, fade_in, track_gain)
-    }
-
     fn play_preloaded_request(
         &mut self,
+        fade_in: bool,
         identity: crate::audio::identity::PreloadIdentity,
         plan: Option<(Duration, crate::audio::automix::TransitionDirective)>,
     ) -> crate::audio::PlaybackResult<u64> {
         if let Some((trigger_at, transition)) = plan {
-            self.schedule_preloaded_audio_transition(
-                identity,
-                trigger_at,
-                self.fade_in_enabled(),
-                transition,
-            )
+            self.schedule_preloaded_audio_transition(identity, trigger_at, false, transition)
         } else {
-            self.play_preloaded_audio(identity, self.fade_in_enabled(), None)
+            self.play_preloaded_audio(identity, fade_in, None)
         }
     }
 
@@ -538,51 +501,12 @@ impl App {
         })
     }
 
-    pub(super) fn start_audio_source_for_song(
+    fn start_audio_source_for_song(
         &mut self,
         song: &DbSong,
         source: PlaybackSource,
-    ) -> crate::audio::PlaybackResult<u64> {
-        match source {
-            PlaybackSource::AudioPath {
-                path,
-                gain_mode,
-                start_position,
-            } => {
-                self.clear_scheduled_transition_state();
-                self.replace_active_streaming_buffer(None);
-                if let Some(position) = start_position {
-                    self.play_audio_path_at_position_for_song(song, path, gain_mode, position)
-                } else {
-                    self.play_audio_path_for_song(song, path, gain_mode)
-                }
-            }
-            PlaybackSource::StreamingBuffer {
-                buffer,
-                duration_secs,
-                finalized_cache_path,
-            } => {
-                self.clear_scheduled_transition_state();
-                let active_buffer = buffer.clone();
-                self.replace_active_streaming_buffer(Some(active_buffer));
-                self.play_streaming_buffer_for_song(
-                    song,
-                    buffer,
-                    duration_secs,
-                    finalized_cache_path,
-                )
-            }
-            PlaybackSource::Preloaded { identity, .. } => {
-                self.play_preloaded_request(identity, None)
-            }
-        }
-    }
-
-    pub(super) fn start_resolved_audio_source_for_song(
-        &mut self,
-        song: &DbSong,
-        source: PlaybackSource,
-        context: &crate::audio::identity::PlaybackContext,
+        context: Option<&crate::audio::identity::PlaybackContext>,
+        fade_in: bool,
     ) -> crate::audio::PlaybackResult<u64> {
         match source {
             PlaybackSource::AudioPath {
@@ -592,13 +516,18 @@ impl App {
             } => {
                 self.clear_scheduled_transition_state();
                 let track_gain = self.resolve_track_gain_for_song(song, gain_mode);
-                let fade_in = self.fade_in_enabled();
-                let request_id = if let Some(position) = start_position {
-                    self.play_audio_file_at_position_in_context(
-                        context, path, position, fade_in, track_gain,
-                    )?
-                } else {
-                    self.play_audio_file_in_context(context, path, fade_in, track_gain)?
+                let request_id = match (context, start_position) {
+                    (Some(context), Some(position)) => self
+                        .play_audio_file_at_position_in_context(
+                            context, path, position, fade_in, track_gain,
+                        )?,
+                    (Some(context), None) => {
+                        self.play_audio_file_in_context(context, path, fade_in, track_gain)?
+                    }
+                    (None, Some(position)) => {
+                        self.play_audio_file_at_position(path, position, fade_in, track_gain)?
+                    }
+                    (None, None) => self.play_audio_file(path, fade_in, track_gain)?,
                 };
                 self.replace_active_streaming_buffer(None);
                 Ok(request_id)
@@ -611,26 +540,32 @@ impl App {
                 self.clear_scheduled_transition_state();
                 let track_gain =
                     self.resolve_track_gain_for_song(song, TrackGainMode::MetadataOnly);
-                let fade_in = self.fade_in_enabled();
                 let duration = std::time::Duration::from_secs(
                     duration_secs.unwrap_or(song.duration_secs as u64),
                 );
                 let cache_path = finalized_cache_path.map(PathBuf::from);
-                let request_id = self.play_streaming_audio_in_context(
-                    context,
-                    buffer.clone(),
-                    duration,
-                    cache_path,
-                    fade_in,
-                    track_gain,
-                )?;
+                let request_id = match context {
+                    Some(context) => self.play_streaming_audio_in_context(
+                        context,
+                        buffer.clone(),
+                        duration,
+                        cache_path,
+                        fade_in,
+                        track_gain,
+                    )?,
+                    None => self.play_streaming_audio(
+                        buffer.clone(),
+                        duration,
+                        cache_path,
+                        fade_in,
+                        track_gain,
+                    )?,
+                };
                 self.replace_active_streaming_buffer(Some(buffer));
                 Ok(request_id)
             }
-            PlaybackSource::Preloaded { .. } => {
-                Err(crate::audio::PlaybackError::InvariantViolation(
-                    "resolved playback cannot promote a preload".to_string(),
-                ))
+            PlaybackSource::Preloaded { identity, .. } => {
+                self.play_preloaded_request(fade_in, identity, None)
             }
         }
     }
@@ -714,7 +649,8 @@ impl App {
         position: std::time::Duration,
     ) -> crate::audio::PlaybackResult<()> {
         let source = Self::audio_path_source_for_song_at_position(song, position)?;
-        let request_id = self.start_audio_source_for_song(song, source)?;
+        let request_id =
+            self.start_audio_source_for_song(song, source, None, self.fade_in_enabled())?;
         let queue_index = self.resolve_queue_index_for_song(song);
         self.queue_pending_playback_request(
             request_id,
@@ -741,6 +677,7 @@ impl App {
             _ => None,
         };
         let paused = self.playback.machine.intent == TransportIntent::Pause;
+        let fade_in = self.handoff_mode(target.cause) == HandoffMode::Fade;
         let request_id = match source {
             PlaybackSource::AudioPath {
                 path,
@@ -784,15 +721,9 @@ impl App {
                 id
             }
             PlaybackSource::Preloaded { identity, .. } => {
-                self.play_preloaded_request(identity, plan)?
+                self.play_preloaded_request(fade_in, identity, plan)?
             }
-            source => {
-                if let Some(context) = context {
-                    self.start_resolved_audio_source_for_song(&target.song, source, context)?
-                } else {
-                    self.start_audio_source_for_song(&target.song, source)?
-                }
-            }
+            source => self.start_audio_source_for_song(&target.song, source, context, fade_in)?,
         };
         self.playback.machine.pending = Some(PlaybackTransaction::AwaitingActivation(
             PendingPlaybackRequest {
@@ -815,7 +746,7 @@ impl App {
         idx: usize,
         intent: TransportIntent,
     ) -> Task<Message> {
-        self.request_queue_song(idx, None, true, intent)
+        self.request_queue_song(idx, None, true, intent, StartCause::User)
     }
 
     fn request_queue_song(
@@ -824,6 +755,7 @@ impl App {
         plan: Option<(Duration, crate::audio::automix::TransitionDirective)>,
         use_preload: bool,
         intent: TransportIntent,
+        cause: StartCause,
     ) -> Task<Message> {
         self.playback.retry_entry = None;
         let Some(mut target) = self.queue_target(idx) else {
@@ -836,6 +768,7 @@ impl App {
         self.finish_startup_restore();
         self.playback.machine.intent = intent;
 
+        target.cause = cause;
         // Taking a preload is an optimization within this request, never another entry point.
         let source = if use_preload && intent == TransportIntent::Play {
             self.take_preloaded_source(idx, PreloadDirection::Next)
@@ -852,8 +785,11 @@ impl App {
                 Err(error) => self.handle_playback_start_failure(idx, error),
             };
         }
+        if plan.is_some() {
+            return Task::none();
+        }
         if super::song_resolver::needs_resolution(&target.song) {
-            return self.resolve_and_play(idx, target.song);
+            return self.resolve_and_play(idx, target);
         }
         let source = match Self::audio_path_source_for_song(&target.song) {
             Ok(source) => source,
@@ -1141,7 +1077,13 @@ impl App {
                                 "Falling back once to normal resolution for unhealthy preload"
                             );
                             let intent = self.playback.machine.intent;
-                            let fallback = self.request_queue_song(idx, None, false, intent);
+                            let fallback = self.request_queue_song(
+                                idx,
+                                None,
+                                false,
+                                intent,
+                                pending.target.cause,
+                            );
                             self.playback.machine.intent = intent;
                             if intent == TransportIntent::Pause {
                                 self.pause_current_playback();
@@ -1313,7 +1255,12 @@ impl App {
                     };
 
                     if let Ok(source) = source
-                        && let Ok(request_id) = self.start_audio_source_for_song(&song, source)
+                        && let Ok(request_id) = self.start_audio_source_for_song(
+                            &song,
+                            source,
+                            None,
+                            self.fade_in_enabled(),
+                        )
                     {
                         self.playback.machine.intent = TransportIntent::Play;
                         let queue_index = self.resolve_queue_index_for_song(&song);
@@ -1488,14 +1435,6 @@ impl App {
             generation.rotate_left(32) ^ next.id.unsigned_abs(),
         );
         let baseline = crate::audio::automix::TransitionDirective::baseline_natural(group);
-        if !self.core.settings.playback.automix_enabled {
-            return (
-                self.playback_info()
-                    .duration
-                    .saturating_sub(baseline.duration),
-                baseline,
-            );
-        }
         let current_path = self
             .playback
             .active_streaming_buffer
@@ -1524,25 +1463,24 @@ impl App {
             .ok()
             .flatten()
             .zip(cache.load(&next_id, config).ok().flatten());
-        let Some((current_analysis, next_analysis)) = analyses else {
-            return (
+        let fallback = |reason| {
+            (
                 self.playback_info()
                     .duration
                     .saturating_sub(baseline.duration),
-                baseline,
-            );
+                baseline.downgrade(reason),
+            )
         };
-        let Ok(plan) = crate::audio::automix::plan_transition(
+        let Some((current_analysis, next_analysis)) = analyses else {
+            return fallback(crate::audio::automix::TransitionFallback::AnalysisMissing);
+        };
+        let plan = match crate::audio::automix::plan_transition(
             &current_analysis,
             &next_analysis,
-            Duration::from_millis(crate::audio::automix::BASELINE_CROSSFADE_MS.into()),
-        ) else {
-            return (
-                self.playback_info()
-                    .duration
-                    .saturating_sub(baseline.duration),
-                baseline,
-            );
+            baseline.duration,
+        ) {
+            Ok(plan) => plan,
+            Err(reason) => return fallback(reason),
         };
         let automation =
             crate::audio::automix::automation_for_transition(&current_analysis, &next_analysis);
@@ -1630,18 +1568,20 @@ impl App {
         self.release_preload_requests(released_request_ids);
     }
 
-    fn resolve_and_play(&mut self, idx: usize, song: DbSong) -> Task<Message> {
+    fn resolve_and_play(&mut self, idx: usize, target: PlaybackTarget) -> Task<Message> {
+        let song = target.song.clone();
         if let Some(client) = &self.core.ncm_client {
             let client = std::sync::Arc::new(client.clone());
-            let context = match self.begin_audio_resolution_context() {
+            let context = match self.require_audio_handle().and_then(|audio| {
+                audio.begin_resolution_with_fade(
+                    self.handoff_mode(target.cause) == HandoffMode::Fade,
+                )
+            }) {
                 Ok(context) => context,
                 Err(error) => {
                     self.playback.machine.pending = None;
                     return Self::toast_warning(self.core.locale.error_summary(&error.into()));
                 }
-            };
-            let Some(target) = self.queue_target(idx) else {
-                return Task::none();
             };
             self.playback.machine.pending = Some(PlaybackTransaction::Preparing {
                 target,
@@ -1755,6 +1695,10 @@ impl App {
     }
 
     pub fn play_next_song(&mut self) -> Task<Message> {
+        self.advance_queue(StartCause::User)
+    }
+
+    fn advance_queue(&mut self, cause: StartCause) -> Task<Message> {
         let next_idx = self.calculate_next_index();
 
         if next_idx.is_none() {
@@ -1778,7 +1722,7 @@ impl App {
             Task::none()
         };
 
-        let play_task = self.play_song_at_index(next_idx);
+        let play_task = self.request_queue_song(next_idx, None, true, TransportIntent::Play, cause);
         Task::batch([fetch_task, play_task])
     }
 
@@ -1786,7 +1730,10 @@ impl App {
         /// Re-plan an Automix fallback at the analysis discovery cadence.
         const NATURAL_TRANSITION_REPLAN: Duration = Duration::from_secs(2);
 
-        if self.playback.machine.pending.is_some() || !self.playback_is_playing() {
+        if self.handoff_mode(StartCause::Natural) != HandoffMode::Automix
+            || self.playback.machine.pending.is_some()
+            || !self.playback_is_playing()
+        {
             return None;
         }
         let info = self.playback_info().clone();
@@ -1803,7 +1750,7 @@ impl App {
             current_id: current.id,
             next_id: next.id,
             next_index: next_idx,
-            automix_enabled: self.core.settings.playback.automix_enabled,
+            revision: self.audio_policy_revision(),
             duration: info.duration,
         };
         let now = std::time::Instant::now();
@@ -1817,14 +1764,13 @@ impl App {
                         || now.duration_since(cache.computed_at) < NATURAL_TRANSITION_REPLAN)
             })
             .map(|cache| (cache.trigger_at, cache.transition.clone()));
-        let (trigger_at, transition) = match cached {
+        let (trigger_at, mut transition) = match cached {
             Some(plan) => plan,
             None => {
                 // Planning reads Automix analysis files; keep it off the
                 // 100 ms tick by memoizing per current/next pair.
                 let (trigger_at, transition) = self.natural_transition_for(current, next, next_idx);
-                let settled = !key.automix_enabled
-                    || transition.kind == crate::audio::automix::TransitionKind::Automix;
+                let settled = transition.kind == crate::audio::automix::TransitionKind::Automix;
                 self.playback.natural_transition_cache =
                     Some(crate::app::state::NaturalTransitionCache {
                         key,
@@ -1836,8 +1782,19 @@ impl App {
                 (trigger_at, transition)
             }
         };
-        let planning_window =
-            Duration::from_secs(crate::audio::automix::AUTOMIX_PLANNING_WINDOW_SECS);
+        if trigger_at.is_zero()
+            || info.duration <= transition.duration
+            || (next.duration_secs > 0
+                && Duration::from_secs(next.duration_secs as u64) <= transition.duration)
+        {
+            return None;
+        }
+        transition.revision = self.audio_policy_revision();
+        let planning_window = if transition.fallback.is_some() {
+            Duration::from_millis(crate::audio::automix::SCHEDULER_HORIZON_MS)
+        } else {
+            Duration::from_secs(crate::audio::automix::AUTOMIX_PLANNING_WINDOW_SECS)
+        };
         if info.position < trigger_at.saturating_sub(planning_window) {
             return None;
         }
@@ -1853,6 +1810,7 @@ impl App {
             Some((trigger_at, transition)),
             true,
             self.playback.machine.intent,
+            StartCause::Natural,
         ))
     }
 
@@ -1923,13 +1881,7 @@ impl App {
             }
         }
 
-        // 清除播放完成状态，防止重复触发
-        let intent = self.playback.machine.intent;
-        if !self.stop_audio_output() {
-            return Task::none();
-        }
-        self.playback.machine.intent = intent;
-        self.play_next_song()
+        self.advance_queue(StartCause::Natural)
     }
 
     fn handle_queue_finished(&mut self) -> Task<Message> {

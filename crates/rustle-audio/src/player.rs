@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use rodio::{Decoder, MixerDeviceSink as OutputStream, Player as Sink, Source};
 
-use super::automix::{TransitionDirective, TransitionKind};
-use super::chain::{AudioProcessingChain, PlaybackProcessingRuntime};
+use super::automix::{TransitionDirective, TransitionFallback, TransitionKind};
+use super::chain::{
+    AudioProcessingChain, EffectSnapshot, MasterBus, PlaybackProcessingRuntime, TransitionPhase,
+};
 use super::device::{AudioDevice, OutputFailureCallback, open_output};
 use super::streaming::{
     DecoderStarvationGate, SharedBuffer, StarvationStats, StreamingBuffer,
@@ -238,13 +240,36 @@ impl Default for PlayerState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransportRamp {
+    Idle,
+    Pausing,
+    Switching,
+    ResumeAfterBuffer { fade_in: bool },
+}
+
 struct OutgoingTransition {
     sink: Sink,
     runtime: PlaybackProcessingRuntime,
     reader_cancellation: Option<StreamingReaderCancellation>,
     shared_buffer: Option<SharedBuffer>,
     _group: super::automix::ScheduleGroup,
-    advanced: bool,
+    phase: TransitionPhase,
+    bass_swap: bool,
+    fallback: Option<TransitionFallback>,
+}
+
+impl OutgoingTransition {
+    fn retire(self) {
+        self.runtime.set_fade_volume(0.0);
+        if let Some(cancellation) = self.reader_cancellation {
+            cancellation.cancel();
+        }
+        if let Some(buffer) = self.shared_buffer {
+            buffer.clear_buffer_callback();
+        }
+        self.sink.stop();
+    }
 }
 
 pub(crate) struct DetachedStreamingPlayback {
@@ -271,10 +296,10 @@ where
             > expected.saturating_add(Duration::from_millis(super::automix::SCHEDULER_HORIZON_MS))
     });
     if scheduler_late {
-        return TransitionDirective::baseline_natural(transition.group);
+        return transition.downgrade(TransitionFallback::Late);
     }
     if transition.entry > Duration::ZERO && !try_seek_entry(transition.entry) {
-        return TransitionDirective::baseline_natural(transition.group);
+        return transition.downgrade(TransitionFallback::EntryUnavailable);
     }
     transition
 }
@@ -282,7 +307,9 @@ where
 /// Audio player - simplified, focused on playback control
 /// Preloading is managed externally by PreloadManager
 pub struct AudioPlayer {
-    _stream: OutputStream,
+    _stream: Option<OutputStream>,
+    bus: MasterBus,
+    effect_revision: u32,
     active_device: AudioDevice,
     current_sink: Option<Sink>,
     current_path: Option<PathBuf>,
@@ -293,7 +320,7 @@ pub struct AudioPlayer {
     is_streaming: bool,
     detached_seek_position: Option<Duration>,
     position_offset: Duration,
-    pending_pause_fade: bool,
+    ramp: TransportRamp,
     outgoing_transition: Option<OutgoingTransition>,
     last_transition_group: Option<super::automix::ScheduleGroup>,
 }
@@ -313,9 +340,30 @@ impl AudioPlayer {
             ..PlayerState::default()
         };
 
-        Ok(Self {
-            _stream: opened.stream,
-            active_device: opened.active_device,
+        let config = opened.stream.config();
+        let (bus, output) = chain.master(config.channel_count(), config.sample_rate());
+        opened.stream.mixer().add(output);
+        Ok(Self::from_master(
+            chain,
+            bus,
+            Some(opened.stream),
+            opened.active_device,
+            state,
+        ))
+    }
+
+    fn from_master(
+        chain: AudioProcessingChain,
+        bus: MasterBus,
+        stream: Option<OutputStream>,
+        active_device: AudioDevice,
+        state: PlayerState,
+    ) -> Self {
+        Self {
+            bus,
+            effect_revision: chain.automix_revision(),
+            _stream: stream,
+            active_device,
             current_sink: None,
             current_path: None,
             state: Arc::new(Mutex::new(state)),
@@ -325,10 +373,10 @@ impl AudioPlayer {
             is_streaming: false,
             detached_seek_position: None,
             position_offset: Duration::ZERO,
-            pending_pause_fade: false,
+            ramp: TransportRamp::Idle,
             outgoing_transition: None,
             last_transition_group: None,
-        })
+        }
     }
 
     pub(crate) fn selected_device_id(&self) -> Option<String> {
@@ -362,15 +410,116 @@ impl AudioPlayer {
         self.current_sink.is_some()
     }
 
-    /// Get current sink volume controlled by the user setting.
-    fn get_sink_volume(&self) -> f32 {
-        self.state.lock().unwrap().volume
+    pub(crate) fn begin_switch_fade(&mut self) -> bool {
+        if self.current_sink.is_none()
+            || self.is_finished()
+            || self.ramp != TransportRamp::Idle
+            || self.get_info().status != PlaybackStatus::Playing
+        {
+            return false;
+        }
+        self.ramp = TransportRamp::Switching;
+        self.bus.transport.fade_to(0.0, Self::FADE_DURATION);
+        true
     }
 
-    fn prepare_runtime(&self, fade_in: bool) -> PlaybackProcessingRuntime {
-        let runtime = self.chain.create_runtime();
-        runtime.set_fade_volume(if fade_in { 0.0 } else { 1.0 });
-        runtime
+    pub(crate) fn switching(&self) -> bool {
+        self.ramp == TransportRamp::Switching
+    }
+
+    pub(crate) fn switch_fade_complete(&self) -> bool {
+        self.bus.transport.is_complete() || self.is_finished()
+    }
+
+    pub(crate) fn undo_switch_fade(&mut self) {
+        if self.switching() {
+            self.ramp = TransportRamp::Idle;
+            self.bus.transport.fade_to(1.0, Self::FADE_DURATION);
+        }
+    }
+
+    fn start_transport(&self, fade_in: bool) {
+        if fade_in {
+            self.bus
+                .transport
+                .fade_from_to(0.0, 1.0, Self::FADE_DURATION);
+        } else {
+            self.bus.transport.set_volume(1.0);
+        }
+    }
+
+    pub(crate) fn anchors(&self) -> (u32, [f32; 2]) {
+        let gains = self.current_runtime.as_ref().map_or([0.0; 2], |runtime| {
+            [
+                runtime.automix_gain_db(false),
+                runtime.automix_gain_db(true),
+            ]
+        });
+        (self.effect_revision, gains)
+    }
+
+    pub(crate) fn restore_anchors(&self, (revision, gains): (u32, [f32; 2])) {
+        if revision == self.chain.automix_revision()
+            && revision & 1 != 0
+            && let Some(runtime) = &self.current_runtime
+        {
+            runtime.set_automix_gains(gains);
+        }
+    }
+
+    pub(crate) fn sync_effects(&mut self, scheduled: Option<&TransitionDirective>) {
+        let revision = self.chain.automix_revision();
+        if revision != self.effect_revision {
+            self.effect_revision = revision;
+            let release = Duration::from_millis(80);
+            if let Some(runtime) = &self.current_runtime {
+                runtime.set_automix_gains([0.0; 2]);
+                runtime.automate_bass_mix(1.0, release);
+                if let Some(old) = &mut self.outgoing_transition {
+                    old.runtime.fade_to(0.0, release);
+                    runtime.fade_to(1.0, release);
+                    old.phase = TransitionPhase::Releasing;
+                }
+            }
+            if let Some(sink) = &self.current_sink {
+                sink.set_speed(1.0);
+            }
+        }
+        let normalizing = self.chain.normalization_enabled();
+        let phase = match &self.outgoing_transition {
+            _ if self.switching() => TransitionPhase::Switching,
+            Some(old) => old.phase,
+            None if scheduled.is_some() => TransitionPhase::Scheduled,
+            None => TransitionPhase::Idle,
+        };
+        let fallback = self.outgoing_transition.as_ref().map_or_else(
+            || scheduled.and_then(|plan| plan.fallback),
+            |old| old.fallback,
+        );
+        let raw = self.current_track_gain();
+        let track_gain_db = if normalizing && raw.is_finite() && raw > 0.0 {
+            20.0 * raw.log10()
+        } else {
+            0.0
+        };
+        self.chain.publish(EffectSnapshot {
+            track_gain_db,
+            rate: self.current_sink.as_ref().map(Sink::speed),
+            bass_swap: self
+                .outgoing_transition
+                .as_ref()
+                .is_some_and(|old| old.bass_swap && old.phase == TransitionPhase::Automix),
+            fallback,
+            phase,
+            pausing: self.has_pending_pause(),
+            normalizing,
+            automix_enabled: revision & 1 != 0,
+            revision,
+            gain_db: self
+                .current_runtime
+                .as_ref()
+                .map_or(0.0, |runtime| runtime.automix_gain_db(normalizing)),
+        });
     }
 
     fn try_seek_on_start(sink: &Sink, position: Duration) -> Option<PlaybackError> {
@@ -401,23 +550,17 @@ impl AudioPlayer {
     ) -> PlaybackResult<()> {
         self.stop();
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(fade_in);
-        self.chain.activate_runtime(Some(&runtime));
+        let runtime = self.chain.create_runtime();
+        self.chain.activate_master(Some(&self.bus));
 
         let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
 
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(self._stream.mixer());
+        let sink = Sink::connect_new(&self.bus.mixer);
+        self.start_transport(fade_in);
         sink.append(processed);
-
-        let volume = self.get_sink_volume();
-        sink.set_volume(volume);
-
-        if fade_in {
-            runtime.fade_to(1.0, Self::FADE_DURATION);
-        }
 
         {
             let mut state = self.state.lock().unwrap();
@@ -446,13 +589,12 @@ impl AudioPlayer {
     ) -> PlaybackResult<(Sink, Duration, PlaybackProcessingRuntime)> {
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
 
-        let runtime = self.prepare_runtime(false);
+        let runtime = self.chain.create_runtime();
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(self._stream.mixer());
+        let sink = Sink::connect_new(&self.bus.mixer);
+        sink.pause();
         sink.append(processed);
-        sink.set_volume(self.get_sink_volume());
-        sink.pause(); // Start paused
 
         Ok((sink, duration, runtime))
     }
@@ -486,19 +628,18 @@ impl AudioPlayer {
     ) -> PlaybackResult<()> {
         self.stop_internal(activate_chain);
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(false);
+        let runtime = self.chain.create_runtime();
         if activate_chain {
-            self.chain.activate_runtime(Some(&runtime));
+            self.chain.activate_master(Some(&self.bus));
         }
 
         let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(self._stream.mixer());
-        sink.append(processed);
-        sink.set_volume(self.get_sink_volume());
+        let sink = Sink::connect_new(&self.bus.mixer);
         sink.pause();
+        sink.append(processed);
 
         if let Some(error) = Self::try_seek_on_start(&sink, position)
             && strict_seek
@@ -594,9 +735,9 @@ impl AudioPlayer {
             ));
         }
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(false);
+        let runtime = self.chain.create_runtime();
         if activate_chain {
-            self.chain.activate_runtime(Some(&runtime));
+            self.chain.activate_master(Some(&self.bus));
         }
 
         tracing::info!(
@@ -607,10 +748,9 @@ impl AudioPlayer {
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
 
-        let sink = Sink::connect_new(self._stream.mixer());
-        sink.append(processed);
-        sink.set_volume(self.get_sink_volume());
+        let sink = Sink::connect_new(&self.bus.mixer);
         sink.pause();
+        sink.append(processed);
 
         // The preparation worker already sought the decoder. Issuing a Rodio
         // Sink seek here would synchronously wait for the mixer on the control
@@ -652,23 +792,18 @@ impl AudioPlayer {
     ) -> PlaybackResult<Option<PlaybackError>> {
         self.stop();
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(fade_in);
-        self.chain.activate_runtime(Some(&runtime));
+        let runtime = self.chain.create_runtime();
+        self.chain.activate_master(Some(&self.bus));
 
         let source = decode_local_source(&path)?;
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(self._stream.mixer());
+        let sink = Sink::connect_new(&self.bus.mixer);
+        self.start_transport(fade_in);
         sink.append(processed);
 
-        let volume = self.get_sink_volume();
-        sink.set_volume(volume);
         let seek_error = Self::try_seek_on_start(&sink, position);
-
-        if fade_in {
-            runtime.fade_to(1.0, Self::FADE_DURATION);
-        }
 
         {
             let mut state = self.state.lock().unwrap();
@@ -704,14 +839,13 @@ impl AudioPlayer {
         // Use provided duration since streaming buffer may not know total duration
         let actual_duration = source.total_duration().unwrap_or(duration);
 
-        let runtime = self.prepare_runtime(false);
+        let runtime = self.chain.create_runtime();
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
 
-        let sink = Sink::connect_new(self._stream.mixer());
+        let sink = Sink::connect_new(&self.bus.mixer);
+        sink.pause();
         sink.append(processed);
-        sink.set_volume(self.get_sink_volume());
-        sink.pause(); // Start paused
 
         Ok((sink, actual_duration, runtime))
     }
@@ -722,6 +856,14 @@ impl AudioPlayer {
         &self,
         transition: &TransitionDirective,
     ) -> PlaybackResult<bool> {
+        if transition.kind == TransitionKind::Manual {
+            return Ok(false);
+        }
+        if !transition.authorized(self.chain.automix_revision()) {
+            return Err(PlaybackError::Cancelled(
+                "obsolete transition policy".into(),
+            ));
+        }
         if self.last_transition_group == Some(transition.group) {
             return Err(PlaybackError::Cancelled(format!(
                 "stale Automix transition group {}",
@@ -758,8 +900,8 @@ impl AudioPlayer {
         mut transition: TransitionDirective,
         preseeked_entry: Option<Duration>,
     ) -> PlaybackResult<()> {
-        self.pending_pause_fade = false;
         let can_overlap = self.preloaded_will_overlap(&transition)?;
+        self.ramp = TransportRamp::Idle;
         // Where the paused local preload decoder currently sits. Automix may
         // have moved it to the planned entry when the transition was scheduled.
         let mut sink_entry = preseeked_entry.unwrap_or(Duration::ZERO);
@@ -776,26 +918,20 @@ impl AudioPlayer {
             }
             self.last_transition_group = Some(transition.group);
             if let Some(previous) = self.outgoing_transition.take() {
-                if let Some(cancellation) = previous.reader_cancellation {
-                    cancellation.cancel();
-                }
-                if let Some(buffer) = previous.shared_buffer {
-                    buffer.clear_buffer_callback();
-                }
-                previous.sink.stop();
+                previous.retire();
             }
             let old_sink = self.current_sink.take().expect("current sink exists");
             let old_runtime = self
                 .current_runtime
                 .take()
-                .unwrap_or_else(|| self.prepare_runtime(false));
+                .unwrap_or_else(|| self.chain.create_runtime());
             let old_reader_cancellation = self.current_reader_cancellation.take();
             let outgoing_track_gain = self
                 .state
                 .lock()
                 .map(|state| state.current_track_gain)
                 .unwrap_or(1.0);
-            let outgoing_automix_gain_db = old_runtime.automix_gain_db();
+
             transition = prepare_transition_for_handoff(
                 transition,
                 self.position_offset
@@ -822,41 +958,53 @@ impl AudioPlayer {
             }
             let crossfade = transition.duration;
             let advanced = transition.kind == TransitionKind::Automix;
+            let rate = if advanced {
+                transition.automation.rate
+            } else {
+                1.0
+            };
             old_sink.set_speed(1.0);
             old_runtime.reset_automix_transition();
             runtime.reset_automix();
             if advanced {
-                sink.set_speed(transition.automation.rate);
-                runtime.set_automix_gain_db(super::automix::effective_automix_gain_db(
-                    transition.automation.gain_db,
-                    outgoing_track_gain,
-                    outgoing_automix_gain_db,
-                    track_gain,
-                ));
+                sink.set_speed(rate);
+                runtime.set_automix_gains([false, true].map(|normalized| {
+                    super::automix::effective_automix_gain_db(
+                        transition.automation.gain_db,
+                        if normalized { outgoing_track_gain } else { 1.0 },
+                        old_runtime.automix_gain_db(normalized),
+                        if normalized { track_gain } else { 1.0 },
+                    )
+                }));
                 if transition.automation.bass_swap {
                     let midpoint = crossfade.mul_f32(0.5);
                     let release = Duration::from_millis(600).min(crossfade.mul_f32(0.25));
                     old_runtime.set_bass_mix(1.0);
                     old_runtime.automate_bass_mix(0.0, midpoint);
                     runtime.set_bass_mix(0.0);
-                    runtime.automate_bass_mix_after(1.0, midpoint, release);
+                    runtime.automate_bass_mix_after(
+                        1.0,
+                        midpoint.mul_f32(rate),
+                        release.mul_f32(rate),
+                    );
                 }
             }
             old_runtime.crossfade_to(0.0, crossfade);
-            sink.set_volume(self.get_sink_volume());
+            runtime.crossfade_from_to(0.0, 1.0, crossfade.mul_f32(rate));
             sink.play();
-            // A paused preload may not process the preceding control command
-            // before playback starts. Carry the zero anchor in the ramp itself
-            // so latest-value command coalescing cannot turn this into a
-            // full-volume handoff.
-            runtime.crossfade_from_to(0.0, 1.0, crossfade);
             self.outgoing_transition = Some(OutgoingTransition {
                 sink: old_sink,
                 runtime: old_runtime,
                 reader_cancellation: old_reader_cancellation,
                 shared_buffer: outgoing_shared_buffer,
                 _group: transition.group,
-                advanced,
+                phase: if advanced {
+                    TransitionPhase::Automix
+                } else {
+                    TransitionPhase::Crossfade
+                },
+                bass_swap: advanced && transition.automation.bass_swap,
+                fallback: transition.fallback,
             });
         } else {
             if let Some(buffer) = outgoing_shared_buffer {
@@ -876,17 +1024,10 @@ impl AudioPlayer {
                     "streaming preload could not acquire retained-window demand".to_string(),
                 ));
             }
-            sink.set_volume(self.get_sink_volume());
-            if fade_in {
-                runtime.set_fade_volume(0.0);
-                sink.play();
-                runtime.fade_to(1.0, Self::FADE_DURATION);
-            } else {
-                runtime.set_fade_volume(1.0);
-                sink.play();
-            }
+            self.start_transport(fade_in);
+            sink.play();
         }
-        self.chain.activate_runtime(Some(&runtime));
+        self.chain.activate_master(Some(&self.bus));
 
         {
             let mut state = self.state.lock().unwrap();
@@ -928,8 +1069,8 @@ impl AudioPlayer {
             ));
         }
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(fade_in);
-        self.chain.activate_runtime(Some(&runtime));
+        let runtime = self.chain.create_runtime();
+        self.chain.activate_master(Some(&self.bus));
 
         tracing::info!(
             has_cache_path = cache_path.is_some(),
@@ -939,15 +1080,9 @@ impl AudioPlayer {
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
 
-        let sink = Sink::connect_new(self._stream.mixer());
+        let sink = Sink::connect_new(&self.bus.mixer);
+        self.start_transport(fade_in);
         sink.append(processed);
-
-        let volume = self.get_sink_volume();
-        sink.set_volume(volume);
-
-        if fade_in {
-            runtime.fade_to(1.0, Self::FADE_DURATION);
-        }
 
         {
             let mut state = self.state.lock().unwrap();
@@ -977,46 +1112,40 @@ impl AudioPlayer {
     /// Pause playback with optional fade out
     pub fn pause_with_fade(&mut self, fade_out: bool) {
         if let Some(sink) = self.current_sink.as_ref() {
-            if fade_out && let Some(runtime) = self.current_runtime.as_ref() {
-                runtime.fade_to(0.0, Self::FADE_DURATION);
-                self.pending_pause_fade = true;
+            if fade_out {
+                self.bus.transport.fade_to(0.0, Self::FADE_DURATION);
+                self.ramp = TransportRamp::Pausing;
                 return;
             }
 
             let current_pos = self.sink_position(sink);
-            sink.pause();
-            sink.set_volume(self.get_sink_volume());
+            self.pause_sink();
 
             let mut state = self.state.lock().unwrap();
             state.status = PlaybackStatus::Paused;
             state.paused_position = Some(current_pos);
-            self.pending_pause_fade = false;
+            self.ramp = TransportRamp::Idle;
         }
     }
 
     /// Complete a requested fade-out once the sample-driven envelope reaches
     /// zero. The audio thread polls this without sleeping.
     pub fn poll_pending_pause(&mut self) -> bool {
-        if !self.pending_pause_fade {
+        if !self.has_pending_pause() {
             return false;
         }
-        let Some(runtime) = self.current_runtime.as_ref() else {
-            self.pending_pause_fade = false;
-            return false;
-        };
-        if !runtime.fade_complete() {
+        if !self.bus.transport.is_complete() {
             return false;
         }
         if let Some(sink) = self.current_sink.as_ref() {
             let current_pos = self.sink_position(sink);
-            sink.pause();
-            sink.set_volume(self.get_sink_volume());
+            self.pause_sink();
             if let Ok(mut state) = self.state.lock() {
                 state.status = PlaybackStatus::Paused;
                 state.paused_position = Some(current_pos);
             }
         }
-        self.pending_pause_fade = false;
+        self.ramp = TransportRamp::Idle;
         true
     }
 
@@ -1027,14 +1156,9 @@ impl AudioPlayer {
                 || transition.sink.empty()
         });
         if complete && let Some(transition) = self.outgoing_transition.take() {
-            if let Some(cancellation) = transition.reader_cancellation {
-                cancellation.cancel();
-            }
-            if let Some(buffer) = transition.shared_buffer {
-                buffer.clear_buffer_callback();
-            }
-            transition.sink.stop();
-            if transition.advanced {
+            let advanced = transition.phase == TransitionPhase::Automix;
+            transition.retire();
+            if advanced {
                 if let Some(sink) = self.current_sink.as_ref() {
                     sink.set_speed(1.0);
                 }
@@ -1059,31 +1183,17 @@ impl AudioPlayer {
                 // before the pause is stale; the gate republishes it if needed.
                 runtime.clear_starvation_engaged();
             }
-            let interrupted_pause_fade = self.pending_pause_fade;
-            self.pending_pause_fade = false;
-            let target_volume = self.get_sink_volume();
-
-            if fade_in {
-                // User volume remains on the Sink. Fade is owned exclusively
-                // by the sample-driven DSP envelope so later volume mailbox
-                // updates cannot bypass or cancel the ramp.
-                sink.set_volume(target_volume);
-                sink.play();
-                if let Some(runtime) = self.current_runtime.as_ref() {
-                    if interrupted_pause_fade {
-                        runtime.fade_to(1.0, Self::FADE_DURATION);
-                    } else {
-                        runtime.fade_from_to(0.0, 1.0, Self::FADE_DURATION);
-                    }
-                }
+            let interrupted_pause_fade = self.has_pending_pause();
+            self.ramp = TransportRamp::Idle;
+            if interrupted_pause_fade && fade_in {
+                self.bus.transport.fade_to(1.0, Self::FADE_DURATION);
             } else {
-                if let Some(runtime) = self.current_runtime.as_ref() {
-                    runtime.set_fade_volume(1.0);
-                }
-                sink.set_volume(target_volume);
-                sink.play();
+                self.start_transport(fade_in);
             }
-
+            if let Some(old) = &self.outgoing_transition {
+                old.sink.play();
+            }
+            sink.play();
             {
                 let mut state = self.state.lock().unwrap();
                 state.status = PlaybackStatus::Playing;
@@ -1093,12 +1203,26 @@ impl AudioPlayer {
     }
 
     pub fn pause_sink(&self) {
+        if let Some(old) = &self.outgoing_transition {
+            old.sink.pause();
+        }
         if let Some(sink) = &self.current_sink {
             sink.pause();
         }
     }
 
-    pub fn play_sink(&self) {
+    pub(crate) fn defer_resume(&mut self, fade_in: bool) {
+        self.ramp = TransportRamp::ResumeAfterBuffer { fade_in };
+    }
+
+    pub fn play_sink(&mut self) {
+        if let TransportRamp::ResumeAfterBuffer { fade_in } = self.ramp {
+            self.resume_with_fade(fade_in);
+            return;
+        }
+        if let Some(old) = &self.outgoing_transition {
+            old.sink.play();
+        }
         if let Some(runtime) = self.current_runtime.as_ref() {
             // The paused sink was not pulled, so the gate could not clear the
             // flag itself; it republishes it on the next starved frame.
@@ -1119,19 +1243,17 @@ impl AudioPlayer {
     }
 
     fn stop_internal(&mut self, activate_idle_runtime: bool) {
-        self.pending_pause_fade = false;
+        self.ramp = TransportRamp::Idle;
+        self.bus.transport.set_volume(1.0);
         self.last_transition_group = None;
         if let Some(transition) = self.outgoing_transition.take() {
-            if let Some(cancellation) = transition.reader_cancellation {
-                cancellation.cancel();
-            }
-            if let Some(buffer) = transition.shared_buffer {
-                buffer.clear_buffer_callback();
-            }
-            transition.sink.stop();
+            transition.retire();
         }
         if let Some(cancellation) = self.current_reader_cancellation.take() {
             cancellation.cancel();
+        }
+        if let Some(runtime) = &self.current_runtime {
+            runtime.set_fade_volume(0.0);
         }
         if let Some(sink) = self.current_sink.take() {
             sink.set_speed(1.0);
@@ -1143,7 +1265,7 @@ impl AudioPlayer {
         self.detached_seek_position = None;
         self.position_offset = Duration::ZERO;
         if activate_idle_runtime {
-            self.chain.activate_runtime(None);
+            self.chain.activate_master(None);
         }
         let mut state = self.state.lock().unwrap();
         state.status = PlaybackStatus::Stopped;
@@ -1157,7 +1279,8 @@ impl AudioPlayer {
     }
 
     pub(crate) fn activate_current_runtime(&self) {
-        self.chain.activate_runtime(self.current_runtime.as_ref());
+        self.chain
+            .activate_master(self.current_runtime.as_ref().map(|_| &self.bus));
     }
 
     /// Set volume (0.0 to 1.0)
@@ -1168,29 +1291,16 @@ impl AudioPlayer {
             state.volume = volume;
         }
 
-        let volume = self.get_sink_volume();
-        if let Some(sink) = &self.current_sink {
-            sink.set_volume(volume);
-        }
-        // The outgoing track of a crossfade is still audible; user volume
-        // must apply to it too, otherwise mute/lowering lags by the fade.
-        if let Some(transition) = &self.outgoing_transition {
-            transition.sink.set_volume(volume);
-        }
+        self.bus.volume.set_volume(volume);
     }
 
     /// Seek to position
     pub fn seek(&mut self, position: Duration) -> PlaybackResult<()> {
-        self.pending_pause_fade = false;
+        self.ramp = TransportRamp::Idle;
+        self.bus.transport.set_volume(1.0);
         self.last_transition_group = None;
         if let Some(transition) = self.outgoing_transition.take() {
-            if let Some(cancellation) = transition.reader_cancellation {
-                cancellation.cancel();
-            }
-            if let Some(buffer) = transition.shared_buffer {
-                buffer.clear_buffer_callback();
-            }
-            transition.sink.stop();
+            transition.retire();
         }
         if let Some(runtime) = self.current_runtime.as_ref() {
             runtime.set_fade_volume(1.0);
@@ -1231,10 +1341,9 @@ impl AudioPlayer {
         };
 
         tracing::info!("Attempting reload workaround for seek to {:?}", position);
-        let (volume, was_playing, track_gain) = {
+        let (was_playing, track_gain) = {
             let state = self.state.lock().unwrap();
             (
-                state.volume,
                 state.status == PlaybackStatus::Playing,
                 state.current_track_gain,
             )
@@ -1252,13 +1361,13 @@ impl AudioPlayer {
         let runtime = self
             .current_runtime
             .clone()
-            .unwrap_or_else(|| self.prepare_runtime(false));
-        self.chain.activate_runtime(Some(&runtime));
+            .unwrap_or_else(|| self.chain.create_runtime());
+        self.chain.activate_master(Some(&self.bus));
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let new_sink = Sink::connect_new(self._stream.mixer());
+        let new_sink = Sink::connect_new(&self.bus.mixer);
+        new_sink.pause();
         new_sink.append(processed);
-        new_sink.set_volume(volume);
 
         let seek_failed = if let Err(seek_err) = new_sink.try_seek(position) {
             tracing::warn!("Seek after reload also failed: {:?}", seek_err);
@@ -1267,8 +1376,8 @@ impl AudioPlayer {
             false
         };
 
-        if !was_playing {
-            new_sink.pause();
+        if was_playing {
+            new_sink.play();
         }
 
         let new_position = new_sink.get_pos();
@@ -1313,16 +1422,11 @@ impl AudioPlayer {
                 "current source is not streaming".to_string(),
             ));
         }
-        self.pending_pause_fade = false;
+        self.ramp = TransportRamp::Idle;
+        self.bus.transport.set_volume(1.0);
         self.last_transition_group = None;
         if let Some(transition) = self.outgoing_transition.take() {
-            if let Some(cancellation) = transition.reader_cancellation {
-                cancellation.cancel();
-            }
-            if let Some(buffer) = transition.shared_buffer {
-                buffer.clear_buffer_callback();
-            }
-            transition.sink.stop();
+            transition.retire();
         }
         if let Some(runtime) = self.current_runtime.as_ref() {
             runtime.set_fade_volume(1.0);
@@ -1376,6 +1480,7 @@ impl AudioPlayer {
         track_gain: f32,
         paused: bool,
     ) -> PlaybackResult<()> {
+        let anchors = self.anchors();
         self.stop();
         if !reader_cancellation.activate() {
             return Err(PlaybackError::InvariantViolation(
@@ -1383,16 +1488,18 @@ impl AudioPlayer {
             ));
         }
         self.chain.refresh_eq_coefficients();
-        let runtime = self.prepare_runtime(false);
-        self.chain.activate_runtime(Some(&runtime));
+        let runtime = self.chain.create_runtime();
+        if anchors.0 == self.chain.automix_revision() {
+            runtime.set_automix_gains(anchors.1);
+        }
+        self.chain.activate_master(Some(&self.bus));
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
-        let sink = Sink::connect_new(self._stream.mixer());
-        sink.append(processed);
-        sink.set_volume(self.get_sink_volume());
+        let sink = Sink::connect_new(&self.bus.mixer);
         if paused {
             sink.pause();
         }
+        sink.append(processed);
         {
             let mut state = self.state.lock().unwrap();
             state.status = if paused {
@@ -1457,7 +1564,7 @@ impl AudioPlayer {
 
     /// A fade-out pause is still ramping and has not paused the sink yet.
     pub(crate) fn has_pending_pause(&self) -> bool {
-        self.pending_pause_fade
+        self.ramp == TransportRamp::Pausing
     }
 
     /// The streaming decoder gate is emitting silence for the current sink.
@@ -1487,6 +1594,259 @@ mod tests {
     use super::*;
     use crate::automix::{AdvancedAutomation, ScheduleGroup};
 
+    fn headless() -> (AudioPlayer, impl Source<Item = f32>) {
+        let chain = AudioProcessingChain::new();
+        let (bus, output) = chain.master(
+            rodio::ChannelCount::new(1).unwrap(),
+            rodio::SampleRate::new(48000).unwrap(),
+        );
+        let device = AudioDevice {
+            id: String::new(),
+            name: String::new(),
+            is_default: true,
+        };
+        (
+            AudioPlayer::from_master(chain, bus, None, device, PlayerState::default()),
+            output,
+        )
+    }
+
+    fn promote(player: &mut AudioPlayer, level: f32, transition: TransitionDirective) {
+        let runtime = player.chain.create_runtime();
+        let source = rodio::buffer::SamplesBuffer::new(
+            rodio::ChannelCount::new(1).unwrap(),
+            rodio::SampleRate::new(48000).unwrap(),
+            vec![level; 48000 * 6],
+        );
+        let sink = Sink::connect_new(&player.bus.mixer);
+        sink.pause();
+        sink.append(player.chain.apply(source, 1.0, runtime.clone()));
+        player
+            .play_preloaded_sink(
+                sink,
+                Duration::from_secs(6),
+                PathBuf::new(),
+                false,
+                false,
+                1.0,
+                runtime,
+                None,
+                None,
+                transition,
+                None,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn manual_preload_never_overlaps_even_when_automix_is_enabled() {
+        for enabled in [false, true] {
+            let (mut player, mut output) = headless();
+            player.chain.set_automix(enabled);
+            promote(
+                &mut player,
+                0.25,
+                TransitionDirective::manual(ScheduleGroup(1)),
+            );
+            assert_eq!(output.nth(1000), Some(0.25));
+            promote(
+                &mut player,
+                -0.5,
+                TransitionDirective::manual(ScheduleGroup(2)),
+            );
+            assert!(player.outgoing_transition.is_none());
+            assert_eq!(output.nth(1000), Some(-0.5));
+        }
+    }
+
+    #[test]
+    fn pause_freezes_both_sinks_and_resume_preserves_transition_envelopes() {
+        let (mut player, mut output) = headless();
+        player.chain.set_automix(true);
+        player.sync_effects(None);
+        promote(
+            &mut player,
+            0.4,
+            TransitionDirective::manual(ScheduleGroup(1)),
+        );
+        output.nth(1000);
+        let mut plan = TransitionDirective::baseline_natural(ScheduleGroup(2));
+        plan.revision = player.chain.automix_revision();
+        promote(&mut player, 0.2, plan);
+        output.nth(24000);
+        player.pause_with_fade(true);
+        assert_eq!(output.nth(15000), Some(0.0));
+        assert!(player.poll_pending_pause());
+        assert!(player.current_sink.as_ref().unwrap().is_paused());
+        assert!(
+            player
+                .outgoing_transition
+                .as_ref()
+                .unwrap()
+                .sink
+                .is_paused()
+        );
+        assert_eq!(output.nth(10000), Some(0.0));
+        player.resume_with_fade(false);
+        let mixed = output.nth(1000).unwrap();
+        assert!(mixed > 0.4 && mixed < 0.45, "{mixed}");
+        player.chain.set_automix(false);
+        player.sync_effects(None);
+        assert_eq!(player.chain.effects().phase, TransitionPhase::Releasing);
+        output.nth(4800);
+        assert!(player.poll_transition());
+        assert_eq!(output.nth(500), Some(0.2));
+    }
+
+    #[test]
+    fn active_automix_releases_speed_bass_and_both_gain_targets_when_disabled() {
+        let (mut player, mut output) = headless();
+        player.chain.set_automix(true);
+        player.sync_effects(None);
+        promote(
+            &mut player,
+            0.2,
+            TransitionDirective::manual(ScheduleGroup(1)),
+        );
+        output.nth(1000);
+        let mut plan = TransitionDirective::baseline_natural(ScheduleGroup(2));
+        plan.kind = TransitionKind::Automix;
+        plan.revision = player.chain.automix_revision();
+        plan.automation = AdvancedAutomation {
+            rate: 1.02,
+            gain_db: -4.0,
+            bass_swap: true,
+        };
+        promote(&mut player, 0.3, plan);
+        player.sync_effects(None);
+        let effects = player.chain.effects();
+        assert_eq!(effects.phase, TransitionPhase::Automix);
+        assert_eq!(effects.rate, Some(1.02));
+        assert!(effects.bass_swap);
+        assert!((effects.gain_db + 4.0).abs() < 1e-4);
+        player.chain.set_automix(false);
+        player.sync_effects(None);
+        output.nth(6000);
+        assert!(player.poll_transition());
+        player.sync_effects(None);
+        let effects = player.chain.effects();
+        assert_eq!(effects.phase, TransitionPhase::Idle);
+        assert_eq!(effects.rate, Some(1.0));
+        assert!(!effects.bass_swap);
+        assert_eq!(player.anchors().1, [0.0; 2]);
+    }
+
+    #[test]
+    fn buffered_resume_reopens_the_master_after_a_completed_pause() {
+        for fade_in in [false, true] {
+            let (mut player, mut output) = headless();
+            promote(
+                &mut player,
+                0.25,
+                TransitionDirective::manual(ScheduleGroup(1)),
+            );
+            output.nth(1000);
+            player.pause_with_fade(true);
+            output.nth(15000);
+            assert!(player.poll_pending_pause());
+            player.defer_resume(fade_in);
+            assert_eq!(output.nth(1000), Some(0.0));
+            player.play_sink();
+            let early = output.nth(1000).unwrap();
+            assert_eq!(early < 0.25, fade_in);
+            assert_eq!(output.nth(15000), Some(0.25));
+        }
+    }
+
+    #[test]
+    fn interrupted_manual_fade_recovers_without_touching_track_gain() {
+        let (mut player, mut output) = headless();
+        promote(
+            &mut player,
+            0.4,
+            TransitionDirective::manual(ScheduleGroup(1)),
+        );
+        output.nth(1000);
+        assert!(player.begin_switch_fade());
+        assert!(!player.begin_switch_fade());
+        assert!(output.nth(7200).unwrap() < 0.1);
+        assert!(!player.switch_fade_complete());
+        player.undo_switch_fade();
+        assert!(!player.switching());
+        assert_eq!(output.nth(14500), Some(0.4));
+        assert!(player.begin_switch_fade());
+        assert_eq!(output.nth(14500), Some(0.0));
+        assert!(player.switch_fade_complete());
+        promote(
+            &mut player,
+            -0.2,
+            TransitionDirective::manual(ScheduleGroup(2)),
+        );
+        assert_eq!(output.nth(500), Some(-0.2));
+    }
+
+    #[test]
+    fn recovered_loudness_anchors_require_the_same_policy_revision() {
+        let (mut player, _output) = headless();
+        player.chain.set_automix(true);
+        player.sync_effects(None);
+        promote(
+            &mut player,
+            0.4,
+            TransitionDirective::manual(ScheduleGroup(1)),
+        );
+        let snapshot = (player.chain.automix_revision(), [-3.0, 2.0]);
+        player.restore_anchors(snapshot);
+        let (_, gains) = player.anchors();
+        assert!((gains[0] + 3.0).abs() < 1e-4 && (gains[1] - 2.0).abs() < 1e-4);
+        player.chain.set_automix(false);
+        player.chain.set_automix(true);
+        player.sync_effects(None);
+        player.restore_anchors(snapshot);
+        assert_eq!(player.anchors().1, [0.0; 2]);
+    }
+
+    #[test]
+    fn master_volume_and_peak_protection_apply_to_the_sum() {
+        let (mut player, mut output) = headless();
+        assert_eq!(output.next(), Some(0.0));
+        for _ in 0..2 {
+            player.bus.mixer.add(rodio::buffer::SamplesBuffer::new(
+                rodio::ChannelCount::new(1).unwrap(),
+                rodio::SampleRate::new(48000).unwrap(),
+                vec![0.75; 5000],
+            ));
+        }
+        let peak = output.nth(500).unwrap();
+        assert!(peak > 0.9 && peak <= 1.0);
+        player.set_volume(0.5);
+        assert_eq!(output.nth(500), Some(0.75));
+        player.set_volume(0.0);
+        assert_eq!(output.nth(500), Some(0.0));
+    }
+
+    #[test]
+    fn eq_bypass_includes_preamp_without_forgetting_its_setting() {
+        let (player, mut output) = headless();
+        player.chain.set_preamp(6.0);
+        player.bus.mixer.add(rodio::buffer::SamplesBuffer::new(
+            rodio::ChannelCount::new(1).unwrap(),
+            rodio::SampleRate::new(48000).unwrap(),
+            vec![0.25; 10000],
+        ));
+        assert_eq!(output.nth(1000), Some(0.25));
+        for enabled in [true, false, true] {
+            player.chain.set_equalizer_enabled(enabled);
+            let actual = output.nth(1500).unwrap();
+            let expected = if enabled {
+                0.25 * 10.0_f32.powf(0.3)
+            } else {
+                0.25
+            };
+            assert!((actual - expected).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn streaming_preparation_rejects_missing_validated_length_without_waiting() {
         let shared = crate::streaming::SharedBuffer::new(0);
@@ -1504,6 +1864,8 @@ mod tests {
     fn scheduler_late_fallback_does_not_seek_the_automix_entry() {
         let group = ScheduleGroup(9);
         let transition = TransitionDirective {
+            revision: 1,
+            fallback: None,
             kind: TransitionKind::Automix,
             duration: Duration::from_secs(3),
             entry: Duration::from_secs(12),
@@ -1523,13 +1885,16 @@ mod tests {
             });
 
         assert_eq!(seek_calls, 0);
-        assert_eq!(resolved, TransitionDirective::baseline_natural(group));
+        assert_eq!(resolved.fallback, Some(TransitionFallback::Late));
+        assert_eq!(resolved.kind, TransitionKind::BaselineNatural);
     }
 
     #[test]
     fn entry_seek_failure_falls_back_before_advanced_automation() {
         let group = ScheduleGroup(10);
         let transition = TransitionDirective {
+            revision: 1,
+            fallback: None,
             kind: TransitionKind::Automix,
             duration: Duration::from_secs(3),
             entry: Duration::from_secs(12),
@@ -1544,7 +1909,11 @@ mod tests {
         let resolved =
             prepare_transition_for_handoff(transition, Duration::from_secs(20), |_| false);
 
-        assert_eq!(resolved, TransitionDirective::baseline_natural(group));
+        assert_eq!(
+            resolved.fallback,
+            Some(TransitionFallback::EntryUnavailable)
+        );
+        assert_eq!(resolved.kind, TransitionKind::BaselineNatural);
     }
 }
 

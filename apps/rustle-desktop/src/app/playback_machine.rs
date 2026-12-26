@@ -138,8 +138,32 @@ pub enum TransportIntent {
     Stop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartCause {
+    User,
+    Natural,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffMode {
+    Direct,
+    Fade,
+    Automix,
+}
+
+impl StartCause {
+    pub fn mode(self, fade: bool, automix: bool) -> HandoffMode {
+        match self {
+            Self::User if fade => HandoffMode::Fade,
+            Self::Natural if automix => HandoffMode::Automix,
+            _ => HandoffMode::Direct,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaybackTarget {
+    pub cause: StartCause,
     pub entry: Option<QueueEntryId>,
     pub song: DbSong,
     pub origin: PlaybackOrigin,
@@ -362,6 +386,19 @@ mod tests {
     use crate::api::Track;
     use crate::app::state::App;
 
+    #[test]
+    fn transport_fades_and_natural_overlap_have_independent_permissions() {
+        for (fade, automix, user, natural) in [
+            (false, false, HandoffMode::Direct, HandoffMode::Direct),
+            (true, false, HandoffMode::Fade, HandoffMode::Direct),
+            (false, true, HandoffMode::Direct, HandoffMode::Automix),
+            (true, true, HandoffMode::Fade, HandoffMode::Automix),
+        ] {
+            assert_eq!(StartCause::User.mode(fade, automix), user);
+            assert_eq!(StartCause::Natural.mode(fade, automix), natural);
+        }
+    }
+
     fn song(id: u64) -> DbSong {
         App::ncm_track_to_db_song(&Track {
             id,
@@ -372,6 +409,7 @@ mod tests {
     fn target(queue: &PlaybackQueue, idx: usize) -> PlaybackTarget {
         let (entry, origin) = queue.entry(idx).unwrap();
         PlaybackTarget {
+            cause: StartCause::User,
             entry: Some(entry),
             origin,
             song: queue[idx].clone(),

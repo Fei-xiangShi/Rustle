@@ -277,6 +277,8 @@ impl App {
             }
             Message::UpdateAutomixEnabled(enabled) => {
                 self.core.settings.playback.automix_enabled = *enabled;
+                self.sync_audio_policy();
+                self.playback.natural_transition_cache = None;
                 if *enabled {
                     if let Some(song) = self.playback.current_song.clone() {
                         self.schedule_automix_analysis_window(&song);
@@ -288,6 +290,7 @@ impl App {
             }
             Message::UpdateVolumeNormalization(enabled) => {
                 self.core.settings.playback.volume_normalization = *enabled;
+                self.sync_audio_policy();
                 Some(Task::perform(async { Message::SaveSettings }, |m| m))
             }
             Message::UpdateMusicQuality(quality) => {

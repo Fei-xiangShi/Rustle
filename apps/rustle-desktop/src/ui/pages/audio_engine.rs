@@ -51,11 +51,67 @@ const SPECTRUM_DB_LABELS: [(i32, &str); 5] = [
     (-48, "-48 dB"),
 ];
 
+fn effect_status(locale: Locale, effects: crate::audio::chain::EffectSnapshot) -> String {
+    use crate::audio::{automix::TransitionFallback, chain::TransitionPhase};
+    let phase = match effects.phase {
+        TransitionPhase::Idle if !effects.automix_enabled => Key::Disabled,
+        TransitionPhase::Idle => Key::EffectsIdle,
+        TransitionPhase::Scheduled => Key::EffectsScheduled,
+        TransitionPhase::Switching => Key::EffectsSwitching,
+        TransitionPhase::Automix => Key::EffectsActive,
+        TransitionPhase::Crossfade => Key::EffectsCrossfade,
+        TransitionPhase::Releasing => Key::EffectsReleasing,
+    };
+    let mut details = if effects.phase == TransitionPhase::Switching {
+        vec![locale.get(phase).to_owned()]
+    } else {
+        vec![format!("Automix: {}", locale.get(phase))]
+    };
+    if let Some(reason) = effects.fallback {
+        details.push(
+            locale
+                .get(match reason {
+                    TransitionFallback::LowConfidence => Key::EffectsConfidence,
+                    TransitionFallback::InvalidBounds => Key::EffectsBounds,
+                    TransitionFallback::AnalysisMissing => Key::EffectsMissing,
+                    TransitionFallback::Late => Key::EffectsLate,
+                    TransitionFallback::EntryUnavailable => Key::EffectsEntry,
+                })
+                .to_owned(),
+        );
+    }
+    if effects.pausing {
+        details.push(locale.get(Key::EffectsPausing).to_owned());
+    }
+    if effects.gain_db.abs() > 0.01 {
+        details.push(format!("{:+.1} dB", effects.gain_db));
+    }
+    if let Some(rate) = effects.rate
+        && (rate - 1.0).abs() > 0.0001
+    {
+        details.push(format!("{rate:.3}×"));
+    }
+    if effects.bass_swap {
+        details.push(locale.get(Key::EffectsBass).to_owned());
+    }
+    let normalization = if effects.normalizing {
+        format!("{:+.1} dB", effects.track_gain_db)
+    } else {
+        locale.get(Key::Disabled).to_owned()
+    };
+    details.push(format!(
+        "{}: {normalization}",
+        locale.get(Key::SettingsVolumeNormalization)
+    ));
+    details.join("  ·  ")
+}
+
 /// Audio Engine page view
 pub fn view<'a>(
     settings: &'a Settings,
     locale: Locale,
     analysis_data: Option<AudioAnalysisData>,
+    effects: crate::audio::chain::EffectSnapshot,
     context: ResponsiveContext,
 ) -> Element<'a, Message> {
     let tokens = context.tokens;
@@ -98,7 +154,12 @@ pub fn view<'a>(
 
     // Main content with equalizer and audio visualization
     let content = column![
-        // Equalizer section
+        text(effect_status(locale, effects))
+            .size(tokens.text(TextRole::Label))
+            .style(|theme| text::Style {
+                color: Some(theme::settings_desc(theme))
+            }),
+        Space::new().height(tokens.space(16.0)),
         equalizer_section(settings, locale, context),
         Space::new().height(tokens.space(40.0)),
         // Audio visualization section

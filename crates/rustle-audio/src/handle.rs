@@ -119,9 +119,14 @@ impl AudioHandle {
     /// The stop command and the returned context share the same generation, so
     /// a later resolved source can be enqueued without cancelling its download.
     pub fn begin_playback_resolution(&self) -> PlaybackResult<PlaybackContext> {
+        self.begin_resolution_with_fade(false)
+    }
+
+    pub fn begin_resolution_with_fade(&self, fade_out: bool) -> PlaybackResult<PlaybackContext> {
         let permit = self.command_tx.try_reserve().map_err(command_queue_error)?;
         let context = self.generation.activate_generation();
         permit.send(AudioCommand::Stop {
+            fade_out,
             context: context.clone(),
         });
         Ok(context)
@@ -572,7 +577,7 @@ mod tests {
         assert_eq!(handle.current_context(), Some(context.clone()));
         assert!(matches!(
             rx.try_recv().unwrap(),
-            AudioCommand::Stop { context: stopped } if stopped == context
+            AudioCommand::Stop { context: stopped, fade_out: false } if stopped == context
         ));
         assert!(matches!(
             rx.try_recv().unwrap(),

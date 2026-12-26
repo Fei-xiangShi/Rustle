@@ -2031,6 +2031,23 @@ impl App {
         self.ui.lyrics.font_families.clone()
     }
 
+    pub(crate) fn audio_effects(&self) -> crate::audio::chain::EffectSnapshot {
+        self.core.audio_chain.effects()
+    }
+
+    pub(crate) fn audio_policy_revision(&self) -> u32 {
+        self.core.audio_chain.automix_revision()
+    }
+
+    pub(crate) fn sync_audio_policy(&self) {
+        self.core
+            .audio_chain
+            .set_automix(self.core.settings.playback.automix_enabled);
+        self.core
+            .audio_chain
+            .set_normalization(self.core.settings.playback.volume_normalization);
+    }
+
     pub(crate) fn set_audio_analysis_enabled(&self, enabled: bool) {
         self.core.audio_chain.set_analysis_enabled(enabled);
     }
@@ -2149,7 +2166,7 @@ pub struct NaturalTransitionKey {
     pub current_id: i64,
     pub next_id: i64,
     pub next_index: usize,
-    pub automix_enabled: bool,
+    pub revision: u32,
     pub duration: Duration,
 }
 

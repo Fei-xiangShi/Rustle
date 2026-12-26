@@ -156,6 +156,20 @@ translation_keys! {
 
     // Audio Engine Page
     AudioEngineTitle,
+    EffectsIdle,
+    EffectsScheduled,
+    EffectsCrossfade,
+    EffectsReleasing,
+    EffectsPausing,
+    EffectsMissing,
+    EffectsConfidence,
+    EffectsBounds,
+    EffectsLate,
+    EffectsEntry,
+    EffectsSwitching,
+    EffectsBass,
+    EffectsActive,
+
     AudioEngineDesc,
     AudioEngineEqualizer,
     AudioEngineEqualizerDesc,
