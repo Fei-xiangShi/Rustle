@@ -486,28 +486,6 @@ pub fn settings_pick_list_menu(theme: &Theme, metrics: ThemeMetrics) -> iced::ov
     }
 }
 
-#[cfg(test)]
-mod control_tests {
-    use super::*;
-
-    #[test]
-    fn pills_and_open_menus_follow_the_application_palette() {
-        let metrics = crate::responsive::UiTokens::default().theme_metrics();
-        for dark in [false, true] {
-            let theme = application(dark);
-            let selected = pill_button(&theme, button::Status::Active, true, metrics);
-            let menu = settings_pick_list_menu(&theme, metrics);
-            let trigger = settings_pick_list(&theme, pick_list::Status::Active, metrics);
-            assert_eq!(selected.text_color, accent(&theme));
-            assert_eq!(menu.selected_text_color, selected.text_color);
-            assert_eq!(Some(menu.selected_background), selected.background);
-            assert_eq!(menu.background, Background::Color(surface_elevated(&theme)));
-            assert_eq!(trigger.border.radius, selected.border.radius);
-            assert_ne!(menu.background, menu.selected_background);
-        }
-    }
-}
-
 // ============================================================================
 // Scrollable Styles
 // ============================================================================
@@ -692,4 +670,26 @@ pub fn shortcut_key_bg(theme: &Theme) -> Color {
 /// Shortcut background color
 pub fn shortcut_bg(theme: &Theme) -> Color {
     colors(theme).surface
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn pills_and_open_menus_follow_the_application_palette() {
+        let metrics = crate::responsive::UiTokens::default().theme_metrics();
+        for dark in [false, true] {
+            let theme = application(dark);
+            let selected = pill_button(&theme, button::Status::Active, true, metrics);
+            let menu = settings_pick_list_menu(&theme, metrics);
+            let trigger = settings_pick_list(&theme, pick_list::Status::Active, metrics);
+            assert_eq!(selected.text_color, accent(&theme));
+            assert_eq!(menu.selected_text_color, selected.text_color);
+            assert_eq!(Some(menu.selected_background), selected.background);
+            assert_eq!(menu.background, Background::Color(surface_elevated(&theme)));
+            assert_eq!(trigger.border.radius, selected.border.radius);
+            assert_ne!(menu.background, menu.selected_background);
+        }
+    }
 }

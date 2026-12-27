@@ -17,6 +17,27 @@ impl App {
     /// Handle unified image-pipeline messages.
     pub fn handle_image(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
+            Message::WindowScaleChanged(scale) => {
+                self.ui.image_state.window_scale = Some(*scale);
+                Some(Task::none())
+            }
+            Message::DiscoverCoverVisible(generation, kind, id) => {
+                let images = &mut self.ui.image_state;
+                if *generation == images.generation
+                    && matches!(self.ui.current_route, Route::Discover(_) | Route::Radio)
+                    && let Some(url) = images.known_sources.get(&(*kind, *id)).cloned()
+                    && images.enqueue_variant_with_scope(
+                        *kind,
+                        *id,
+                        ImageVariant::Detail,
+                        url,
+                        ImageRequestScope::Page,
+                    )
+                {
+                    return Some(self.pump_image_downloads());
+                }
+                Some(Task::none())
+            }
             Message::ImageDownloadReady(generation, scope, kind, id, variant, entry) => {
                 let path = &entry.path;
                 if !self.ui.image_state.is_current_variant_inflight(
@@ -161,6 +182,8 @@ impl App {
         if matches!(
             message,
             Message::ImageDownloadReady(..)
+                | Message::DiscoverCoverVisible(..)
+                | Message::WindowScaleChanged(..)
                 | Message::DownloadCoverVisible(..)
                 | Message::ImageDownloadFailed(..)
                 | Message::PlaybackTick

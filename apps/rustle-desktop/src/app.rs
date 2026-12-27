@@ -333,6 +333,10 @@ impl App {
             iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size));
         let shown_sub = iced::window::shown_events().map(|_id| Message::WindowShown);
         let focus_sub = iced::window::events().filter_map(|(_id, event)| match event {
+            iced::window::Event::Opened { scale_factor, .. }
+            | iced::window::Event::Rescaled(scale_factor) => {
+                Some(Message::WindowScaleChanged(scale_factor))
+            }
             iced::window::Event::Focused => Some(Message::WindowFocused),
             iced::window::Event::Unfocused => Some(Message::WindowUnfocused),
             // One event per dropped file; OpenLocalFiles coalesces them.

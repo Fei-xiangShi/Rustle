@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use iced::widget::{
-    Space, button, column, container, mouse_area, row, scrollable, svg, text, text_input,
+    Space, button, column, container, mouse_area, row, scrollable, svg, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, Length, Padding};
 
@@ -270,11 +270,6 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
             ));
         }
         tools = tools.push(action(Key::Cancel, Message::ClearSelection));
-    } else if playing_track
-        .is_some_and(|track| playlist.songs.iter().any(|song| song.id == track.id))
-        && search_query.is_empty()
-    {
-        tools = tools.push(action(Key::LocatePlaying, Message::LocatePlaying));
     }
     if playlist.total_duration.requires_login() {
         tools = tools.push(action(Key::ClickToLogin, Message::ToggleLoginPopup));
@@ -308,6 +303,39 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         playing_track,
         context,
     });
+
+    let song_list = if selected.is_empty()
+        && search_query.is_empty()
+        && playing_track.is_some_and(|track| playlist.songs.iter().any(|song| song.id == track.id))
+    {
+        let icon_size = tokens.icon(IconRole::Medium);
+        let icon = svg(svg::Handle::from_memory(icons::LOCATE.as_bytes()))
+            .width(icon_size)
+            .height(icon_size)
+            .style(|theme, _| svg::Style {
+                color: Some(theme::on_accent(theme)),
+            });
+        let locate = button(crate::ui::widgets::centered_button_content(
+            icon,
+            tokens.target(TargetRole::Icon),
+        ))
+        .padding(0)
+        .style(move |theme, status| theme::primary_button(theme, status, tokens.theme_metrics()))
+        .on_press(Message::LocatePlaying);
+        let overlay = container(tooltip(
+            locate,
+            text(locale.get(Key::LocatePlaying)).size(tokens.text(TextRole::Label)),
+            tooltip::Position::Left,
+        ))
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::End)
+        .padding(tokens.space(16.));
+        iced::widget::stack![song_list, overlay].into()
+    } else {
+        song_list
+    };
 
     let header_slot = if selected.is_empty() {
         column![

@@ -56,6 +56,9 @@ pub const SETTINGS: &str = outline!(
 );
 pub const EQUALIZER: &str = outline!("M4 8v8M8 4v16m4-13v10m4-14v18m4-12v6");
 pub const SEARCH: &str = outline!("M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5");
+pub const LOCATE: &str = outline!(
+    "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 2v3m0 14v3M2 12h3m14 0h3M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"
+);
 pub const USER: &str = outline!("M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-1q0-5.5 8-5.5t8 5.5v1");
 
 pub const PLAY: &str = solid!("M5 4.9Q5 2.5 7.2 3.7l13 7q2.1 1.3 0 2.6l-13 7Q5 21.5 5 19.1Z");

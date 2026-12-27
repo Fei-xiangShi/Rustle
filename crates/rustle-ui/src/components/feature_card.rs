@@ -1,15 +1,10 @@
 //! Wide home feature card used by Daily Recommend, Private Radar and FM.
 
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text};
-use iced::{Alignment, Color, Element, Fill, Length, Padding};
+use iced::{Alignment, Color, Element, Fill, Length};
 
 use crate::responsive::{CardRole, IconRole, RadiusRole, ResponsiveContext, TextRole, UiTokens};
 use crate::{theme, widgets};
-
-// Visual dimensions are 1080P reference pixels resolved through `UiTokens`.
-const PLAY_BUTTON_START_OFFSET: f32 = 12.0;
-const PLAY_BUTTON_END_OFFSET: f32 = 6.0;
-const HOVER_IMAGE_SCALE: f32 = 1.06;
 
 #[expect(
     clippy::too_many_arguments,
@@ -46,7 +41,7 @@ pub fn view<'a, Message: Clone + 'a>(
         .content_fit(iced::ContentFit::Cover)
         .content_position(widgets::ContentPosition::TOP)
         .border_radius(card_radius)
-        .scale(background_image_scale(hover_progress))
+        .scale(widgets::playlist_card::cover_image_scale(hover_progress))
         .into();
     let background = iced::widget::stack![fallback, cover];
 
@@ -79,22 +74,11 @@ pub fn view<'a, Message: Clone + 'a>(
     }
 
     let play: Element<'a, Message> = if hover_progress > 0.001 {
-        let opacity = hover_progress.clamp(0.0, 1.0);
-        let play_button = widgets::cover_play_button::view(on_play, opacity, tokens);
-
-        container(play_button)
-            .width(play_button_size)
-            .height(play_button_size + tokens.space(PLAY_BUTTON_START_OFFSET))
-            .padding(Padding::new(0.0).top(play_button_offset_for(
-                opacity,
-                tokens.space(PLAY_BUTTON_START_OFFSET),
-                tokens.space(PLAY_BUTTON_END_OFFSET),
-            )))
-            .into()
+        widgets::cover_play_button::view(on_play, hover_progress, tokens)
     } else {
         Space::new()
             .width(play_button_size)
-            .height(play_button_size + tokens.space(PLAY_BUTTON_START_OFFSET))
+            .height(play_button_size)
             .into()
     };
 
@@ -180,44 +164,5 @@ fn shadow_style(
             blur_radius: tokens.size(18.0 + 8.0 * hover_progress),
         },
         ..Default::default()
-    }
-}
-
-fn play_button_offset_for(hover_progress: f32, start: f32, end: f32) -> f32 {
-    let progress = hover_progress.clamp(0.0, 1.0);
-    start + (end - start) * progress
-}
-
-fn background_image_scale(hover_progress: f32) -> f32 {
-    1.0 + (HOVER_IMAGE_SCALE - 1.0) * hover_progress.clamp(0.0, 1.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        HOVER_IMAGE_SCALE, PLAY_BUTTON_END_OFFSET, PLAY_BUTTON_START_OFFSET,
-        background_image_scale, play_button_offset_for,
-    };
-
-    #[test]
-    fn feature_play_button_moves_up_as_hover_progresses() {
-        assert_eq!(
-            play_button_offset_for(0.0, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            PLAY_BUTTON_START_OFFSET
-        );
-        assert_eq!(
-            play_button_offset_for(0.5, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            (PLAY_BUTTON_START_OFFSET + PLAY_BUTTON_END_OFFSET) / 2.0
-        );
-        assert_eq!(
-            play_button_offset_for(1.0, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            PLAY_BUTTON_END_OFFSET
-        );
-    }
-
-    #[test]
-    fn feature_background_animates_with_hover() {
-        assert_eq!(background_image_scale(0.0), 1.0);
-        assert_eq!(background_image_scale(1.0), HOVER_IMAGE_SCALE);
     }
 }

@@ -5,12 +5,57 @@ use iced::{Element, Fill};
 
 use crate::api::PlaylistSummary;
 use crate::app::{ImageState, Message};
-use crate::image::ImageKind;
+use crate::image::{ImageKind, ImageVariant};
 use crate::ui::animation::HoverAnimations;
 use crate::ui::responsive::{
     CardMetrics, ResponsiveContext, playlist_card_metrics, playlist_grid_layout_for_width,
 };
 use crate::ui::widgets::playlist_card;
+
+fn needs_detail(edge: f32, scale: f32) -> bool {
+    edge * scale * playlist_card::HOVER_IMAGE_SCALE > f32::from(ImageVariant::Thumbnail.edge())
+}
+
+#[derive(Default)]
+pub(crate) struct DiscoverCover<'a> {
+    pub handle: Option<&'a iced::widget::image::Handle>,
+    request: Option<(u64, ImageKind, u64, u64)>,
+}
+
+impl<'a> DiscoverCover<'a> {
+    pub fn new(images: &'a ImageState, kind: ImageKind, id: u64, edge: f32) -> Self {
+        let mut cover = Self {
+            handle: images.get(kind, id),
+            request: None,
+        };
+        if needs_detail(edge, images.window_scale.unwrap_or(1.0))
+            && let Some(url) = images.known_sources.get(&(kind, id))
+        {
+            if images.has_current_remote_variant(kind, id, ImageVariant::Detail, url) {
+                cover.handle = images.get_variant(kind, id, ImageVariant::Detail);
+            } else {
+                cover.request = Some((
+                    images.generation,
+                    kind,
+                    id,
+                    crate::image::source_url_digest(url),
+                ));
+            }
+        }
+        cover
+    }
+
+    pub fn wrap(self, card: Element<'a, Message>) -> Element<'a, Message> {
+        let sensor = iced::widget::Sensor::new(card).key(self.request);
+        if let Some((generation, kind, id, _)) = self.request {
+            sensor
+                .on_show(move |_| Message::DiscoverCoverVisible(generation, kind, id))
+                .into()
+        } else {
+            sensor.into()
+        }
+    }
+}
 
 fn card<'a>(
     playlist: &'a PlaylistSummary,
@@ -20,9 +65,15 @@ fn card<'a>(
     context: ResponsiveContext,
 ) -> Element<'a, Message> {
     let hover_progress = animations.get_progress(&playlist.id);
-    playlist_card::view_with_metrics(
+    let cover = DiscoverCover::new(
+        image_state,
+        ImageKind::PlaylistCover,
+        playlist.id,
+        metrics.width,
+    );
+    let card = playlist_card::view_with_metrics(
         &playlist.name,
-        image_state.get(ImageKind::PlaylistCover, playlist.id),
+        cover.handle,
         image_state.get_playlist_footer(playlist.id),
         hover_progress,
         Message::OpenNcmPlaylist(playlist.id),
@@ -31,7 +82,8 @@ fn card<'a>(
         Message::HoverDiscoverPlaylist(None),
         metrics,
         context.tokens,
-    )
+    );
+    cover.wrap(card)
 }
 
 /// Render one complete responsive row using the shared card token policy.
@@ -103,8 +155,51 @@ pub fn view<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::{DiscoverCover, ImageKind, ImageState, ImageVariant};
     use crate::ui::responsive::{ResponsiveContext, playlist_grid_layout_for_width};
     use iced::Size;
+
+    #[test]
+    fn cover_resolution_includes_display_scale_and_hover_zoom() {
+        assert!(!super::needs_detail(192.0, 1.5));
+        assert!(super::needs_detail(192.0, 2.0));
+        assert!(super::needs_detail(298.0, 1.0));
+    }
+
+    #[test]
+    fn visible_cover_uses_thumbnail_until_matching_detail_arrives() {
+        let mut images = ImageState::default();
+        images.window_scale = Some(2.0);
+        let kind = ImageKind::PlaylistCover;
+        let id = 42;
+        images.insert_path(kind, id, "thumbnail.png".into());
+        images.known_sources.insert((kind, id), "current".into());
+        let pending = DiscoverCover::new(&images, kind, id, 180.0);
+        assert!(pending.request.is_some());
+        assert_eq!(pending.handle, images.get(kind, id));
+
+        let detail = crate::image::artwork::prepare(
+            kind,
+            ImageVariant::Detail,
+            "detail.png".into(),
+            "current".into(),
+            image::DynamicImage::new_rgb8(2, 2),
+        );
+        images.insert_prepared(kind, id, ImageVariant::Detail, detail);
+        let ready = DiscoverCover::new(&images, kind, id, 180.0);
+        assert!(ready.request.is_none());
+        assert_eq!(
+            ready.handle,
+            images.get_variant(kind, id, ImageVariant::Detail)
+        );
+
+        images
+            .known_sources
+            .insert((kind, id), "replacement".into());
+        let stale = DiscoverCover::new(&images, kind, id, 180.0);
+        assert!(stale.request.is_some());
+        assert_eq!(stale.handle, images.get(kind, id));
+    }
 
     fn visible_column_count(available_width: f32, context: ResponsiveContext) -> usize {
         playlist_grid_layout_for_width(context, available_width, 8).columns

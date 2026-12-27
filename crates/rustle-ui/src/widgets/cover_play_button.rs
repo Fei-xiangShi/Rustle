@@ -8,7 +8,6 @@ use crate::{icons, theme, widgets};
 
 const PLAY_BUTTON_SIZE: f32 = 48.0;
 const PLAY_ICON_MAX_OPACITY: f32 = 0.72;
-const HOVER_SCALE: f32 = 1.06;
 
 /// Resolve the fixed card-overlay play target.
 pub fn size(tokens: UiTokens) -> f32 {
@@ -16,7 +15,7 @@ pub fn size(tokens: UiTokens) -> f32 {
 }
 
 /// Build a fixed-hit-target play button whose reveal belongs to the parent
-/// card while its hover color and visual scale animate locally.
+/// card while its hover color animates locally.
 pub fn view<'a, Message: Clone + 'a>(
     on_press: Message,
     reveal_progress: f32,
@@ -61,7 +60,6 @@ pub fn view<'a, Message: Clone + 'a>(
                 ..Default::default()
             }
         })
-        .scale_on_hover(HOVER_SCALE)
         .into()
 }
 

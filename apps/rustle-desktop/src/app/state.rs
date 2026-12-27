@@ -64,6 +64,7 @@ type ImageStateKey = (crate::image::ImageKind, u64, crate::image::ImageVariant);
 /// never touch disk — they only borrow an `Option<&image::Handle>`.
 #[derive(Debug, Default)]
 pub struct ImageState {
+    pub window_scale: Option<f32>,
     pub failures: StateMap<ImageStateKey, std::time::Instant>,
     pub song_lru: VecDeque<ImageStateKey>,
     pub artwork_epoch: u64,

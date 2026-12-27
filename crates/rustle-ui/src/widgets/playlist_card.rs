@@ -1,17 +1,14 @@
 //! Connected playlist card with a cover-derived blurred metadata footer.
 
 use iced::widget::{Space, button, column, container, mouse_area, svg, text};
-use iced::{Color, Element, Padding};
+use iced::{Color, Element};
 
 use crate::responsive::{CardMetrics, TextRole, UiTokens};
 use crate::theme::{self, MEDIUM_WEIGHT};
 use crate::{icons, widgets};
 
-// Visual dimensions are 1080P reference pixels resolved through `UiTokens`.
-const PLAY_BUTTON_START_OFFSET: f32 = 10.0;
-const PLAY_BUTTON_END_OFFSET: f32 = 4.0;
-const HOVER_MASK_MAX_ALPHA: f32 = 0.24;
-const HOVER_IMAGE_SCALE: f32 = 1.06;
+const HOVER_MASK_MAX_ALPHA: f32 = 0.16;
+pub const HOVER_IMAGE_SCALE: f32 = 1.025;
 
 #[expect(
     clippy::too_many_arguments,
@@ -33,8 +30,6 @@ pub fn view_with_metrics<'a, Message: Clone + 'a>(
     let cover_size = metrics.width;
     let footer_height = (metrics.height - metrics.width).max(tokens.size(40.0));
     let card_radius = metrics.radius;
-    let play_button_size = widgets::cover_play_button::size(tokens);
-    let play_button_start_offset = tokens.size(PLAY_BUTTON_START_OFFSET);
 
     let placeholder = container(
         svg(svg::Handle::from_memory(icons::MUSIC.as_bytes()))
@@ -67,14 +62,6 @@ pub fn view_with_metrics<'a, Message: Clone + 'a>(
             .style(move |_theme| cover_hover_mask_style_for(opacity, card_radius));
         let play_btn = widgets::cover_play_button::view(on_play, opacity, tokens);
 
-        let play_btn = container(play_btn)
-            .width(play_button_size)
-            .height(play_button_size + play_button_start_offset)
-            .padding(Padding::new(0.0).top(play_button_offset_for(
-                opacity,
-                play_button_start_offset,
-                tokens.size(PLAY_BUTTON_END_OFFSET),
-            )));
         let play_btn = container(play_btn)
             .width(cover_size)
             .height(cover_size)
@@ -195,12 +182,7 @@ fn hover_mask_alpha(hover_progress: f32) -> f32 {
     HOVER_MASK_MAX_ALPHA * hover_progress.clamp(0.0, 1.0)
 }
 
-fn play_button_offset_for(hover_progress: f32, start: f32, end: f32) -> f32 {
-    let progress = hover_progress.clamp(0.0, 1.0);
-    start + (end - start) * progress
-}
-
-fn cover_image_scale(hover_progress: f32) -> f32 {
+pub(crate) fn cover_image_scale(hover_progress: f32) -> f32 {
     1.0 + (HOVER_IMAGE_SCALE - 1.0) * hover_progress.clamp(0.0, 1.0)
 }
 
@@ -250,9 +232,8 @@ fn footer_scrim_style_for(radius: f32) -> iced::widget::container::Style {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOVER_IMAGE_SCALE, HOVER_MASK_MAX_ALPHA, PLAY_BUTTON_END_OFFSET, PLAY_BUTTON_START_OFFSET,
-        cover_image_radius_for, cover_image_scale, footer_image_radius_for, hover_mask_alpha,
-        play_button_offset_for,
+        HOVER_IMAGE_SCALE, HOVER_MASK_MAX_ALPHA, cover_image_radius_for, cover_image_scale,
+        footer_image_radius_for, hover_mask_alpha,
     };
 
     const TEST_RADIUS: f32 = 10.0;
@@ -273,22 +254,11 @@ mod tests {
     }
 
     #[test]
-    fn hover_layers_fade_and_move_continuously() {
+    fn hover_layers_fade_and_zoom_continuously() {
         assert_eq!(hover_mask_alpha(0.0), 0.0);
         assert_eq!(hover_mask_alpha(0.5), HOVER_MASK_MAX_ALPHA / 2.0);
         assert_eq!(hover_mask_alpha(1.0), HOVER_MASK_MAX_ALPHA);
-        assert_eq!(
-            play_button_offset_for(0.0, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            PLAY_BUTTON_START_OFFSET
-        );
-        assert_eq!(
-            play_button_offset_for(0.5, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            (PLAY_BUTTON_START_OFFSET + PLAY_BUTTON_END_OFFSET) / 2.0
-        );
-        assert_eq!(
-            play_button_offset_for(1.0, PLAY_BUTTON_START_OFFSET, PLAY_BUTTON_END_OFFSET),
-            PLAY_BUTTON_END_OFFSET
-        );
+        assert!(cover_image_scale(0.5) > 1.0 && cover_image_scale(0.5) < HOVER_IMAGE_SCALE);
         assert_eq!(cover_image_scale(0.0), 1.0);
         assert_eq!(cover_image_scale(1.0), HOVER_IMAGE_SCALE);
     }

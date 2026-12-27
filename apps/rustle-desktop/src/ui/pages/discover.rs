@@ -7,6 +7,7 @@ use crate::api::PRIVATE_RADAR_PLAYLIST_ID;
 use crate::app::{DiscoverPageState, DiscoverViewMode, ImageState, Message};
 use crate::i18n::{Key, Locale};
 use crate::image::ImageKind;
+use crate::ui::components::playlist_grid::DiscoverCover;
 use crate::ui::components::{feature_card, playlist_grid};
 use crate::ui::responsive::{
     CardRole, ResponsiveContext, TextRole, UiTokens, calculate_grid_columns_clamped, top_bar_height,
@@ -157,7 +158,7 @@ fn view_overview<'a>(
             image_state,
             locale,
             active_personal_fm_cover,
-            feature_cards_fit(size.width, context),
+            size.width,
             context,
         )
     })
@@ -233,11 +234,38 @@ fn personal_feature_row<'a>(
     image_state: &'a ImageState,
     locale: Locale,
     active_personal_fm_cover: Option<&'a iced::widget::image::Handle>,
-    fits_inline: bool,
+    available_width: f32,
     context: ResponsiveContext,
 ) -> Element<'a, Message> {
     let tokens = context.tokens;
     let feature_metrics = tokens.card(CardRole::Feature);
+    let fits_inline = feature_cards_fit(available_width, context);
+    let edge = if fits_inline {
+        (available_width - 2.0 * feature_metrics.gap) / 3.0
+    } else {
+        feature_metrics.width
+    }
+    .max(feature_metrics.height);
+    let track_cover = |track: &crate::api::Track| {
+        DiscoverCover::new(image_state, ImageKind::SongCover, track.id, edge)
+    };
+    let daily_cover = state
+        .daily_recommend_preview
+        .as_ref()
+        .map(track_cover)
+        .unwrap_or_default();
+    let radar_cover = DiscoverCover::new(
+        image_state,
+        ImageKind::PlaylistCover,
+        PRIVATE_RADAR_PLAYLIST_ID,
+        edge,
+    );
+    let fm_cover = state
+        .personal_fm_preview
+        .as_ref()
+        .filter(|_| active_personal_fm_cover.is_none())
+        .map(track_cover)
+        .unwrap_or_default();
     let feature_width = if fits_inline {
         Length::FillPortion(1)
     } else {
@@ -249,10 +277,7 @@ fn personal_feature_row<'a>(
         locale.get(Key::DiscoverDailyRecommendDesc).to_string(),
         Some(day),
         crate::ui::icons::CALENDAR,
-        state
-            .daily_recommend_preview
-            .as_ref()
-            .and_then(|track| image_state.get(ImageKind::SongCover, track.id)),
+        daily_cover.handle,
         (
             rustle_ui::theme::decoration::feature(0)[0],
             rustle_ui::theme::decoration::feature(0)[1],
@@ -277,7 +302,7 @@ fn personal_feature_row<'a>(
         radar_subtitle,
         None,
         crate::ui::icons::BROWSE,
-        image_state.get(ImageKind::PlaylistCover, PRIVATE_RADAR_PLAYLIST_ID),
+        radar_cover.handle,
         (
             rustle_ui::theme::decoration::feature(1)[0],
             rustle_ui::theme::decoration::feature(1)[1],
@@ -299,12 +324,7 @@ fn personal_feature_row<'a>(
         locale.get(Key::DiscoverPersonalFmDesc).to_string(),
         None,
         crate::ui::icons::RADIO,
-        active_personal_fm_cover.or_else(|| {
-            state
-                .personal_fm_preview
-                .as_ref()
-                .and_then(|track| image_state.get(ImageKind::SongCover, track.id))
-        }),
+        active_personal_fm_cover.or(fm_cover.handle),
         (
             rustle_ui::theme::decoration::feature(2)[0],
             rustle_ui::theme::decoration::feature(2)[1],
@@ -318,7 +338,12 @@ fn personal_feature_row<'a>(
         context,
     );
 
-    let cards = row![daily, radar, personal_fm].spacing(feature_metrics.gap);
+    let cards = row![
+        daily_cover.wrap(daily),
+        radar_cover.wrap(radar),
+        fm_cover.wrap(personal_fm)
+    ]
+    .spacing(feature_metrics.gap);
     if fits_inline {
         cards.width(Fill).into()
     } else {

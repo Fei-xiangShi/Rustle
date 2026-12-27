@@ -387,6 +387,7 @@ pub enum Message {
     LyricsViewportResized(iced::Size),
     /// Window resized (for lyrics viewport calculation)
     WindowResized(iced::Size),
+    WindowScaleChanged(f32),
     /// Font system initialized asynchronously (for lyrics text shaping)
     LyricsFontSystemReady(crate::features::lyrics::engine::SharedFontSystem),
     /// Lyrics loaded from online (song_id, lyrics_lines)
@@ -678,6 +679,7 @@ pub enum Message {
     ),
     LocalQualitiesReady(Vec<crate::metadata::quality::QualityResult>),
     DownloadCoverVisible(u64, String),
+    DiscoverCoverVisible(u64, crate::image::ImageKind, u64),
 
     /// Toggle playlist subscription (subscribe/unsubscribe)
     TogglePlaylistSubscribe(i64),
@@ -1242,6 +1244,7 @@ impl std::fmt::Debug for Message {
                 simple!("LyricsViewportResized", "{}x{}", size.width, size.height)
             }
             Self::WindowResized(size) => simple!("WindowResized", "{}x{}", size.width, size.height),
+            Self::WindowScaleChanged(scale) => simple!("WindowScaleChanged", "{}", scale),
             Self::LyricsFontSystemReady(_) => simple!("LyricsFontSystemReady"),
             Self::LyricsLoaded(id, lines) => {
                 simple!("LyricsLoaded", "id={}, {} lines", id, lines.len())
@@ -1397,6 +1400,7 @@ impl std::fmt::Debug for Message {
                 url.is_some()
             ),
             Self::DownloadCoverVisible(..) => simple!("DownloadCoverVisible"),
+            Self::DiscoverCoverVisible(..) => simple!("DiscoverCoverVisible"),
             Self::LocalQualitiesReady(results) => {
                 simple!("LocalQualitiesReady", "{} results", results.len())
             }
