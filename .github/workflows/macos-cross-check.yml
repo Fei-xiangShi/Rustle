@@ -39,9 +39,9 @@ jobs:
           accept-apple-sdk-license: ${{ inputs.accept_apple_sdk_license }}
           deployment-target: ${{ matrix.deployment }}
 
-      - name: Build Rustle from source without a restored cache
+      - name: Build Rustle with explicit MediaPlayer linkage for souvlaki
         run: |
-          cargo build --locked --release --package rustle --bin rustle --target ${{ matrix.target }}
+          cargo rustc --locked --release --package rustle --bin rustle --target ${{ matrix.target }} -- -l framework=MediaPlayer
           echo '${{ matrix.arch }} release build: '"${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check Mach-O architecture and dependencies
