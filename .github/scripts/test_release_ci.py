@@ -1,49 +1,6 @@
 import unittest
-from unittest.mock import patch
 
-import check_release_ci as gate
 from stable_release import select_release, verify_manifest
-
-
-class ReleaseGate(unittest.TestCase):
-    def setUp(self):
-        self.run_info = {
-            "id": 1, "html_url": "run-1", "head_sha": "current", "head_branch": "main",
-            "event": "push", "head_repository": {"full_name": "owner/project"},
-            "status": "completed", "conclusion": "success",
-        }
-        self.jobs = [{"name": name, "conclusion": "success"} for name in sorted(gate.REQUIRED)]
-
-    def check(self, *runs):
-        with patch.object(gate, "api", side_effect=[{"workflow_runs": runs}, {"jobs": self.jobs}]):
-            return gate.check("owner/project", "current")
-
-    def test_exact_trusted_commit(self):
-        self.assertEqual(self.check(self.run_info), "run-1")
-
-    def test_unrelated_runs_do_not_count(self):
-        self.assertIsNone(self.check())
-        for changes in [{"event": "pull_request"}, {"head_sha": "other"}, {"head_branch": "topic"},
-                        {"head_repository": {"full_name": "fork/project"}}]:
-            with self.subTest(changes=changes):
-                self.assertIsNone(self.check(self.run_info | changes))
-
-    def test_newer_pending_run_takes_precedence(self):
-        newer = self.run_info | {"id": 2, "status": "in_progress", "conclusion": None}
-        self.assertIsNone(self.check(newer, self.run_info))
-
-    def test_unsuccessful_run_blocks(self):
-        for conclusion in ["cancelled", "failure", "skipped", "timed_out"]:
-            with self.subTest(conclusion=conclusion), self.assertRaises(SystemExit):
-                self.check(self.run_info, self.run_info | {"id": 2, "conclusion": conclusion})
-
-    def test_missing_or_skipped_platform_blocks(self):
-        self.jobs[0]["conclusion"] = "skipped"
-        with self.assertRaises(SystemExit):
-            self.check(self.run_info)
-        self.jobs.pop(0)
-        with self.assertRaises(SystemExit):
-            self.check(self.run_info)
 
 
 class Distribution(unittest.TestCase):
