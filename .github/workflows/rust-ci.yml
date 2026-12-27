@@ -19,6 +19,12 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  macos-build:
+    uses: ./.github/workflows/macos-cross.yml
+    with:
+      commit: ${{ github.sha }}
+      save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
   check:
     name: rust-${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
@@ -29,7 +35,6 @@ jobs:
         include:
           - { platform: linux, os: ubuntu-latest }
           - { platform: windows, os: windows-latest }
-          - { platform: macos, os: macos-latest }
     defaults:
       run:
         shell: bash

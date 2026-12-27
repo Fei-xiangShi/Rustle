@@ -1,0 +1,106 @@
+name: macOS cross-build
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+      save-cache:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Cross-compile macOS ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+            deployment: '11.0'
+          - target: x86_64-apple-darwin
+            arch: x86_64
+            deployment: '10.13'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+
+      - name: Set up Rust
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: ${{ matrix.deployment }}
+
+      - name: Configure macOS CI builds and test linkage
+        if: ${{ !inputs.release }}
+        run: |
+          echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=${RUSTFLAGS:-} -C link-arg=-framework -C link-arg=MediaPlayer" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo dependencies
+        id: cargo-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: rust-macos-cross-${{ matrix.arch }}${{ !inputs.release && '-ci' || '' }}
+          cache-on-failure: false
+          save-if: ${{ inputs.save-cache }}
+
+      - name: Check default features
+        if: ${{ !inputs.release }}
+        run: cargo check --locked --workspace --target ${{ matrix.target }}
+
+      - name: Clippy
+        if: ${{ !inputs.release }}
+        run: cargo clippy --locked --workspace --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+
+      - name: Cross-compile all test binaries
+        if: ${{ !inputs.release }}
+        run: cargo test --locked --workspace --all-targets --all-features --target ${{ matrix.target }} --no-run
+
+      - name: Build CI executable
+        if: ${{ !inputs.release }}
+        run: cargo build --locked --package rustle --bin rustle --target ${{ matrix.target }}
+
+      - name: Build release
+        if: inputs.release
+        run: cargo rustc --locked --release --package rustle --bin rustle --target ${{ matrix.target }} -- -l framework=MediaPlayer
+
+      - name: Check Mach-O architecture and dependencies
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          path: target/${{ matrix.target }}/${{ inputs.release && 'release' || 'debug' }}/rustle
+          arches: ${{ matrix.arch }}
+          check-linkage: 'true'
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: inputs.release
+        with:
+          name: macos-executable-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/rustle
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Report Cargo cache
+        if: always()
+        shell: bash
+        run: |
+          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
