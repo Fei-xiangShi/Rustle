@@ -12,9 +12,7 @@ pub fn configure_iced_font_system() {
             .write()
             .expect("lock iced font system");
 
-        if let Some(family) = preferred_sans_serif_family(font_system.raw().db()) {
-            font_system.raw().db_mut().set_sans_serif_family(family);
-        }
+        configure_cosmic_font_system(font_system.raw());
     }
 }
 
@@ -28,17 +26,9 @@ pub fn configure_cosmic_font_system(font_system: &mut FontSystem) {
     }
 }
 
-/// Resolves the preferred lyrics font family.
-///
-/// Lyrics need a sans family that can cover Latin and CJK consistently.
-/// The general UI can keep using the platform default sans-serif mapping, but
-/// the lyrics renderer should prefer a CJK-capable sans family first to avoid
-/// falling into an arbitrary serif/bitmap fallback for Chinese glyphs.
+/// Uses the same CJK-first default as the UI when no lyrics font is selected.
 pub fn preferred_lyrics_font_family(db: &Database) -> Option<&'static str> {
-    preferred_lyrics_sans_serif_candidates()
-        .iter()
-        .copied()
-        .find(|family| has_font_family(db, family))
+    preferred_sans_serif_family(db)
 }
 
 fn preferred_sans_serif_family(db: &Database) -> Option<&'static str> {
@@ -73,21 +63,6 @@ fn has_font_family(db: &Database, candidate: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn preferred_sans_serif_candidates() -> &'static [&'static str] {
     &[
-        "Noto Sans",
-        "Noto Sans SC",
-        "Noto Sans CJK SC",
-        "Source Han Sans CN",
-        "Segoe UI Variable",
-        "Segoe UI",
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-        "Arial",
-    ]
-}
-
-#[cfg(target_os = "linux")]
-fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
-    &[
         "Noto Sans CJK SC",
         "Noto Sans SC",
         "Source Han Sans CN",
@@ -103,20 +78,9 @@ fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
 #[cfg(target_os = "macos")]
 fn preferred_sans_serif_candidates() -> &'static [&'static str] {
     &[
-        ".SF NS",
         "PingFang SC",
         "Hiragino Sans GB",
-        "Helvetica Neue",
-        "Arial",
-    ]
-}
-
-#[cfg(target_os = "macos")]
-fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
-    &[
-        "PingFang SC",
         ".SF NS",
-        "Hiragino Sans GB",
         "Helvetica Neue",
         "Arial",
     ]
@@ -125,23 +89,10 @@ fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
 #[cfg(target_os = "windows")]
 fn preferred_sans_serif_candidates() -> &'static [&'static str] {
     &[
-        "Segoe UI Variable",
-        "Segoe UI",
         "Microsoft YaHei UI",
         "Microsoft YaHei",
-        "Yu Gothic UI",
-        "Meiryo UI",
-        "Arial",
-    ]
-}
-
-#[cfg(target_os = "windows")]
-fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
-    &[
-        "Microsoft YaHei UI",
         "Segoe UI Variable",
         "Segoe UI",
-        "Microsoft YaHei",
         "Yu Gothic UI",
         "Meiryo UI",
         "Arial",
@@ -150,10 +101,5 @@ fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn preferred_sans_serif_candidates() -> &'static [&'static str] {
-    &[]
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-fn preferred_lyrics_sans_serif_candidates() -> &'static [&'static str] {
     &[]
 }
