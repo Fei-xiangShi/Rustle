@@ -121,3 +121,84 @@ jobs:
           path: target/${{ matrix.target }}/release/rustle
           arches: ${{ matrix.arch }}
           check-linkage: 'true'
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: executable-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/rustle
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: [icons, cross-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: experimental-macos-icons
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: executable-${{ matrix.arch }}
+          path: Rustle.app/Contents/MacOS
+      - name: Assemble the release bundle
+        run: |
+          chmod 755 Rustle.app/Contents/MacOS/rustle
+          python3 - <<'PY'
+          import os, subprocess, tomllib, yaml
+          from pathlib import Path
+
+          release = yaml.safe_load(Path('.github/workflows/release.yml').read_text())
+          steps = release['jobs']['macos']['steps']
+          script = next(step['run'] for step in steps if step.get('name') == 'Create Info.plist')
+          for key, value in release['env'].items():
+              script = script.replace('$' + '{{ env.' + key + ' }}', value)
+          os.environ['VERSION'] = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          subprocess.run(['bash', '-eu', '-c', script], check=True)
+          PY
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          skip-sdk: 'true'
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          app-name: Rustle
+          bundle-id: life.fxs.rustle
+          app-bundle: Rustle.app
+          strip-symbols: 'false'
+          build-dmg: 'true'
+          dmg-out: rustle-macos-${{ matrix.arch }}.dmg
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: test-dmg-${{ matrix.arch }}
+          path: rustle-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-26
+          - arch: x86_64
+            os: macos-26-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: test-dmg-${{ matrix.arch }}
+      - name: Mount, install, verify and launch Rustle
+        run: bash .github/scripts/smoke-macos.sh ${{ matrix.arch }}
