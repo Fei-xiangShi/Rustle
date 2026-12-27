@@ -134,12 +134,30 @@ struct State {
 }
 
 impl State {
+    fn new(current: Option<image::Handle>) -> Self {
+        Self {
+            current,
+            progress: 1.0,
+            ..Self::default()
+        }
+    }
+
+    fn previous_opacity(&self) -> f32 {
+        if self.current.is_some() {
+            1.0
+        } else {
+            1.0 - self.progress
+        }
+    }
+
     fn sync_handle(&mut self, handle: &Option<image::Handle>, now: Instant) -> bool {
         if self.current.as_ref().map(image::Handle::id) == handle.as_ref().map(image::Handle::id) {
             return false;
         }
 
-        self.previous = self.current.take();
+        if self.current.is_some() {
+            self.previous = self.current.take();
+        }
         self.current = handle.clone();
         self.progress = 0.0;
         self.started_at = Some(now);
@@ -175,7 +193,7 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State::new(self.handle.clone()))
     }
 
     fn size(&self) -> Size<Length> {
@@ -256,7 +274,7 @@ where
                 self.content_fit,
                 self.content_position,
                 self.filter_method,
-                1.0 - progress,
+                state.previous_opacity(),
                 self.scale,
             );
         }
@@ -401,6 +419,44 @@ mod tests {
     use iced::time::Instant;
     use iced::widget::image;
     use iced::{ContentFit, Point, Rectangle, Size};
+
+    #[test]
+    fn mounted_cover_is_visible_without_a_fade() {
+        let cover = image::Handle::from_path("cover.jpg");
+        let mut state = State::new(Some(cover.clone()));
+        assert!(!state.sync_handle(&Some(cover), Instant::now()));
+        assert_eq!(state.progress, 1.0);
+        assert!(state.started_at.is_none());
+    }
+
+    #[test]
+    fn replacement_covers_the_placeholder_but_removal_fades_out() {
+        let now = Instant::now();
+        let mut state = State::new(Some(image::Handle::from_path("first.jpg")));
+        state.sync_handle(&Some(image::Handle::from_path("second.jpg")), now);
+        state.tick(now + DEFAULT_DURATION / 2, DEFAULT_DURATION);
+        assert!(state.progress > 0.0 && state.progress < 1.0);
+        assert_eq!(state.previous_opacity(), 1.0);
+        state.tick(now + DEFAULT_DURATION, DEFAULT_DURATION);
+        assert!(state.previous.is_none());
+
+        let removal = now + DEFAULT_DURATION;
+        state.sync_handle(&None, removal);
+        state.tick(removal + DEFAULT_DURATION / 2, DEFAULT_DURATION);
+        assert!(state.previous_opacity() > 0.0 && state.previous_opacity() < 1.0);
+    }
+
+    #[test]
+    fn brief_loading_gap_keeps_the_outgoing_cover() {
+        let now = Instant::now();
+        let first = image::Handle::from_path("first.jpg");
+        let mut state = State::new(Some(first.clone()));
+        state.sync_handle(&None, now);
+        let ready = now + DEFAULT_DURATION / 10;
+        state.tick(ready, DEFAULT_DURATION);
+        state.sync_handle(&Some(image::Handle::from_path("second.jpg")), ready);
+        assert_eq!(state.previous, Some(first));
+    }
 
     #[test]
     fn same_image_id_does_not_restart_a_fade() {
