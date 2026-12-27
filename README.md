@@ -27,7 +27,7 @@
 | Startup    |   **10 ms** |           2–5 s |
 | Memory     | **~250 MB** |          500 MB+ |
 | Disk space |  **~15 MB** |          150 MB+ |
-| CPU   |     **<0.5%** |            3–5% |
+| CPU        |   **<0.5%** |            3–5% |
 
 <p align="center">
   <a href="assets/screenshots/playlist.png"><img src="assets/readme/playlist.webp" width="49%" alt="Playlist"></a>
@@ -60,6 +60,10 @@ yay -S rustle-bin
 
 <details>
 <summary>Build from the AUR instead</summary>
+
+```Shell
+yay -S rustle
+```
 
 </details>
 

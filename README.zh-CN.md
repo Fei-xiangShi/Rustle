@@ -61,6 +61,10 @@ yay -S rustle-bin
 <details>
 <summary>通过 AUR 从源码安装</summary>
 
+```Shell
+yay -S rustle
+```
+
 </details>
 
 ## 本地文件与歌词
