@@ -776,7 +776,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let render = |pipeline: &LyricsGpuPipeline| {
+        let render = |pipeline: &LyricsGpuPipeline, clip_height| {
             let mut encoder = device.create_command_encoder(&Default::default());
             drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -797,7 +797,7 @@ mod tests {
                     x: 0,
                     y: 0,
                     width: 512,
-                    height: 256,
+                    height: clip_height,
                 },
             );
             encoder.copy_texture_to_buffer(
@@ -835,9 +835,14 @@ mod tests {
             (70.0, 1),
             (90.0, 0),
             (5200.0, 0),
+            (5200.0, 2),
+            (5300.0, 0),
+            (5300.0, 1),
             (13000.0, 0),
             (13100.0, 2),
             (0.0, 0),
+            (200.0, 0),
+            (300.0, 2),
         ]
         .into_iter()
         .enumerate()
@@ -848,6 +853,10 @@ mod tests {
             }
             if step == 3 {
                 shaped = Arc::new((*shaped).clone());
+            }
+            styles[0].is_active = (4..=7).contains(&step);
+            if step == 7 {
+                styles[0].opacity = 0.65;
             }
             let frame = || LyricsFrame {
                 globals: GlobalUniform {
@@ -863,7 +872,7 @@ mod tests {
                 scale: 1.0,
                 overscan: 32.0,
                 traits: LyricsLineTraits {
-                    is_non_dynamic: false,
+                    is_non_dynamic: step >= 11,
                     has_duet_line: false,
                 },
             };
@@ -873,15 +882,26 @@ mod tests {
                 hits,
                 "step {step}"
             );
-            let cached = render(&pipeline);
+            let clipped = (step == 0).then(|| render(&pipeline, 80));
+            if clipped.is_some() {
+                assert_eq!(pipeline.per_line_blur.get_mut().reusable_count(), 1);
+            }
+            let cached = render(&pipeline, 256);
+            if let Some(clipped) = clipped {
+                let end = 512 * 80 * 4;
+                assert!(clipped[..end] == cached[..end]);
+                assert!(clipped[end..].iter().all(|byte| *byte == 0));
+            }
             assert!(cached.iter().any(|byte| *byte != 0));
+            pipeline.per_line_blur.get_mut().dedicated_scratch = true;
             pipeline.per_line_blur.get_mut().clear_prepared();
             pipeline.geometry = GeometryCache::default();
             assert!(pipeline.prepare_frame(&device, &queue, frame(), true));
             assert!(
-                cached == render(&pipeline),
+                cached == render(&pipeline, 256),
                 "render mismatch at step {step}"
             );
+            pipeline.per_line_blur.get_mut().dedicated_scratch = false;
         }
     }
 }

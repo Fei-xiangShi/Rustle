@@ -135,7 +135,7 @@ struct State {
 
 impl State {
     fn sync_handle(&mut self, handle: &Option<image::Handle>, now: Instant) -> bool {
-        if self.current == *handle {
+        if self.current.as_ref().map(image::Handle::id) == handle.as_ref().map(image::Handle::id) {
             return false;
         }
 
@@ -401,6 +401,20 @@ mod tests {
     use iced::time::Instant;
     use iced::widget::image;
     use iced::{ContentFit, Point, Rectangle, Size};
+
+    #[test]
+    fn same_image_id_does_not_restart_a_fade() {
+        let now = Instant::now();
+        let mut state = State::default();
+        let cover = image::Handle::from_rgba(1, 1, vec![255; 4]);
+        assert!(state.sync_handle(&Some(cover.clone()), now));
+        assert!(!state.sync_handle(&Some(cover), now + DEFAULT_DURATION));
+        assert!(!state.tick(now + DEFAULT_DURATION, DEFAULT_DURATION));
+        let replacement = image::Handle::from_rgba(1, 1, vec![255; 4]);
+        assert!(state.sync_handle(&Some(replacement), now));
+        assert!(state.sync_handle(&None, now));
+        assert!(!state.sync_handle(&None, now));
+    }
 
     #[test]
     fn handle_changes_retain_the_previous_image_until_the_fade_finishes() {

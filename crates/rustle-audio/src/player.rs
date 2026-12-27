@@ -7,7 +7,7 @@
 //! - Pre-decoded Sink creation for seamless track switching
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::{Decoder, MixerDeviceSink as OutputStream, Player as Sink, Source};
@@ -217,12 +217,17 @@ impl Default for PlaybackInfo {
     }
 }
 
-/// Audio player state (shared between threads)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransportState {
+    Stopped,
+    Playing,
+    Paused(Duration),
+}
+
 struct PlayerState {
-    status: PlaybackStatus,
+    transport: TransportState,
     duration: Duration,
     volume: f32,
-    paused_position: Option<Duration>,
     current_track_gain: f32,
     selected_device_id: Option<String>,
 }
@@ -230,10 +235,9 @@ struct PlayerState {
 impl Default for PlayerState {
     fn default() -> Self {
         Self {
-            status: PlaybackStatus::Stopped,
+            transport: TransportState::Stopped,
             duration: Duration::ZERO,
             volume: 1.0,
-            paused_position: None,
             current_track_gain: 1.0,
             selected_device_id: None,
         }
@@ -246,6 +250,7 @@ enum TransportRamp {
     Pausing,
     Switching,
     ResumeAfterBuffer { fade_in: bool },
+    ResumeAfterSeek { fade_in: bool },
 }
 
 struct OutgoingTransition {
@@ -277,7 +282,6 @@ pub(crate) struct DetachedStreamingPlayback {
     pub duration: Duration,
     pub cache_path: Option<PathBuf>,
     pub track_gain: f32,
-    pub was_paused: bool,
 }
 
 fn prepare_transition_for_handoff<F>(
@@ -313,7 +317,7 @@ pub struct AudioPlayer {
     active_device: AudioDevice,
     current_sink: Option<Sink>,
     current_path: Option<PathBuf>,
-    state: Arc<Mutex<PlayerState>>,
+    state: PlayerState,
     chain: AudioProcessingChain,
     current_runtime: Option<PlaybackProcessingRuntime>,
     current_reader_cancellation: Option<StreamingReaderCancellation>,
@@ -327,6 +331,18 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     const FADE_DURATION: Duration = Duration::from_millis(300);
+
+    fn set_transport(&mut self, transport: TransportState) {
+        self.bus
+            .set_paused(matches!(transport, TransportState::Paused(_)));
+        self.state.transport = transport;
+    }
+
+    fn install(&mut self, transport: TransportState, duration: Duration, track_gain: f32) {
+        self.set_transport(transport);
+        self.state.duration = duration;
+        self.state.current_track_gain = track_gain;
+    }
 
     pub(crate) fn with_device_observer(
         device_name: Option<&str>,
@@ -366,7 +382,7 @@ impl AudioPlayer {
             active_device,
             current_sink: None,
             current_path: None,
-            state: Arc::new(Mutex::new(state)),
+            state,
             chain,
             current_runtime: None,
             current_reader_cancellation: None,
@@ -380,7 +396,7 @@ impl AudioPlayer {
     }
 
     pub(crate) fn selected_device_id(&self) -> Option<String> {
-        self.state.lock().unwrap().selected_device_id.clone()
+        self.state.selected_device_id.clone()
     }
 
     pub(crate) fn active_device(&self) -> &AudioDevice {
@@ -396,10 +412,7 @@ impl AudioPlayer {
     }
 
     pub(crate) fn current_track_gain(&self) -> f32 {
-        self.state
-            .lock()
-            .map(|state| state.current_track_gain)
-            .unwrap_or(1.0)
+        self.state.current_track_gain
     }
 
     pub(crate) fn is_streaming(&self) -> bool {
@@ -414,7 +427,7 @@ impl AudioPlayer {
         if self.current_sink.is_none()
             || self.is_finished()
             || self.ramp != TransportRamp::Idle
-            || self.get_info().status != PlaybackStatus::Playing
+            || self.state.transport != TransportState::Playing
         {
             return false;
         }
@@ -522,12 +535,20 @@ impl AudioPlayer {
         });
     }
 
-    fn try_seek_on_start(sink: &Sink, position: Duration) -> Option<PlaybackError> {
+    pub(crate) fn seek_sink(
+        &self,
+        sink: &Sink,
+        position: Duration,
+    ) -> Result<(), rodio::source::SeekError> {
+        self.bus.seek_sink(sink, position)
+    }
+
+    fn try_seek_on_start(&self, sink: &Sink, position: Duration) -> Option<PlaybackError> {
         if position.is_zero() {
             return None;
         }
 
-        if let Err(err) = sink.try_seek(position) {
+        if let Err(err) = self.seek_sink(sink, position) {
             tracing::warn!(
                 position_ms = position.as_millis(),
                 error = %err,
@@ -562,13 +583,7 @@ impl AudioPlayer {
         self.start_transport(fade_in);
         sink.append(processed);
 
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Playing;
-            state.duration = duration;
-            state.paused_position = None;
-            state.current_track_gain = track_gain;
-        }
+        self.install(TransportState::Playing, duration, track_gain);
 
         self.current_sink = Some(sink);
         self.current_path = Some(path.clone());
@@ -592,8 +607,7 @@ impl AudioPlayer {
         let runtime = self.chain.create_runtime();
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(&self.bus.mixer);
-        sink.pause();
+        let sink = self.paused_sink();
         sink.append(processed);
 
         Ok((sink, duration, runtime))
@@ -637,11 +651,10 @@ impl AudioPlayer {
         let duration = source.total_duration().unwrap_or(Duration::ZERO);
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let sink = Sink::connect_new(&self.bus.mixer);
-        sink.pause();
+        let sink = self.paused_sink();
         sink.append(processed);
 
-        if let Some(error) = Self::try_seek_on_start(&sink, position)
+        if let Some(error) = self.try_seek_on_start(&sink, position)
             && strict_seek
         {
             sink.stop();
@@ -649,14 +662,11 @@ impl AudioPlayer {
         }
 
         let paused_position = sink.get_pos();
-
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Paused;
-            state.duration = duration;
-            state.paused_position = Some(paused_position);
-            state.current_track_gain = track_gain;
-        }
+        self.install(
+            TransportState::Paused(paused_position),
+            duration,
+            track_gain,
+        );
 
         self.current_sink = Some(sink);
         self.current_path = Some(path.clone());
@@ -748,22 +758,18 @@ impl AudioPlayer {
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
 
-        let sink = Sink::connect_new(&self.bus.mixer);
-        sink.pause();
+        let sink = self.paused_sink();
         sink.append(processed);
 
         // The preparation worker already sought the decoder. Issuing a Rodio
         // Sink seek here would synchronously wait for the mixer on the control
         // actor and can deadlock behind a blocked streaming read.
         let paused_position = position;
-
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Paused;
-            state.duration = duration;
-            state.paused_position = Some(paused_position);
-            state.current_track_gain = track_gain;
-        }
+        self.install(
+            TransportState::Paused(paused_position),
+            duration,
+            track_gain,
+        );
 
         self.current_sink = Some(sink);
         self.current_path = cache_path;
@@ -803,15 +809,9 @@ impl AudioPlayer {
         self.start_transport(fade_in);
         sink.append(processed);
 
-        let seek_error = Self::try_seek_on_start(&sink, position);
+        let seek_error = self.try_seek_on_start(&sink, position);
 
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Playing;
-            state.duration = duration;
-            state.paused_position = None;
-            state.current_track_gain = track_gain;
-        }
+        self.install(TransportState::Playing, duration, track_gain);
 
         self.current_sink = Some(sink);
         self.current_path = Some(path.clone());
@@ -843,8 +843,7 @@ impl AudioPlayer {
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
 
-        let sink = Sink::connect_new(&self.bus.mixer);
-        sink.pause();
+        let sink = self.paused_sink();
         sink.append(processed);
 
         Ok((sink, actual_duration, runtime))
@@ -875,11 +874,7 @@ impl AudioPlayer {
         // silence.
         Ok(self.current_sink.is_some()
             && !self.is_finished()
-            && self
-                .state
-                .lock()
-                .map(|state| state.status == PlaybackStatus::Playing)
-                .unwrap_or(false))
+            && self.state.transport == TransportState::Playing)
     }
 
     #[expect(
@@ -926,11 +921,7 @@ impl AudioPlayer {
                 .take()
                 .unwrap_or_else(|| self.chain.create_runtime());
             let old_reader_cancellation = self.current_reader_cancellation.take();
-            let outgoing_track_gain = self
-                .state
-                .lock()
-                .map(|state| state.current_track_gain)
-                .unwrap_or(1.0);
+            let outgoing_track_gain = self.state.current_track_gain;
 
             transition = prepare_transition_for_handoff(
                 transition,
@@ -944,7 +935,7 @@ impl AudioPlayer {
                     if sink_entry == entry {
                         return true;
                     }
-                    let seeked = sink.try_seek(entry).is_ok();
+                    let seeked = self.seek_sink(&sink, entry).is_ok();
                     if seeked {
                         sink_entry = entry;
                     }
@@ -954,7 +945,7 @@ impl AudioPlayer {
             // A late or manual fallback starts from the beginning even when
             // the scheduled Automix entry was applied ahead of time.
             if !is_streaming && sink_entry != transition.entry {
-                let _ = sink.try_seek(transition.entry);
+                let _ = self.seek_sink(&sink, transition.entry);
             }
             let crossfade = transition.duration;
             let advanced = transition.kind == TransitionKind::Automix;
@@ -1013,7 +1004,7 @@ impl AudioPlayer {
             self.stop();
             if !is_streaming && !sink_entry.is_zero() {
                 // Without an overlap there is no Automix entry to honor.
-                let _ = sink.try_seek(Duration::ZERO);
+                let _ = self.seek_sink(&sink, Duration::ZERO);
             }
             if is_streaming
                 && !reader_cancellation
@@ -1029,13 +1020,7 @@ impl AudioPlayer {
         }
         self.chain.activate_master(Some(&self.bus));
 
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Playing;
-            state.duration = duration;
-            state.paused_position = None;
-            state.current_track_gain = track_gain;
-        }
+        self.install(TransportState::Playing, duration, track_gain);
 
         self.current_sink = Some(sink);
         self.current_path = Some(path.clone());
@@ -1084,13 +1069,7 @@ impl AudioPlayer {
         self.start_transport(fade_in);
         sink.append(processed);
 
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Playing;
-            state.duration = duration;
-            state.paused_position = None;
-            state.current_track_gain = track_gain;
-        }
+        self.install(TransportState::Playing, duration, track_gain);
 
         self.current_sink = Some(sink);
         // Store cache path for seek fallback (when streaming seek fails, we can reload from file)
@@ -1111,21 +1090,30 @@ impl AudioPlayer {
 
     /// Pause playback with optional fade out
     pub fn pause_with_fade(&mut self, fade_out: bool) {
-        if let Some(sink) = self.current_sink.as_ref() {
-            if fade_out {
+        if fade_out
+            && self
+                .current_sink
+                .as_ref()
+                .is_some_and(|sink| !sink.is_paused())
+            && self.state.transport == TransportState::Playing
+        {
+            if !self.has_pending_pause() {
                 self.bus.transport.fade_to(0.0, Self::FADE_DURATION);
                 self.ramp = TransportRamp::Pausing;
-                return;
             }
-
-            let current_pos = self.sink_position(sink);
-            self.pause_sink();
-
-            let mut state = self.state.lock().unwrap();
-            state.status = PlaybackStatus::Paused;
-            state.paused_position = Some(current_pos);
-            self.ramp = TransportRamp::Idle;
+            return;
         }
+        self.finish_pause();
+    }
+
+    fn finish_pause(&mut self) {
+        self.ramp = TransportRamp::Idle;
+        if self.state.transport == TransportState::Stopped {
+            return;
+        }
+        let position = self.get_info().position;
+        self.pause_sinks();
+        self.set_transport(TransportState::Paused(position));
     }
 
     /// Complete a requested fade-out once the sample-driven envelope reaches
@@ -1137,15 +1125,7 @@ impl AudioPlayer {
         if !self.bus.transport.is_complete() {
             return false;
         }
-        if let Some(sink) = self.current_sink.as_ref() {
-            let current_pos = self.sink_position(sink);
-            self.pause_sink();
-            if let Ok(mut state) = self.state.lock() {
-                state.status = PlaybackStatus::Paused;
-                state.paused_position = Some(current_pos);
-            }
-        }
-        self.ramp = TransportRamp::Idle;
+        self.finish_pause();
         true
     }
 
@@ -1177,32 +1157,30 @@ impl AudioPlayer {
 
     /// Resume playback with optional fade in
     pub fn resume_with_fade(&mut self, fade_in: bool) {
-        if let Some(sink) = &self.current_sink {
-            if let Some(runtime) = self.current_runtime.as_ref() {
-                // A paused sink is not pulled, so a starvation flag from
-                // before the pause is stale; the gate republishes it if needed.
-                runtime.clear_starvation_engaged();
-            }
-            let interrupted_pause_fade = self.has_pending_pause();
-            self.ramp = TransportRamp::Idle;
-            if interrupted_pause_fade && fade_in {
-                self.bus.transport.fade_to(1.0, Self::FADE_DURATION);
-            } else {
-                self.start_transport(fade_in);
-            }
-            if let Some(old) = &self.outgoing_transition {
-                old.sink.play();
-            }
-            sink.play();
-            {
-                let mut state = self.state.lock().unwrap();
-                state.status = PlaybackStatus::Playing;
-                state.paused_position = None;
-            }
+        if self.detached_seek_position.is_some() {
+            self.set_transport(TransportState::Playing);
+            self.ramp = TransportRamp::ResumeAfterSeek { fade_in };
+            return;
         }
+        if self.current_sink.is_none() {
+            return;
+        }
+        if self.has_pending_pause() && fade_in {
+            self.bus.transport.fade_to(1.0, Self::FADE_DURATION);
+        } else {
+            self.start_transport(fade_in);
+        }
+        self.ramp = TransportRamp::Idle;
+        self.start_sinks();
     }
 
-    pub fn pause_sink(&self) {
+    fn paused_sink(&self) -> Sink {
+        let sink = Sink::connect_new(&self.bus.mixer);
+        sink.pause();
+        sink
+    }
+
+    pub(crate) fn pause_sinks(&self) {
         if let Some(old) = &self.outgoing_transition {
             old.sink.pause();
         }
@@ -1215,11 +1193,20 @@ impl AudioPlayer {
         self.ramp = TransportRamp::ResumeAfterBuffer { fade_in };
     }
 
-    pub fn play_sink(&mut self) {
+    pub(crate) fn waiting_for_buffer(&self) -> bool {
+        matches!(self.ramp, TransportRamp::ResumeAfterBuffer { .. })
+    }
+
+    pub(crate) fn resume_after_buffer(&mut self) -> bool {
         if let TransportRamp::ResumeAfterBuffer { fade_in } = self.ramp {
             self.resume_with_fade(fade_in);
-            return;
+        } else if self.state.transport == TransportState::Playing {
+            self.start_sinks();
         }
+        self.state.transport == TransportState::Playing && self.current_sink.is_some()
+    }
+
+    fn start_sinks(&mut self) {
         if let Some(old) = &self.outgoing_transition {
             old.sink.play();
         }
@@ -1230,10 +1217,7 @@ impl AudioPlayer {
         }
         if let Some(sink) = &self.current_sink {
             sink.play();
-            if let Ok(mut state) = self.state.lock() {
-                state.status = PlaybackStatus::Playing;
-                state.paused_position = None;
-            }
+            self.set_transport(TransportState::Playing);
         }
     }
 
@@ -1267,9 +1251,8 @@ impl AudioPlayer {
         if activate_idle_runtime {
             self.chain.activate_master(None);
         }
-        let mut state = self.state.lock().unwrap();
-        state.status = PlaybackStatus::Stopped;
-        state.current_track_gain = 1.0;
+        self.set_transport(TransportState::Stopped);
+        self.state.current_track_gain = 1.0;
     }
 
     /// Dispose a stale candidate without changing the process-wide active
@@ -1286,17 +1269,18 @@ impl AudioPlayer {
     /// Set volume (0.0 to 1.0)
     pub fn set_volume(&mut self, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
-        {
-            let mut state = self.state.lock().unwrap();
-            state.volume = volume;
-        }
+        self.state.volume = volume;
 
         self.bus.volume.set_volume(volume);
     }
 
-    /// Seek to position
-    pub fn seek(&mut self, position: Duration) -> PlaybackResult<()> {
-        self.ramp = TransportRamp::Idle;
+    fn prepare_seek(&mut self) {
+        if self.has_pending_pause() {
+            self.finish_pause();
+        }
+        if !self.waiting_for_buffer() {
+            self.ramp = TransportRamp::Idle;
+        }
         self.bus.transport.set_volume(1.0);
         self.last_transition_group = None;
         if let Some(transition) = self.outgoing_transition.take() {
@@ -1307,15 +1291,18 @@ impl AudioPlayer {
             runtime.reset_automix_transition();
             runtime.reset_natural_end();
         }
+    }
+
+    pub fn seek(&mut self, position: Duration) -> PlaybackResult<()> {
+        self.prepare_seek();
         if let Some(sink) = &mut self.current_sink {
             sink.set_speed(1.0);
-            match sink.try_seek(position) {
+            match self.bus.seek_sink(sink, position) {
                 Ok(_) => {
                     self.position_offset = Duration::ZERO;
                     let new_position = sink.get_pos();
-                    let mut state = self.state.lock().unwrap();
-                    if matches!(state.status, PlaybackStatus::Paused) {
-                        state.paused_position = Some(new_position);
+                    if let TransportState::Paused(saved) = &mut self.state.transport {
+                        *saved = new_position;
                     }
                     tracing::debug!("Seek to {:?} successful", position);
                     return Ok(());
@@ -1341,13 +1328,8 @@ impl AudioPlayer {
         };
 
         tracing::info!("Attempting reload workaround for seek to {:?}", position);
-        let (was_playing, track_gain) = {
-            let state = self.state.lock().unwrap();
-            (
-                state.status == PlaybackStatus::Playing,
-                state.current_track_gain,
-            )
-        };
+        let was_playing = self.state.transport == TransportState::Playing;
+        let track_gain = self.state.current_track_gain;
 
         // Decode before tearing down the old sink so a failed reload keeps the
         // current playback alive instead of leaving a sink-less "Playing" state.
@@ -1365,11 +1347,10 @@ impl AudioPlayer {
         self.chain.activate_master(Some(&self.bus));
         let processed = process_local_source(&self.chain, source, track_gain, &runtime);
 
-        let new_sink = Sink::connect_new(&self.bus.mixer);
-        new_sink.pause();
+        let new_sink = self.paused_sink();
         new_sink.append(processed);
 
-        let seek_failed = if let Err(seek_err) = new_sink.try_seek(position) {
+        let seek_failed = if let Err(seek_err) = self.seek_sink(&new_sink, position) {
             tracing::warn!("Seek after reload also failed: {:?}", seek_err);
             true
         } else {
@@ -1382,20 +1363,9 @@ impl AudioPlayer {
 
         let new_position = new_sink.get_pos();
 
-        {
-            let mut state = self.state.lock().unwrap();
-            state.duration = duration.unwrap_or(Duration::ZERO);
-            state.status = if was_playing {
-                PlaybackStatus::Playing
-            } else {
-                PlaybackStatus::Paused
-            };
-            state.paused_position = if was_playing {
-                None
-            } else {
-                Some(new_position)
-            };
-            state.current_track_gain = track_gain;
+        self.state.duration = duration.unwrap_or(Duration::ZERO);
+        if !was_playing {
+            self.set_transport(TransportState::Paused(new_position));
         }
 
         self.current_sink = Some(new_sink);
@@ -1422,39 +1392,23 @@ impl AudioPlayer {
                 "current source is not streaming".to_string(),
             ));
         }
-        self.ramp = TransportRamp::Idle;
-        self.bus.transport.set_volume(1.0);
-        self.last_transition_group = None;
-        if let Some(transition) = self.outgoing_transition.take() {
-            transition.retire();
+        if self.detached_seek_position.is_some() {
+            self.detached_seek_position = Some(position);
+            return Err(PlaybackError::Cancelled(
+                "streaming seek is already pending".to_string(),
+            ));
         }
-        if let Some(runtime) = self.current_runtime.as_ref() {
-            runtime.set_fade_volume(1.0);
-            runtime.reset_automix_transition();
-            runtime.reset_natural_end();
-        }
+        self.prepare_seek();
         let sink = self.current_sink.take().ok_or_else(|| {
             PlaybackError::Cancelled("streaming seek is already pending".to_string())
         })?;
-        let (duration, track_gain, was_paused) = self
-            .state
-            .lock()
-            .map(|state| {
-                (
-                    state.duration,
-                    state.current_track_gain,
-                    matches!(state.status, PlaybackStatus::Paused),
-                )
-            })
-            .unwrap_or((Duration::ZERO, 1.0, false));
         sink.set_speed(1.0);
         self.detached_seek_position = Some(position);
         Ok(DetachedStreamingPlayback {
             sink,
-            duration,
+            duration: self.state.duration,
             cache_path: self.current_path.clone(),
-            track_gain,
-            was_paused,
+            track_gain: self.state.current_track_gain,
         })
     }
 
@@ -1466,10 +1420,6 @@ impl AudioPlayer {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "preseek installation validates and commits one streaming source; remove when PreseekedSource owns all installation metadata"
-    )]
     pub(crate) fn install_preseeked_streaming_source(
         &mut self,
         source: PreparedStreamingSource,
@@ -1478,9 +1428,11 @@ impl AudioPlayer {
         cache_path: Option<PathBuf>,
         position: Duration,
         track_gain: f32,
-        paused: bool,
     ) -> PlaybackResult<()> {
         let anchors = self.anchors();
+        let ramp = self.ramp;
+        let paused =
+            matches!(self.state.transport, TransportState::Paused(_)) || self.waiting_for_buffer();
         self.stop();
         if !reader_cancellation.activate() {
             return Err(PlaybackError::InvariantViolation(
@@ -1495,22 +1447,24 @@ impl AudioPlayer {
         self.chain.activate_master(Some(&self.bus));
         let source = source.with_starvation_stats(runtime.starvation_stats());
         let processed = self.chain.apply(source, track_gain, runtime.clone());
-        let sink = Sink::connect_new(&self.bus.mixer);
-        if paused {
-            sink.pause();
-        }
+        let sink = if paused {
+            if let TransportRamp::ResumeAfterBuffer { fade_in } = ramp {
+                self.defer_resume(fade_in);
+            }
+            self.paused_sink()
+        } else {
+            if let TransportRamp::ResumeAfterSeek { fade_in } = ramp {
+                self.start_transport(fade_in);
+            }
+            Sink::connect_new(&self.bus.mixer)
+        };
         sink.append(processed);
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status = if paused {
-                PlaybackStatus::Paused
-            } else {
-                PlaybackStatus::Playing
-            };
-            state.duration = duration;
-            state.paused_position = paused.then_some(position);
-            state.current_track_gain = track_gain;
-        }
+        let transport = if paused {
+            TransportState::Paused(position)
+        } else {
+            TransportState::Playing
+        };
+        self.install(transport, duration, track_gain);
         self.current_sink = Some(sink);
         self.current_path = cache_path;
         self.current_runtime = Some(runtime);
@@ -1523,29 +1477,21 @@ impl AudioPlayer {
 
     /// Get current playback info
     pub fn get_info(&self) -> PlaybackInfo {
-        let state = self.state.lock().unwrap();
-
-        let position = if let Some(sink) = &self.current_sink {
-            if matches!(state.status, PlaybackStatus::Paused) {
-                state
-                    .paused_position
-                    .unwrap_or_else(|| self.sink_position(sink))
-            } else {
-                self.sink_position(sink)
-            }
-        } else {
-            self.detached_seek_position.unwrap_or(Duration::ZERO)
+        let (status, position) = match self.state.transport {
+            TransportState::Stopped => (PlaybackStatus::Stopped, Duration::ZERO),
+            TransportState::Playing => (
+                PlaybackStatus::Playing,
+                self.current_sink
+                    .as_ref()
+                    .map_or(Duration::ZERO, |sink| self.sink_position(sink)),
+            ),
+            TransportState::Paused(position) => (PlaybackStatus::Paused, position),
         };
-
-        // Don't change status based on sink.empty() - it's unreliable
-        // The is_finished() method handles proper finish detection
-        let status = state.status.clone();
-
         PlaybackInfo {
             status,
-            position,
-            duration: state.duration,
-            volume: state.volume,
+            position: self.detached_seek_position.unwrap_or(position),
+            duration: self.state.duration,
+            volume: self.state.volume,
         }
     }
 
@@ -1618,8 +1564,7 @@ mod tests {
             rodio::SampleRate::new(48000).unwrap(),
             vec![level; 48000 * 6],
         );
-        let sink = Sink::connect_new(&player.bus.mixer);
-        sink.pause();
+        let sink = player.paused_sink();
         sink.append(player.chain.apply(source, 1.0, runtime.clone()));
         player
             .play_preloaded_sink(
@@ -1660,6 +1605,102 @@ mod tests {
     }
 
     #[test]
+    fn repeated_pause_does_not_restart_fade_or_move_the_frozen_clock() {
+        let (mut player, mut output) = headless();
+        promote(
+            &mut player,
+            0.25,
+            TransitionDirective::manual(ScheduleGroup(1)),
+        );
+        output.nth(1000);
+        player.pause_with_fade(true);
+        output.nth(8000);
+        player.pause_with_fade(true);
+        output.nth(7000);
+        assert!(player.poll_pending_pause());
+        let frozen = player.get_info().position;
+        player.pause_with_fade(true);
+        assert!(!player.has_pending_pause());
+        assert!(!player.resume_after_buffer());
+        assert_eq!(output.nth(1000), Some(0.0));
+        assert_eq!(player.get_info().position, frozen);
+        assert_eq!(player.get_info().status, PlaybackStatus::Paused);
+    }
+
+    #[test]
+    fn pause_while_buffering_cancels_both_automatic_and_requested_resume() {
+        for deferred in [false, true] {
+            let (mut player, mut output) = headless();
+            promote(
+                &mut player,
+                0.25,
+                TransitionDirective::manual(ScheduleGroup(1)),
+            );
+            output.nth(1000);
+            player.pause_sinks();
+            if deferred {
+                player.defer_resume(true);
+            }
+            player.pause_with_fade(true);
+            assert!(!player.has_pending_pause());
+            assert!(!player.resume_after_buffer());
+            assert_eq!(output.nth(1000), Some(0.0));
+            assert_eq!(player.get_info().status, PlaybackStatus::Paused);
+        }
+    }
+
+    #[test]
+    fn detached_seek_uses_latest_transport_instead_of_worker_snapshot() {
+        for resume in [false, true] {
+            let (mut player, mut output) = headless();
+            promote(
+                &mut player,
+                0.25,
+                TransitionDirective::manual(ScheduleGroup(1)),
+            );
+            player.is_streaming = true;
+            output.nth(1000);
+            if resume {
+                player.pause_with_fade(true);
+            }
+            let detached = player
+                .take_streaming_sink_for_seek(Duration::from_secs(1))
+                .unwrap();
+            detached.sink.stop();
+            assert_eq!(player.get_info().status == PlaybackStatus::Paused, resume);
+            let target = Duration::from_secs(2);
+            assert!(player.take_streaming_sink_for_seek(target).is_err());
+            if resume {
+                player.resume_with_fade(true);
+            } else {
+                player.pause_with_fade(true);
+            }
+            assert_eq!(player.get_info().position, target);
+            let mut wav = b"RIFF\x24\x20\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x20\x00\x00".to_vec();
+            wav.resize(44 + 8192, 0);
+            let shared = SharedBuffer::new(wav.len() as u64);
+            shared.append(&wav);
+            shared.mark_complete();
+            let buffer = StreamingBuffer::new(shared);
+            let cancellation = buffer.reader_cancellation();
+            let source = prepare_streaming_source(buffer).unwrap();
+            player
+                .install_preseeked_streaming_source(
+                    source,
+                    cancellation,
+                    detached.duration,
+                    detached.cache_path,
+                    target,
+                    detached.track_gain,
+                )
+                .unwrap();
+            assert_eq!(player.current_sink.as_ref().unwrap().is_paused(), !resume);
+            assert_eq!(player.get_info().status == PlaybackStatus::Playing, resume);
+            assert_eq!(player.get_info().position, target);
+        }
+    }
+
+    #[test]
     fn pause_freezes_both_sinks_and_resume_preserves_transition_envelopes() {
         let (mut player, mut output) = headless();
         player.chain.set_automix(true);
@@ -1686,7 +1727,9 @@ mod tests {
                 .sink
                 .is_paused()
         );
-        assert_eq!(output.nth(10000), Some(0.0));
+        let frozen = player.get_info().position;
+        assert_eq!(output.nth(48000), Some(0.0));
+        assert_eq!(player.get_info().position, frozen);
         player.resume_with_fade(false);
         let mixed = output.nth(1000).unwrap();
         assert!(mixed > 0.4 && mixed < 0.45, "{mixed}");
@@ -1751,7 +1794,7 @@ mod tests {
             assert!(player.poll_pending_pause());
             player.defer_resume(fade_in);
             assert_eq!(output.nth(1000), Some(0.0));
-            player.play_sink();
+            assert!(player.resume_after_buffer());
             let early = output.nth(1000).unwrap();
             assert_eq!(early < 0.25, fade_in);
             assert_eq!(output.nth(15000), Some(0.25));

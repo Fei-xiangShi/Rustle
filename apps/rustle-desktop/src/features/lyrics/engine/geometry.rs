@@ -183,6 +183,8 @@ struct Row {
     last_motion: f32,
     left: f32,
     right: f32,
+    top: f32,
+    bottom: f32,
     max_width: f32,
     max_shift_em: f32,
     glow: Vec<GlowGlyph>,
@@ -239,6 +241,18 @@ impl Row {
             self.left - shift - if style.scale < 0.0 { width } else { 0.0 },
             self.right + shift + width,
         ];
+        let vertical_coverage = self.glow.is_empty().then(|| {
+            let center = height * 0.5;
+            let scaled = |position: f32| center + (position - center) * style.scale;
+            let first = scaled(self.top);
+            let last = scaled(self.bottom);
+            let lift = if frame.traits.is_non_dynamic {
+                0.0
+            } else {
+                font_size * 0.1
+            };
+            [first.min(last) - lift, first.max(last)]
+        });
         let phase = if time < self.first_motion {
             Some(StaticPhase::Before)
         } else if time > self.last_motion {
@@ -252,6 +266,7 @@ impl Row {
             revision,
             phase,
             coverage,
+            vertical_coverage,
             blur_level: style.blur,
             glow_blur_level,
             glow_bounds,
@@ -291,6 +306,8 @@ impl RowBuilder<'_, '_> {
             last_motion: f32::NEG_INFINITY,
             left: f32::INFINITY,
             right: f32::NEG_INFINITY,
+            top: f32::INFINITY,
+            bottom: f32::NEG_INFINITY,
             max_width: 0.0,
             max_shift_em: 0.0,
             glow: Vec::new(),
@@ -392,6 +409,8 @@ impl RowBuilder<'_, '_> {
             }
             row.left = row.left.min(instance.pos_x);
             row.right = row.right.max(instance.pos_x);
+            row.top = row.top.min(instance.pos_y);
+            row.bottom = row.bottom.max(instance.pos_y + instance.height);
             row.max_width = row.max_width.max(instance.width);
             self.instances.push(instance);
         }

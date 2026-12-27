@@ -309,12 +309,6 @@ impl App {
             self.update_mpris_state();
         }
 
-        let lyrics_scroll_task = if self.ui.lyrics.is_open {
-            self.update_lyrics_animations()
-        } else {
-            Task::none()
-        };
-
         self.check_lyrics_page_close();
         let lyrics_viewport_task = self.flush_pending_lyrics_viewport_after_animation();
 
@@ -327,7 +321,7 @@ impl App {
             }
         }
 
-        Task::batch([lyrics_scroll_task, lyrics_viewport_task, crossfade_task])
+        Task::batch([lyrics_viewport_task, crossfade_task])
     }
 
     pub fn handle_audio_event(&mut self, event: AudioEvent) -> Task<Message> {

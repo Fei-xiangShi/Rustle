@@ -112,7 +112,7 @@ pub struct LyricsEnginePrimitive {
     /// Whether the user is browsing lyrics after scrolling manually.
     pub is_manually_scrolling: bool,
     /// Buffered (active) line indices
-    pub buffered_lines: HashSet<usize>,
+    pub buffered_lines: Arc<HashSet<usize>>,
     /// Scroll target index
     pub scroll_to_index: usize,
     /// Current playback time in milliseconds
@@ -257,7 +257,7 @@ impl LyricsEnginePrimitive {
             shaped_lines,         // Arc clone is O(1)
             scroll_position: 0.0, // No longer used with per-line animations
             is_manually_scrolling: engine.is_manually_scrolling(),
-            buffered_lines: engine.buffered_lines().clone(),
+            buffered_lines: engine.buffered_lines(),
             scroll_to_index: engine.scroll_to_index(),
             current_time_ms,
             font_size: engine.resolved_font_size(),

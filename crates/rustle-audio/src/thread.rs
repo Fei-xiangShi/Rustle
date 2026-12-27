@@ -212,7 +212,6 @@ struct StreamingSeekRequest {
     duration: Duration,
     cache_path: Option<PathBuf>,
     track_gain: f32,
-    was_paused: bool,
 }
 
 struct StreamingSeekResult {
@@ -226,7 +225,6 @@ struct StreamingSeekResult {
     duration: Duration,
     cache_path: Option<PathBuf>,
     track_gain: f32,
-    was_paused: bool,
 }
 
 #[derive(Clone)]
@@ -273,7 +271,6 @@ impl StreamingSeekWorker {
                         duration,
                         cache_path,
                         track_gain,
-                        was_paused,
                     } = request;
                     let started = Instant::now();
                     let source = prepare_streaming_source(buffer).and_then(|mut source| {
@@ -300,7 +297,6 @@ impl StreamingSeekWorker {
                         duration,
                         cache_path,
                         track_gain,
-                        was_paused,
                     };
                     if let Err(error) = result_tx.blocking_send(completed) {
                         let failed = error.0;
@@ -1887,22 +1883,9 @@ async fn audio_thread_main(
                     if current_context.as_ref() != Some(&context) {
                         pause_after_preparation = Some(context.clone());
                     }
-                    // While buffering the sink is already silent and paused; a
-                    // fade envelope would not advance until data returns, which
-                    // would replay a fade-out after the user paused.
-                    let buffering =
-                        matches!(state.get_info().status, PlaybackStatus::Buffering { .. });
-                    if fade_out && !buffering {
-                        player.pause_with_fade(true);
-                    } else {
-                        player.pause();
-                        update_state_from_player(&player, &state);
-                        let pos = player.get_info().position;
-                        let _ = event_tx.send(AudioEvent::Paused {
-                            context,
-                            request_id: None,
-                            position: pos,
-                        });
+                    player.pause_with_fade(fade_out);
+                    if !player.has_pending_pause() {
+                        publish_pause(&player, &state, &event_tx, &context);
                     }
                 }
 
@@ -1947,11 +1930,7 @@ async fn audio_thread_main(
                         }
                     }
 
-                    if fade_in {
-                        player.resume_with_fade(true);
-                    } else {
-                        player.resume();
-                    }
+                    player.resume_with_fade(fade_in);
                     update_state_from_player(&player, &state);
                     let _ = event_tx.send(AudioEvent::Resumed { context });
                 }
@@ -2021,6 +2000,13 @@ async fn audio_thread_main(
                         break 'command;
                     }
                     if current_context.as_ref() == Some(&context)
+                        && generation.accepts_seek(&context, nonce)
+                        && player.has_pending_pause()
+                    {
+                        player.pause();
+                        publish_pause(&player, &state, &event_tx, &context);
+                    }
+                    if current_context.as_ref() == Some(&context)
                         && let Some(shared_buffer) = current_buffer.as_ref().cloned()
                     {
                         if !generation.accepts_seek(&context, nonce) {
@@ -2037,7 +2023,6 @@ async fn audio_thread_main(
                                 duration,
                                 cache_path,
                                 track_gain,
-                                was_paused,
                             }) => {
                                 // The old decoder and the replacement decoder share
                                 // one retained window. Cancel the old reader before
@@ -2066,7 +2051,6 @@ async fn audio_thread_main(
                                         duration,
                                         cache_path,
                                         track_gain,
-                                        was_paused,
                                     },
                                 )
                             }
@@ -2304,7 +2288,7 @@ async fn audio_thread_main(
                             );
                         }
                     }
-                    preseek_automix_entry(&mut preloaded_sinks, &identity, &transition);
+                    preseek_automix_entry(&player, &mut preloaded_sinks, &identity, &transition);
                     transition_scheduler.schedule(transition.group, trigger_at);
                     scheduled_transition = Some(ScheduledPreloadedTransition {
                         owner,
@@ -2640,15 +2624,12 @@ fn run_control_maintenance(
     );
 
     if player.poll_pending_pause() {
-        update_state_from_player(player, state);
         if let Some(context) = current_context.as_ref()
             && generation.accepts(context)
         {
-            let _ = event_tx.send(AudioEvent::Paused {
-                context: context.clone(),
-                request_id: None,
-                position: player.get_info().position,
-            });
+            publish_pause(player, state, event_tx, context);
+        } else {
+            update_state_from_player(player, state);
         }
     }
 
@@ -2872,6 +2853,7 @@ fn release_preloaded_identity(
 /// Streaming preloads are left untouched: their seek may need a Range refetch
 /// and must never run through the output callback.
 fn preseek_automix_entry(
+    player: &AudioPlayer,
     preloaded_sinks: &mut HashMap<u64, PreloadedSink>,
     identity: &super::identity::PreloadIdentity,
     transition: &super::automix::TransitionDirective,
@@ -2889,7 +2871,7 @@ fn preseek_automix_entry(
     if current == transition.entry {
         return;
     }
-    match preloaded.sink.try_seek(transition.entry) {
+    match player.seek_sink(&preloaded.sink, transition.entry) {
         Ok(()) => preloaded.preseeked_entry = Some(transition.entry),
         Err(error) => {
             // Leave the decoder where it is; the handoff retries the seek and
@@ -3580,7 +3562,6 @@ fn handle_streaming_seek_result(
         duration,
         cache_path,
         track_gain,
-        was_paused,
     } = result;
     worker.clear_active();
 
@@ -3616,7 +3597,6 @@ fn handle_streaming_seek_result(
                 duration,
                 cache_path,
                 track_gain,
-                was_paused,
             },
         );
         return;
@@ -3657,7 +3637,6 @@ fn handle_streaming_seek_result(
                 cache_path,
                 target_position,
                 track_gain,
-                was_paused,
             ) {
                 tracing::warn!(
                     generation = context.generation.0,
@@ -3681,7 +3660,14 @@ fn handle_streaming_seek_result(
                 return;
             }
             setup_buffer_callback(&shared_buffer, buffer_mailbox, &context);
-            update_state_from_player(player, state);
+            if player.waiting_for_buffer() {
+                state.set_position(target_position);
+                state.set_status(PlaybackStatus::Buffering {
+                    position: target_position,
+                });
+            } else {
+                update_state_from_player(player, state);
+            }
             let _ = event_tx.send(AudioEvent::SeekComplete {
                 context,
                 nonce,
@@ -4046,7 +4032,7 @@ fn enter_buffering(
     context: super::identity::PlaybackContext,
 ) {
     // Pause sink without changing player's internal status
-    player.pause_sink();
+    player.pause_sinks();
 
     let old_status = state.get_info().status;
     let new_status = PlaybackStatus::Buffering { position };
@@ -4078,7 +4064,9 @@ fn exit_buffering(
     let old_status = state.get_info().status;
 
     // Resume sink
-    player.play_sink();
+    if !player.resume_after_buffer() {
+        return;
+    }
 
     state.set_status(PlaybackStatus::Playing);
 
@@ -4092,6 +4080,23 @@ fn exit_buffering(
     });
 
     tracing::info!("Exited Buffering state, resumed Playing");
+}
+
+fn publish_pause(
+    player: &AudioPlayer,
+    state: &SharedPlaybackState,
+    event_tx: &AudioEventSender,
+    context: &super::identity::PlaybackContext,
+) {
+    let info = player.get_info();
+    state.update_from_info(&info);
+    if info.status == PlaybackStatus::Paused {
+        let _ = event_tx.send(AudioEvent::Paused {
+            context: context.clone(),
+            request_id: None,
+            position: info.position,
+        });
+    }
 }
 
 /// Update shared state from player's current info
@@ -4209,7 +4214,6 @@ mod tests {
                     duration: Duration::from_secs(60),
                     cache_path: None,
                     track_gain: 1.0,
-                    was_paused: false,
                 })
                 .is_ok()
         );

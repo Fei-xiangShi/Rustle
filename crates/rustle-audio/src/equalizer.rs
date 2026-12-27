@@ -45,11 +45,46 @@ impl BiquadState {
         output
     }
 
-    fn reset(&mut self) {
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-        self.y1 = 0.0;
-        self.y2 = 0.0;
+    fn bits(self) -> [u32; 4] {
+        [self.x1, self.x2, self.y1, self.y2].map(f32::to_bits)
+    }
+}
+
+#[derive(Clone, Default)]
+struct ChannelState {
+    bands: [BiquadState; 10],
+    silent_samples: u8,
+    stationary: bool,
+}
+
+impl ChannelState {
+    fn process(&mut self, coeffs: &[BiquadCoeffs; 10], sample: f32) -> f32 {
+        if sample.to_bits() == 0 {
+            if self.stationary {
+                return self.bands[9].y1;
+            }
+            self.silent_samples = self.silent_samples.wrapping_add(1);
+            if self.silent_samples == 0 {
+                let previous = self.bands;
+                let output = self.filter(coeffs, sample);
+                self.stationary = previous
+                    .iter()
+                    .zip(&self.bands)
+                    .all(|(before, after)| before.bits() == after.bits());
+                return output;
+            }
+        } else {
+            self.silent_samples = 0;
+            self.stationary = false;
+        }
+        self.filter(coeffs, sample)
+    }
+
+    fn filter(&mut self, coeffs: &[BiquadCoeffs; 10], mut sample: f32) -> f32 {
+        for (band, coeff) in self.bands.iter_mut().zip(coeffs) {
+            sample = band.process(coeff, sample);
+        }
+        sample
     }
 }
 
@@ -193,10 +228,9 @@ where
     // Filter coefficients for each band
     coeffs: [BiquadCoeffs; 10],
     // Filter state for each band, per actual source channel.
-    states: Vec<[BiquadState; 10]>,
+    states: Vec<ChannelState>,
     // Current channel being processed (for interleaved stereo)
     current_channel: usize,
-    channels: u16,
     enabled: bool,
     wet: f32,
     /// Settings version reflected in `coeffs`.
@@ -219,9 +253,8 @@ where
             source,
             params,
             coeffs: [BiquadCoeffs::default(); 10],
-            states: vec![[BiquadState::default(); 10]; usize::from(channels.max(1))],
+            states: vec![ChannelState::default(); usize::from(channels)],
             current_channel: 0,
-            channels,
             enabled: false,
             wet: 0.0,
             applied_version: 0,
@@ -242,6 +275,9 @@ where
         self.applied_version = self.params.version();
         let enabled = self.params.is_enabled();
         self.enabled = enabled;
+        for state in &mut self.states {
+            state.stationary = false;
+        }
 
         if !enabled {
             return;
@@ -286,26 +322,19 @@ where
             } else if self.wet > 0.0 {
                 self.wet = (self.wet - step).max(0.0);
                 if self.wet == 0.0 {
-                    self.states.fill([BiquadState::default(); 10]);
+                    self.states.fill(ChannelState::default());
                 }
             }
         }
+        let channel = self.current_channel;
+        self.current_channel += 1;
+        if self.current_channel == self.states.len() {
+            self.current_channel = 0;
+        }
         if self.wet == 0.0 {
-            self.current_channel = (self.current_channel + 1) % usize::from(self.channels.max(1));
             return Some(sample);
         }
-
-        // Process through all 10 bands in series
-        let channel = self
-            .current_channel
-            .min(self.states.len().saturating_sub(1));
-        let mut output = sample;
-
-        for (i, coeff) in self.coeffs.iter().enumerate() {
-            output = self.states[channel][i].process(coeff, output);
-        }
-
-        self.current_channel = (self.current_channel + 1) % usize::from(self.channels.max(1));
+        let output = self.states[channel].process(&self.coeffs, sample);
         Some(sample + (output - sample) * self.wet)
     }
 
@@ -336,11 +365,7 @@ where
 
     fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), rodio::source::SeekError> {
         // Reset filter states when seeking to avoid audio artifacts
-        for channel_states in &mut self.states {
-            for state in channel_states {
-                state.reset();
-            }
-        }
+        self.states.fill(ChannelState::default());
         self.source.try_seek(pos)
     }
 }
@@ -385,6 +410,42 @@ mod tests {
             Err(rodio::source::SeekError::NotSupported {
                 underlying_source: "test source is not seekable",
             })
+        }
+    }
+
+    #[test]
+    fn stationary_filter_matches_full_chain_through_tails_and_resume() {
+        let params = EqualizerParams::new();
+        params.set_enabled(true);
+        params.set_gains([6.0; 10]);
+        let mut samples = vec![0.0; 100_000];
+        samples[1024] = 0.5;
+        samples[99_990] = -0.125;
+        samples[99_991] = 0.75;
+        let source = TestSource {
+            samples: samples.clone().into_iter(),
+            channels: 2,
+            sample_rate: 48_000,
+        };
+        let mut eq = Equalizer::new(source, params.clone());
+        let mut reference = [[BiquadState::default(); 10]; 2];
+        for (index, sample) in samples.into_iter().enumerate() {
+            if index == 90_000 {
+                params.set_gains([-3.0; 10]);
+            }
+            let actual = eq.next().unwrap();
+            if index == 1023 {
+                assert!(eq.states.iter().all(|state| state.stationary));
+            }
+            if index == 1024 || index == 90_000 {
+                assert!(!eq.states[0].stationary);
+            }
+            let mut output = sample;
+            for (band, coeff) in reference[index % 2].iter_mut().zip(&eq.coeffs) {
+                output = band.process(coeff, output);
+            }
+            let expected = sample + (output - sample) * eq.wet;
+            assert_eq!(actual.to_bits(), expected.to_bits(), "sample {index}");
         }
     }
 

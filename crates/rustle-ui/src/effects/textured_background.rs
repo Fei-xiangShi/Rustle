@@ -43,7 +43,7 @@ impl From<&MeshVertex> for GpuVertex {
 }
 
 /// Uniform 数据
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct MeshUniforms {
     pub time: f32,
@@ -176,6 +176,7 @@ struct CachedMeshState {
     )]
     texture_view: wgpu::TextureView,
     uniform_buffer: wgpu::Buffer,
+    uniforms: MeshUniforms,
     bind_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -206,11 +207,11 @@ impl MeshGradientPipeline {
             .position(|c| c.texture_id == state.texture_id)
         {
             // 更新 uniform
-            queue.write_buffer(
-                &self.cached_states[idx].uniform_buffer,
-                0,
-                bytemuck::bytes_of(uniforms),
-            );
+            let cached = &mut self.cached_states[idx];
+            if cached.uniforms != *uniforms {
+                queue.write_buffer(&cached.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+                cached.uniforms = *uniforms;
+            }
             return idx;
         }
 
@@ -302,6 +303,7 @@ impl MeshGradientPipeline {
             texture,
             texture_view,
             uniform_buffer,
+            uniforms: *uniforms,
             bind_group,
             vertex_buffer,
             index_buffer,
@@ -312,9 +314,12 @@ impl MeshGradientPipeline {
         self.cached_states.len() - 1
     }
 
-    fn cleanup_unused(&mut self, active_ids: &[u64]) {
-        self.cached_states
-            .retain(|c| active_ids.contains(&c.texture_id));
+    fn cleanup_unused(&mut self, states: &[MeshState]) {
+        self.cached_states.retain(|cached| {
+            states
+                .iter()
+                .any(|state| state.texture_id == cached.texture_id)
+        });
     }
 }
 
@@ -472,8 +477,7 @@ impl shader::Primitive for MeshGradientPrimitive {
         }
 
         // 清理不再使用的缓存
-        let active_ids: Vec<u64> = self.mesh_states.iter().map(|s| s.texture_id).collect();
-        pipeline.cleanup_unused(&active_ids);
+        pipeline.cleanup_unused(&self.mesh_states);
     }
 
     fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -716,6 +720,12 @@ impl TexturedBackgroundProgram {
         }
     }
 
+    pub fn is_transitioning(&self) -> bool {
+        self.mesh_states
+            .last()
+            .is_some_and(|latest| !self.has_cover || latest.alpha < 1.0)
+    }
+
     /// 设置时间
     pub fn set_time(&mut self, time: f32) {
         self.time = time;
@@ -843,6 +853,7 @@ mod tests {
         assert!(program.is_same_image(std::path::Path::new("hero")));
 
         program.clear_cover();
+        assert!(program.is_transitioning());
         program.update(100.0);
         let alpha = program.mesh_states[0].alpha;
         assert!(!program.set_album_image(cover, Some("refreshed".into())));
@@ -858,5 +869,11 @@ mod tests {
         assert!(program.set_album_image(changed, Some("new-song".into())));
         assert_ne!(program.mesh_states.last().unwrap().texture_id, texture);
         assert_eq!(program.mesh_states.len(), 2);
+        assert!(program.is_transitioning());
+        program.update(500.0);
+        assert!(!program.is_transitioning());
+        program.clear_cover();
+        program.update(500.0);
+        assert!(!program.is_transitioning());
     }
 }

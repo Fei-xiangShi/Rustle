@@ -76,26 +76,24 @@ fn process(rgba: RgbaImage, footer: bool) -> ProcessedImage {
 fn blur(pixels: &mut Vec<[f32; 4]>, width: usize, height: usize, radius: usize, passes: usize) {
     let mut scratch = vec![[0.0; 4]; pixels.len()];
     for _ in 0..passes {
-        for horizontal in [true, false] {
-            for y in 0..height {
-                for x in 0..width {
-                    let mut sum = [0.0; 4];
-                    for delta in -(radius as isize)..=radius as isize {
-                        let sx = if horizontal {
-                            (x as isize + delta).clamp(0, width as isize - 1) as usize
-                        } else {
-                            x
-                        };
-                        let sy = if horizontal {
-                            y
-                        } else {
-                            (y as isize + delta).clamp(0, height as isize - 1) as usize
-                        };
-                        for (s, v) in sum.iter_mut().zip(pixels[sy * width + sx]) {
-                            *s += v;
-                        }
+        for (count, length, step, stride) in [(height, width, width, 1), (width, height, 1, width)]
+        {
+            for line in 0..count {
+                let index = |offset: usize| line * step + offset.min(length - 1) * stride;
+                let mut sum = pixels[index(0)].map(|value| f64::from(value) * (radius + 1) as f64);
+                for offset in 1..=radius {
+                    for (total, value) in sum.iter_mut().zip(pixels[index(offset)]) {
+                        *total += f64::from(value);
                     }
-                    scratch[y * width + x] = sum.map(|v| v / (2 * radius + 1) as f32);
+                }
+                for offset in 0..length {
+                    scratch[index(offset)] =
+                        sum.map(|value| (value / (2 * radius + 1) as f64) as f32);
+                    let outgoing = pixels[index(offset.saturating_sub(radius))];
+                    let incoming = pixels[index(offset + radius + 1)];
+                    for channel in 0..4 {
+                        sum[channel] += f64::from(incoming[channel]) - f64::from(outgoing[channel]);
+                    }
                 }
             }
             std::mem::swap(pixels, &mut scratch);
@@ -129,6 +127,34 @@ pub fn process_image_for_playlist_footer(image: &DynamicImage) -> ProcessedImage
 mod playlist_footer_tests {
     use super::{PLAYLIST_FOOTER_HEIGHT, PLAYLIST_FOOTER_WIDTH, process_image_for_playlist_footer};
     use image::{DynamicImage, Rgba, RgbaImage};
+
+    #[test]
+    fn sliding_blur_matches_replicated_edges_on_both_axes() {
+        for (width, height, radius) in [(1, 1, 2), (2, 3, 9), (7, 5, 2), (23, 21, 9)] {
+            let source: Vec<_> = (0..width * height)
+                .map(|index| [index as f32, 0.25, (index % 3) as f32, 1.0])
+                .collect();
+            let mut actual = source.clone();
+            super::blur(&mut actual, width, height, radius, 1);
+            for (index, pixel) in actual.iter().enumerate() {
+                let mut expected = [0.0; 4];
+                for row in 0..=2 * radius {
+                    for column in 0..=2 * radius {
+                        let top = (index / width + row).saturating_sub(radius).min(height - 1);
+                        let left = (index % width + column)
+                            .saturating_sub(radius)
+                            .min(width - 1);
+                        for (total, value) in expected.iter_mut().zip(source[top * width + left]) {
+                            *total += value;
+                        }
+                    }
+                }
+                for (value, total) in pixel.iter().zip(expected) {
+                    assert!((value - total / (2 * radius + 1).pow(2) as f32).abs() < 0.0001);
+                }
+            }
+        }
+    }
 
     #[test]
     fn transparent_rgb_cannot_contaminate_filtered_artwork() {

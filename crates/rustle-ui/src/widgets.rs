@@ -43,7 +43,7 @@ pub use crate::primitives::{
 
 pub use centered_button_content::centered_button_content;
 pub use crossfade_image::{ContentPosition, crossfade_image};
-pub use foreground_reveal::foreground_reveal;
+pub use foreground_reveal::{foreground_reveal, retained_layer};
 pub use hover_popup::hover_popup;
 pub use hover_surface::hover_surface;
 pub use play_mode_button::ButtonSize as PlayModeButtonSize;

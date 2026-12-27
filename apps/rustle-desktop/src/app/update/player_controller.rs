@@ -1005,14 +1005,14 @@ impl App {
             return task;
         }
         self.persist_committed_playback(position.as_secs_f64());
-        self.update_tray_and_mpris_current(false);
+        self.update_tray_and_mpris_current(self.playback_is_playing());
         Task::none()
     }
 
     pub fn handle_audio_resumed_event(&mut self) -> Task<Message> {
         tracing::debug!("AudioEvent::Resumed");
 
-        self.update_tray_and_mpris_current(true);
+        self.update_tray_and_mpris_current(self.playback_is_playing());
         Task::none()
     }
 
@@ -1107,13 +1107,6 @@ impl App {
     }
 
     pub fn pause_current_playback(&mut self) {
-        let preparing = matches!(
-            self.playback.machine.pending,
-            Some(PlaybackTransaction::Selecting { .. } | PlaybackTransaction::Preparing { .. })
-        );
-        if preparing {
-            self.playback.machine.intent = TransportIntent::Pause;
-        }
         self.refresh_playback_runtime();
 
         if let (Some(song), Some(queue_index)) =
@@ -1123,31 +1116,41 @@ impl App {
             self.save_playback_position_snapshot(song.id, queue_index as i64, position);
         }
 
-        match self.pause_audio_output_with_fade(self.fade_in_enabled()) {
-            Ok(()) => {
-                self.playback.machine.intent = TransportIntent::Pause;
-                self.playback.runtime.info.status = crate::audio::PlaybackStatus::Paused;
-                self.update_tray_and_mpris_current(false);
-            }
-            Err(error) => tracing::warn!("Failed to enqueue pause: {error}"),
-        }
+        self.set_playback_paused(true);
     }
 
     pub fn resume_current_playback(&mut self) {
+        self.set_playback_paused(false);
+    }
+
+    fn set_playback_paused(&mut self, paused: bool) {
+        let (intent, status) = if paused {
+            (TransportIntent::Pause, crate::audio::PlaybackStatus::Paused)
+        } else {
+            (TransportIntent::Play, crate::audio::PlaybackStatus::Playing)
+        };
         let preparing = matches!(
             self.playback.machine.pending,
             Some(PlaybackTransaction::Selecting { .. } | PlaybackTransaction::Preparing { .. })
         );
         if preparing {
-            self.playback.machine.intent = TransportIntent::Play;
+            self.playback.machine.intent = intent;
         }
-        match self.resume_audio_output_with_fade(self.fade_in_enabled()) {
-            Ok(()) => {
-                self.playback.machine.intent = TransportIntent::Play;
-                self.playback.runtime.info.status = crate::audio::PlaybackStatus::Playing;
-                self.update_tray_and_mpris_current(true);
+        let result = self.require_audio_handle().and_then(|audio| {
+            if paused {
+                audio.pause_with_fade(self.fade_in_enabled())
+            } else {
+                audio.resume_with_fade(self.fade_in_enabled())
             }
-            Err(error) => tracing::warn!("Failed to enqueue resume: {error}"),
+        });
+        match result {
+            Ok(()) => {
+                self.playback.machine.intent = intent;
+                self.playback.runtime.info.status = status;
+                self.sync_audio_analysis_state();
+                self.update_tray_and_mpris_current(self.playback_is_playing());
+            }
+            Err(error) => tracing::warn!(?intent, "Failed to enqueue transport command: {error}"),
         }
     }
 

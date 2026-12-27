@@ -249,18 +249,10 @@ impl App {
         let is_playing = self.playback_is_playing();
 
         // 3. Lyrics page needs continuous updates for smooth scrolling
-        let lyrics_needs_frames = if power_saving {
-            false
-        } else {
-            self.ui.lyrics.is_open
-        };
+        let lyrics_needs_frames = self.lyrics_need_frame();
 
         // 4. Audio engine visualization
-        let audio_engine_needs_frames = if power_saving {
-            false
-        } else {
-            matches!(self.ui.current_route, Route::AudioEngine) && is_playing
-        };
+        let audio_engine_needs_frames = self.audio_visualization_active();
 
         // 5. Keyboard events
         let window_hidden = self.core.is_window_hidden();
@@ -286,19 +278,38 @@ impl App {
         // 7. Animation subscription
         // Import finalization must advance even when decorative animations are
         // disabled. Use a lower frame rate in power saving mode.
-        let animation_sub =
-            if power_saving && !window_throttled && self.ui.importing_playlist.is_some() {
-                iced::time::every(Duration::from_millis(33)).map(Message::AnimationTick)
-            } else if subscription_logic::animation_subscription_enabled(
-                window_throttled,
-                has_animations,
-                lyrics_needs_frames,
-                audio_engine_needs_frames,
-            ) {
-                iced::window::frames().map(Message::AnimationTick)
-            } else {
-                iced::Subscription::none()
-            };
+        let animation_sub = if power_saving
+            && !window_throttled
+            && self.ui.importing_playlist.is_some()
+        {
+            iced::time::every(Duration::from_millis(33)).map(Message::AnimationTick)
+        } else if subscription_logic::animation_subscription_enabled(
+            window_throttled,
+            has_animations,
+            lyrics_needs_frames,
+            audio_engine_needs_frames,
+        ) {
+            iced::window::frames().map(Message::AnimationTick)
+        } else if !window_throttled
+            && !power_saving
+            && self.ui.lyrics.is_open
+            && let Some(deadline) = self
+                .ui
+                .lyrics
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.borrow().scroll_return_deadline())
+        {
+            iced::Subscription::run_with(deadline, |deadline| {
+                let deadline = *deadline;
+                async_stream::stream! {
+                    tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
+                    yield Message::AnimationTick(Instant::now());
+                }
+            })
+        } else {
+            iced::Subscription::none()
+        };
 
         // 8. Playback monitoring
         let playback_sub = if let Some(interval) = subscription_logic::playback_tick_interval_ms(

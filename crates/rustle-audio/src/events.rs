@@ -508,7 +508,48 @@ impl Default for PlaybackStateInner {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PlaybackSnapshot {
+    pub info: super::PlaybackInfo,
+    pub display_position: Duration,
+    pub cache_progress: Option<f32>,
+    pub has_loaded_audio: bool,
+}
+
 impl PlaybackStateInner {
+    fn info(&self) -> super::PlaybackInfo {
+        super::PlaybackInfo {
+            status: self.status.clone(),
+            position: self.position,
+            duration: self.duration,
+            volume: self.volume,
+        }
+    }
+
+    fn has_loaded_audio(&self) -> bool {
+        self.current_path.is_some() || self.status != PlaybackStatus::Stopped
+    }
+
+    fn display_position(&self) -> Duration {
+        if let Some(target) = self.pending_seek_target {
+            return target;
+        }
+        if self.status != PlaybackStatus::Playing {
+            return self.position;
+        }
+        let elapsed = self
+            .position_sampled_at
+            .map_or(Duration::ZERO, |sampled_at| {
+                sampled_at.elapsed().min(MAX_POSITION_EXTRAPOLATION)
+            });
+        let position = self.position.saturating_add(elapsed);
+        if self.duration.is_zero() {
+            position
+        } else {
+            position.min(self.duration)
+        }
+    }
+
     /// Record an audio-clock sample unless a UI seek is still in flight.
     fn record_position(&mut self, position: Duration) {
         if self.pending_seek_target.is_none() {
@@ -555,12 +596,20 @@ impl SharedPlaybackState {
 
     /// Get current playback info
     pub fn get_info(&self) -> super::PlaybackInfo {
+        self.inner.read().info()
+    }
+
+    pub(crate) fn has_loaded_audio(&self) -> bool {
+        self.inner.read().has_loaded_audio()
+    }
+
+    pub(crate) fn snapshot(&self) -> PlaybackSnapshot {
         let inner = self.inner.read();
-        super::PlaybackInfo {
-            status: inner.status.clone(),
-            position: inner.position,
-            duration: inner.duration,
-            volume: inner.volume,
+        PlaybackSnapshot {
+            info: inner.info(),
+            display_position: inner.display_position(),
+            cache_progress: inner.cache_progress,
+            has_loaded_audio: inner.has_loaded_audio(),
         }
     }
 
@@ -577,24 +626,7 @@ impl SharedPlaybackState {
     /// (bounded), so per-frame consumers advance smoothly between the
     /// actor's periodic samples without waking the audio thread.
     pub fn display_position(&self) -> Duration {
-        let inner = self.inner.read();
-        if let Some(target) = inner.pending_seek_target {
-            return target;
-        }
-        if inner.status != PlaybackStatus::Playing {
-            return inner.position;
-        }
-        let elapsed = inner
-            .position_sampled_at
-            .map_or(Duration::ZERO, |sampled_at| {
-                sampled_at.elapsed().min(MAX_POSITION_EXTRAPOLATION)
-            });
-        let position = inner.position.saturating_add(elapsed);
-        if inner.duration.is_zero() {
-            position
-        } else {
-            position.min(inner.duration)
-        }
+        self.inner.read().display_position()
     }
 
     /// Publish an optimistic seek target from the UI thread.
@@ -969,6 +1001,24 @@ mod tests {
             context,
             fade_out: false
         }));
+    }
+
+    #[test]
+    fn snapshot_tracks_loaded_sources_and_pending_seek_in_one_read() {
+        let state = SharedPlaybackState::new();
+        assert!(!state.snapshot().has_loaded_audio);
+        state.set_current_path(Some("track.flac".into()));
+        assert!(state.snapshot().has_loaded_audio);
+        state.set_current_path(None);
+        state.set_status(PlaybackStatus::Paused);
+        state.begin_seek(Duration::from_secs(42));
+        state.set_position(Duration::from_secs(2));
+        let snapshot = state.snapshot();
+        assert!(snapshot.has_loaded_audio);
+        assert_eq!(snapshot.info.status, PlaybackStatus::Paused);
+        assert_eq!(snapshot.info.position, Duration::from_secs(42));
+        assert_eq!(snapshot.display_position, snapshot.info.position);
+        assert_eq!(snapshot.cache_progress, None);
     }
 
     #[test]

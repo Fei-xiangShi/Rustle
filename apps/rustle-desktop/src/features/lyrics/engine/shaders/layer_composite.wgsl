@@ -2,9 +2,6 @@ struct CompositeUniforms {
     target_size: vec2<f32>,
     dest_origin: vec2<f32>,
     dest_size: vec2<f32>,
-    src_uv_min: vec2<f32>,
-    src_uv_max: vec2<f32>,
-    _padding: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -14,10 +11,11 @@ struct VertexOutput {
 
 @group(0) @binding(0) var layer_texture: texture_2d<f32>;
 @group(0) @binding(1) var layer_sampler: sampler;
-@group(0) @binding(2) var<uniform> uniforms: CompositeUniforms;
+@group(0) @binding(2) var<storage, read> transforms: array<CompositeUniforms>;
 
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    let uniforms = transforms[instance];
     var out: VertexOutput;
 
     var corners = array<vec2<f32>, 6>(
@@ -35,7 +33,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     let clip_y = 1.0 - (pixel_pos.y / uniforms.target_size.y) * 2.0;
 
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-    out.uv = mix(uniforms.src_uv_min, uniforms.src_uv_max, corner);
+    out.uv = corner;
     return out;
 }
 

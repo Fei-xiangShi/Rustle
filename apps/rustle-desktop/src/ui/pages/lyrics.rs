@@ -14,7 +14,6 @@ use iced::{Alignment, Animation, Color, Element, Fill, Length, Padding};
 
 use crate::api::ArtistSummary;
 use crate::app::{ImageState, LyricsDisplayMode, Message};
-use crate::application::lyrics::LyricLine;
 use crate::database::DbSong;
 use crate::features::PlayMode;
 use crate::features::lyrics::engine::{LyricLineData, LyricsEngine};
@@ -1069,24 +1068,6 @@ fn build_simple_lyrics_panel(
         .height(Length::Fill)
         .center_y(Length::Fill)
         .into()
-}
-
-/// Find the current lyric line index based on playback position
-pub fn find_current_line(lyrics: &[LyricLine], position_ms: u64) -> Option<usize> {
-    if lyrics.is_empty() {
-        return None;
-    }
-
-    let mut current = None;
-    for (idx, line) in lyrics.iter().enumerate() {
-        if line.start_ms <= position_ms {
-            current = Some(idx);
-        } else {
-            break;
-        }
-    }
-
-    current
 }
 
 #[cfg(test)]

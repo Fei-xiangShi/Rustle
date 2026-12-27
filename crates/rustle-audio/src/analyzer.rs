@@ -338,6 +338,7 @@ where
     analysis: AudioAnalysisData,
     /// Channel index of the next interleaved sample.
     current_channel: u16,
+    frame_channels: u16,
     /// Left sample of the frame being assembled.
     pending_left: f32,
 }
@@ -352,6 +353,7 @@ where
             .sample_rate
             .store(source.sample_rate().get(), Ordering::Release);
         Self {
+            frame_channels: source.channels().get(),
             source,
             analysis,
             current_channel: 0,
@@ -360,14 +362,12 @@ where
     }
 
     fn capture(&mut self, sample: f32) {
-        let channels = self.source.channels().get();
         match self.current_channel {
-            0 if channels == 1 => self.analysis.capture.push_frame(sample, sample),
+            0 if self.frame_channels == 1 => self.analysis.capture.push_frame(sample, sample),
             0 => self.pending_left = sample,
             1 => self.analysis.capture.push_frame(self.pending_left, sample),
             _ => {}
         }
-        self.current_channel = (self.current_channel + 1) % channels.max(1);
     }
 }
 
@@ -379,11 +379,15 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         let sample = self.source.next()?;
+        if self.current_channel == 0 {
+            self.frame_channels = self.source.channels().get();
+        }
         if self.analysis.is_enabled() {
             self.capture(sample);
-        } else {
-            let channels = self.source.channels().get().max(1);
-            self.current_channel = (self.current_channel + 1) % channels;
+        }
+        self.current_channel += 1;
+        if self.current_channel == self.frame_channels {
+            self.current_channel = 0;
         }
         Some(sample)
     }

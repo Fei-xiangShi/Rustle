@@ -8,6 +8,7 @@ use iced::wgpu;
 use iced::wgpu::util::DeviceExt;
 use iced::wgpu::{Device, TextureFormat};
 
+use super::geometry::MAX_VISIBLE_LINES;
 use super::vertex::{GlobalUniform, LineUniform};
 
 pub const GLOW_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -29,7 +30,7 @@ struct BlurPassResourcesInput<'a> {
     layout: &'a wgpu::BindGroupLayout,
     sampler: &'a wgpu::Sampler,
     source_view: &'a wgpu::TextureView,
-    scratch_view: &'a wgpu::TextureView,
+    scratch_view: Option<&'a wgpu::TextureView>,
     texture_size: [u32; 2],
     radius: f32,
     label_prefix: &'a str,
@@ -128,10 +129,11 @@ pub(super) struct LineRenderInfo {
     pub revision: u64,
     pub phase: Option<StaticPhase>,
     pub coverage: [f32; 2],
+    pub vertical_coverage: Option<[f32; 2]>,
     pub glyph_range: (u32, u32),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlowBounds {
     pub left: f32,
     pub top: f32,
@@ -152,9 +154,12 @@ struct LineCompositeUniform {
     target_size: [f32; 2],
     dest_origin: [f32; 2],
     dest_size: [f32; 2],
-    src_uv_min: [f32; 2],
-    src_uv_max: [f32; 2],
-    _padding: [f32; 2],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RasterPhase {
+    Static(StaticPhase),
+    Timed(f32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -162,7 +167,8 @@ struct RasterKey {
     revision: u64,
     source: usize,
     glyph_count: u32,
-    phase: StaticPhase,
+    phase: RasterPhase,
+    glow: Option<(GlowBounds, f32)>,
     width: f32,
     font_size: f32,
     word_fade_width: f32,
@@ -182,42 +188,56 @@ impl LineRenderInfo {
         (self.blur_level.max(0.0) * 3.0 + 6.0).ceil()
     }
 
-    fn raster_key(&self, globals: &GlobalUniform, uniform: LineUniform) -> Option<RasterKey> {
-        if self.glow_bounds.is_some() || uniform.is_active != 0 {
-            return None;
-        }
-        Some(RasterKey {
+    fn raster_key(&self, globals: &GlobalUniform, uniform: LineUniform) -> RasterKey {
+        let phase = match self.phase {
+            Some(phase) if self.glow_bounds.is_none() && uniform.is_active == 0 => {
+                RasterPhase::Static(phase)
+            }
+            _ => RasterPhase::Timed(globals.current_time_ms),
+        };
+        RasterKey {
             revision: self.revision,
             source: self.source,
             glyph_count: self.glyph_range.1,
-            phase: self.phase?,
+            phase,
+            glow: self
+                .glow_bounds
+                .map(|bounds| (bounds, self.glow_blur_level)),
             width: globals.bounds_size[0],
             font_size: globals.font_size,
             word_fade_width: globals.word_fade_width,
             blur: self.blur_level,
             uniform,
-        })
+        }
     }
 
-    fn blur_region(&self, size: (u32, u32)) -> (u32, u32, u32, u32) {
+    fn blur_region(&self, size: (u32, u32), vertical: bool) -> (u32, u32, u32, u32) {
         let margin = self.margin();
         let left = (self.coverage[0] - margin).floor().max(0.0) as u32;
         let right = ((self.coverage[1] + margin).ceil() as u32).min(size.0);
         if left >= right {
             return (0, 0, size.0, size.1);
         }
+        if let Some([first, last]) = self.vertical_coverage {
+            let padding = if vertical { margin } else { 2.0 };
+            let top = (first + margin - padding).floor().max(0.0) as u32;
+            let bottom = ((last + margin + padding).ceil() as u32).min(size.1);
+            if top < bottom {
+                return (left, top, right - left, bottom - top);
+            }
+        }
         (left, 0, right - left, size.1)
     }
 }
 
 struct PreparedLine {
-    key: Option<RasterKey>,
+    key: RasterKey,
     rendered: bool,
     composite: LineCompositeUniform,
     info: LineRenderInfo,
     texture_size: (u32, u32),
     source_texture: usize,
-    scratch_texture: usize,
+    scratch_texture: Option<usize>,
     text_global_buffer: wgpu::Buffer,
     text_line_buffer: wgpu::Buffer,
     text_bind_group: wgpu::BindGroup,
@@ -225,9 +245,23 @@ struct PreparedLine {
     blur_horizontal_bind_group: Option<wgpu::BindGroup>,
     blur_vertical_uniform: Option<wgpu::Buffer>,
     blur_vertical_bind_group: Option<wgpu::BindGroup>,
-    composite_uniform: wgpu::Buffer,
     composite_bind_group: wgpu::BindGroup,
     glow: Option<PreparedGlow>,
+}
+
+impl PreparedLine {
+    fn intersects(&self, clip: &iced::Rectangle<u32>) -> bool {
+        let visible = |layer: &LineCompositeUniform| {
+            let top = layer.dest_origin[1];
+            top < clip.y.saturating_add(clip.height) as f32
+                && top + layer.dest_size[1] > clip.y as f32
+        };
+        visible(&self.composite)
+            || self
+                .glow
+                .as_ref()
+                .is_some_and(|glow| visible(&glow.composite))
+    }
 }
 
 struct GlowLayout {
@@ -271,9 +305,6 @@ impl GlowLayout {
                 globals.bounds_offset[1] + uniform.y_position + self.bounds.top - self.padding,
             ],
             dest_size: size,
-            src_uv_min: [0.0, 0.0],
-            src_uv_max: [1.0, 1.0],
-            _padding: [0.0, 0.0],
         };
         uniform.y_position = self.padding - self.bounds.top;
         uniform.blur = 0.0;
@@ -283,17 +314,28 @@ impl GlowLayout {
 
 impl PreparedGlow {
     fn update(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         layout: &GlowLayout,
         globals: &GlobalUniform,
         uniform: LineUniform,
         radius: f32,
+        reuse_raster: bool,
     ) {
         let (local, uniform, composite) = layout.uniforms(globals, uniform);
+        self.composite = composite;
+        if reuse_raster {
+            return;
+        }
         queue.write_buffer(&self.global_buffer, 0, bytemuck::bytes_of(&local));
-        queue.write_buffer(&self.line_buffer, 0, bytemuck::bytes_of(&uniform));
-        queue.write_buffer(&self.composite_uniform, 0, bytemuck::bytes_of(&composite));
+        if self.uniform != uniform {
+            queue.write_buffer(&self.line_buffer, 0, bytemuck::bytes_of(&uniform));
+            self.uniform = uniform;
+        }
+        if self.radius == radius {
+            return;
+        }
+        self.radius = radius;
         for (buffer, size, direction, radius) in [
             (&self.first_blur_uniform, self.full_size, [1.0, 0.0], radius),
             (
@@ -318,6 +360,9 @@ impl PreparedGlow {
 }
 
 struct PreparedGlow {
+    uniform: LineUniform,
+    composite: LineCompositeUniform,
+    radius: f32,
     mask_texture: usize,
     blur_texture_a: usize,
     blur_texture_b: usize,
@@ -330,19 +375,23 @@ struct PreparedGlow {
     first_blur_bind_group: wgpu::BindGroup,
     second_blur_uniform: wgpu::Buffer,
     second_blur_bind_group: wgpu::BindGroup,
-    composite_uniform: wgpu::Buffer,
     composite_bind_group: wgpu::BindGroup,
 }
 
 /// 逐行模糊渲染器
 pub struct PerLineBlurRenderer {
     texture_pool: Vec<LineTexture>,
+    scratch_pool: Vec<LineTexture>,
+    #[cfg(test)]
+    pub(super) dedicated_scratch: bool,
     glow_texture_pool: Vec<LineTexture>,
     blur_pipeline: wgpu::RenderPipeline,
     glow_blur_pipeline: wgpu::RenderPipeline,
     blur_bind_group_layout: wgpu::BindGroupLayout,
     composite_pipeline: wgpu::RenderPipeline,
     composite_bind_group_layout: wgpu::BindGroupLayout,
+    composite_buffer: wgpu::Buffer,
+    transforms: Vec<[LineCompositeUniform; 2]>,
     sampler: wgpu::Sampler,
     format: TextureFormat,
     prepared_lines: Vec<PreparedLine>,
@@ -354,7 +403,7 @@ impl PerLineBlurRenderer {
     pub(super) fn reusable_count(&self) -> usize {
         self.prepared_lines
             .iter()
-            .filter(|line| line.rendered && line.key.is_some())
+            .filter(|line| line.rendered)
             .count()
     }
 
@@ -496,7 +545,7 @@ impl PerLineBlurRenderer {
                         binding: 2,
                         visibility: wgpu::ShaderStages::VERTEX,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -505,6 +554,13 @@ impl PerLineBlurRenderer {
                 ],
             });
 
+        let transforms = vec![[LineCompositeUniform::zeroed(); 2]; MAX_VISIBLE_LINES];
+        let composite_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Lyrics composite transforms"),
+            size: std::mem::size_of_val(transforms.as_slice()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let composite_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Per-Line Composite Pipeline Layout"),
@@ -550,17 +606,41 @@ impl PerLineBlurRenderer {
 
         Self {
             texture_pool: Vec::new(),
+            scratch_pool: Vec::new(),
+            #[cfg(test)]
+            dedicated_scratch: false,
             glow_texture_pool: Vec::new(),
             blur_pipeline,
             glow_blur_pipeline,
             blur_bind_group_layout,
             composite_pipeline,
             composite_bind_group_layout,
+            composite_buffer,
+            transforms,
             sampler,
             format,
             prepared_lines: Vec::new(),
             spare_lines: Vec::new(),
         }
+    }
+
+    fn acquire_scratch(&mut self, device: &Device, width: u32, height: u32) -> usize {
+        let shared = self
+            .scratch_pool
+            .iter()
+            .position(|texture| texture.in_use && texture.matches_size(width, height));
+        #[cfg(test)]
+        let shared = shared.filter(|_| !self.dedicated_scratch);
+        shared.unwrap_or_else(|| {
+            Self::acquire_texture(
+                &mut self.scratch_pool,
+                device,
+                width,
+                height,
+                self.format,
+                "Shared Line Blur Scratch",
+            )
+        })
     }
 
     fn acquire_texture(
@@ -625,6 +705,7 @@ impl PerLineBlurRenderer {
 
     fn release_all_textures(&mut self) {
         Self::release_pool_textures(&mut self.texture_pool);
+        Self::release_pool_textures(&mut self.scratch_pool);
         Self::release_pool_textures(&mut self.glow_texture_pool);
     }
 
@@ -697,9 +778,9 @@ impl PerLineBlurRenderer {
             radius,
             label_prefix,
         } = input;
-        if radius < 0.5 {
+        let Some(scratch_view) = scratch_view else {
             return (None, None, None, None);
-        }
+        };
 
         let (horizontal_buffer, horizontal_bind_group) =
             Self::create_blur_pass_bind_group(BlurPassInput {
@@ -776,18 +857,8 @@ impl PerLineBlurRenderer {
         (global_buffer, line_buffer, group)
     }
 
-    fn composite_bindings(
-        &self,
-        device: &Device,
-        view: &wgpu::TextureView,
-        uniform: &LineCompositeUniform,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Lyrics composite transform"),
-            contents: bytemuck::bytes_of(uniform),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    fn composite_bindings(&self, device: &Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Lyrics composite layer"),
             layout: &self.composite_bind_group_layout,
             entries: &[
@@ -801,11 +872,33 @@ impl PerLineBlurRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: buffer.as_entire_binding(),
+                    resource: self.composite_buffer.as_entire_binding(),
                 },
             ],
-        });
-        (buffer, group)
+        })
+    }
+
+    fn upload_transforms(&mut self, queue: &wgpu::Queue) {
+        let mut end = 0;
+        for line in &self.prepared_lines {
+            let slot = line.info.line_index;
+            let glow = line
+                .glow
+                .as_ref()
+                .map_or_else(LineCompositeUniform::zeroed, |layer| layer.composite);
+            let pair = [line.composite, glow];
+            if self.transforms[slot] != pair {
+                self.transforms[slot] = pair;
+                end = end.max(slot + 1);
+            }
+        }
+        if end > 0 {
+            queue.write_buffer(
+                &self.composite_buffer,
+                0,
+                bytemuck::cast_slice(&self.transforms[..end]),
+            );
+        }
     }
 
     pub(super) fn prepare_lines(&mut self, input: LinePreparationInput<'_>) {
@@ -845,7 +938,9 @@ impl PerLineBlurRenderer {
                     }
                 }
                 self.texture_pool[prepared.source_texture].in_use = true;
-                self.texture_pool[prepared.scratch_texture].in_use = true;
+                if let Some(slot) = prepared.scratch_texture {
+                    self.scratch_pool[slot].in_use = true;
+                }
             }
             compatible
         });
@@ -874,28 +969,30 @@ impl PerLineBlurRenderer {
                     globals.bounds_offset[1] + line.y_position - text_blur_margin,
                 ],
                 dest_size: local_globals.viewport_size,
-                src_uv_min: [0.0, 0.0],
-                src_uv_max: [1.0, 1.0],
-                _padding: [0.0, 0.0],
             };
             if let Some(index) = reusable
                 .iter()
                 .position(|prepared| prepared.info.source == line.source)
             {
                 let mut prepared = reusable.swap_remove(index);
-                if prepared.composite != composite_uniform {
-                    queue.write_buffer(
-                        &prepared.composite_uniform,
-                        0,
-                        bytemuck::bytes_of(&composite_uniform),
-                    );
-                    prepared.composite = composite_uniform;
-                }
+                prepared.composite = composite_uniform;
                 prepared.info = line.clone();
-                if prepared.rendered && key.is_some() && prepared.key == key {
+                let reuse_raster = prepared.rendered && prepared.key == key;
+                if let (Some(glow), Some(layout)) = (&mut prepared.glow, &glow_layout) {
+                    glow.update(
+                        queue,
+                        layout,
+                        globals,
+                        line_uniforms[line.line_index],
+                        line.glow_blur_level,
+                        reuse_raster,
+                    );
+                }
+                if reuse_raster {
                     self.prepared_lines.push(prepared);
                     continue;
                 }
+                let previous = prepared.key;
                 prepared.key = key;
                 prepared.rendered = false;
                 queue.write_buffer(
@@ -903,15 +1000,12 @@ impl PerLineBlurRenderer {
                     0,
                     bytemuck::bytes_of(&local_globals),
                 );
-                queue.write_buffer(&prepared.text_line_buffer, 0, bytemuck::bytes_of(&uniform));
-                if let (Some(glow), Some(layout)) = (&prepared.glow, &glow_layout) {
-                    glow.update(
-                        queue,
-                        layout,
-                        globals,
-                        line_uniforms[line.line_index],
-                        line.glow_blur_level,
-                    );
+                if previous.uniform != uniform {
+                    queue.write_buffer(&prepared.text_line_buffer, 0, bytemuck::bytes_of(&uniform));
+                }
+                if previous.blur == key.blur {
+                    self.prepared_lines.push(prepared);
+                    continue;
                 }
                 for (buffer, direction) in [
                     (&prepared.blur_horizontal_uniform, [1.0, 0.0]),
@@ -941,14 +1035,8 @@ impl PerLineBlurRenderer {
                 self.format,
                 "Per-Line Source Texture",
             );
-            let scratch_texture = Self::acquire_texture(
-                &mut self.texture_pool,
-                device,
-                line_texture_width,
-                line_texture_height,
-                self.format,
-                "Per-Line Scratch Texture",
-            );
+            let scratch_texture = (line.blur_level >= 0.5)
+                .then(|| self.acquire_scratch(device, line_texture_width, line_texture_height));
 
             let glow_setup = glow_layout.map(|layout| {
                 let (full_width, full_height) = layout.full_size;
@@ -992,10 +1080,7 @@ impl PerLineBlurRenderer {
                 Some(view) => view,
                 None => continue,
             };
-            let scratch_view = match self.texture_view(scratch_texture) {
-                Some(view) => view,
-                None => continue,
-            };
+            let scratch_view = scratch_texture.map(|slot| &self.scratch_pool[slot].view);
 
             let (
                 blur_horizontal_uniform,
@@ -1013,8 +1098,7 @@ impl PerLineBlurRenderer {
                 label_prefix: "Per-Line Text",
             });
 
-            let (composite_uniform_buffer, composite_bind_group) =
-                self.composite_bindings(device, source_view, &composite_uniform);
+            let composite_bind_group = self.composite_bindings(device, source_view);
             let glow =
                 glow_setup.and_then(|(layout, mask_texture, blur_texture_a, blur_texture_b)| {
                     let (full_width, full_height) = layout.full_size;
@@ -1055,9 +1139,11 @@ impl PerLineBlurRenderer {
                             label: "Per-Line Glow Blur Vertical Bind Group",
                         });
 
-                    let (composite_uniform_buffer, composite_bind_group) =
-                        self.composite_bindings(device, blur_view_b, &composite_uniform);
+                    let composite_bind_group = self.composite_bindings(device, blur_view_b);
                     Some(PreparedGlow {
+                        uniform: glow_uniform,
+                        composite: composite_uniform,
+                        radius: line.glow_blur_level,
                         mask_texture,
                         blur_texture_a,
                         blur_texture_b,
@@ -1070,7 +1156,6 @@ impl PerLineBlurRenderer {
                         first_blur_bind_group,
                         second_blur_uniform,
                         second_blur_bind_group,
-                        composite_uniform: composite_uniform_buffer,
                         composite_bind_group,
                     })
                 });
@@ -1090,13 +1175,13 @@ impl PerLineBlurRenderer {
                 blur_horizontal_bind_group,
                 blur_vertical_uniform,
                 blur_vertical_bind_group,
-                composite_uniform: composite_uniform_buffer,
                 composite_bind_group,
                 glow,
             });
         }
         reusable.clear();
         self.spare_lines = reusable;
+        self.upload_transforms(queue);
     }
 
     pub(super) fn render_prepared(&mut self, input: PreparedRenderInput<'_>) {
@@ -1117,7 +1202,7 @@ impl PerLineBlurRenderer {
             radius(right).total_cmp(&radius(left))
         });
         for line in &mut self.prepared_lines {
-            if line.rendered && line.key.is_some() {
+            if line.rendered || !line.intersects(clip_bounds) {
                 continue;
             }
             let (first, count) = line.info.glyph_range;
@@ -1163,19 +1248,26 @@ impl PerLineBlurRenderer {
             }
             let source = &self.texture_pool[line.source_texture].view;
             draw(encoder, source, text_pipeline, &line.text_bind_group);
-            if let (Some(horizontal), Some(vertical)) = (
+            if let (Some(horizontal), Some(vertical), Some(scratch)) = (
                 &line.blur_horizontal_bind_group,
                 &line.blur_vertical_bind_group,
+                line.scratch_texture,
             ) {
-                let area = line.info.blur_region(line.texture_size);
+                let region = |vertical| {
+                    #[cfg(test)]
+                    if self.dedicated_scratch {
+                        return (0, 0, line.texture_size.0, line.texture_size.1);
+                    }
+                    line.info.blur_region(line.texture_size, vertical)
+                };
                 blur_pass(
                     encoder,
-                    &self.texture_pool[line.scratch_texture].view,
+                    &self.scratch_pool[scratch].view,
                     &self.blur_pipeline,
                     horizontal,
-                    area,
+                    region(false),
                 );
-                blur_pass(encoder, source, &self.blur_pipeline, vertical, area);
+                blur_pass(encoder, source, &self.blur_pipeline, vertical, region(true));
             }
             line.rendered = true;
         }
@@ -1188,12 +1280,16 @@ impl PerLineBlurRenderer {
         );
         pass.set_pipeline(&self.composite_pipeline);
         for line in &self.prepared_lines {
+            if !line.rendered || !line.intersects(clip_bounds) {
+                continue;
+            }
+            let instance = line.info.line_index as u32 * 2;
             if let Some(glow) = &line.glow {
                 pass.set_bind_group(0, &glow.composite_bind_group, &[]);
-                pass.draw(0..6, 0..1);
+                pass.draw(0..6, instance + 1..instance + 2);
             }
             pass.set_bind_group(0, &line.composite_bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..6, instance..instance + 1);
         }
     }
 }
@@ -1250,6 +1346,7 @@ mod resource_tests {
             revision: 1,
             phase: Some(StaticPhase::Before),
             coverage: [130.5, 211.5],
+            vertical_coverage: None,
             blur_level: 4.0,
             glow_blur_level: 0.0,
             glow_bounds: None,
@@ -1257,11 +1354,14 @@ mod resource_tests {
             height: 80.0,
             glyph_range: (0, 5),
         };
-        assert_eq!(line.blur_region((600, 116)), (112, 0, 118, 116));
+        assert_eq!(line.blur_region((600, 116), true), (112, 0, 118, 116));
         line.coverage = [-8.0, 580.5];
-        assert_eq!(line.blur_region((600, 116)), (0, 0, 599, 116));
+        assert_eq!(line.blur_region((600, 116), true), (0, 0, 599, 116));
         line.coverage = [555.0, 610.0];
-        assert_eq!(line.blur_region((600, 116)), (537, 0, 63, 116));
+        assert_eq!(line.blur_region((600, 116), true), (537, 0, 63, 116));
+        line.vertical_coverage = Some([10.5, 60.5]);
+        assert_eq!(line.blur_region((600, 116), false), (537, 26, 63, 55));
+        assert_eq!(line.blur_region((600, 116), true), (537, 10, 63, 87));
     }
 
     /// Run explicitly on a machine with a graphics adapter. Exercises real wgpu
@@ -1344,6 +1444,7 @@ mod resource_tests {
                 revision: 1,
                 phase: Some(StaticPhase::Before),
                 coverage: [10.0, 200.0],
+                vertical_coverage: Some([0.0, 60.0]),
                 glyph_range: (0, 1),
             })
             .collect();
@@ -1367,6 +1468,14 @@ mod resource_tests {
             });
         };
         prepare(&mut renderer, &lines, &globals);
+        assert_eq!(renderer.scratch_pool.len(), 1);
+        assert_eq!(renderer.texture_pool.len(), lines.len());
+        assert!(
+            renderer
+                .prepared_lines
+                .iter()
+                .all(|line| line.scratch_texture == Some(0))
+        );
         let first_buffer = renderer.prepared_lines[0].text_global_buffer.clone();
         let first_bind = renderer.prepared_lines[0].text_bind_group.clone();
         assert_eq!(
@@ -1443,8 +1552,35 @@ mod resource_tests {
             binding
         );
         lines[1].glow_bounds = None;
+        lines[1].blur_level = 0.0;
         prepare(&mut renderer, &lines, &globals);
+        assert!(renderer.prepared_lines[1].scratch_texture.is_none());
         assert!(renderer.prepared_lines[1].glow.is_none());
+        assert_eq!(renderer.transforms[1][1], LineCompositeUniform::zeroed());
+        let retained = renderer.prepared_lines[2].composite_bind_group.clone();
+        lines.remove(0);
+        for (slot, line) in lines.iter_mut().enumerate() {
+            line.line_index = slot;
+            line.y_position -= 70.0;
+        }
+        lines[0].glyph_range.1 = 0;
+        lines[3].glow_blur_level = 4.0;
+        lines[3].glow_bounds = Some(GlowBounds {
+            left: 25.0,
+            top: 5.0,
+            width: 80.0,
+            height: 40.0,
+        });
+        prepare(&mut renderer, &lines, &globals);
+        assert_eq!(renderer.prepared_lines[0].composite_bind_group, retained);
+        assert_eq!(
+            renderer.transforms[1][0],
+            renderer.prepared_lines[0].composite
+        );
+        assert_eq!(
+            renderer.transforms[3][1],
+            renderer.prepared_lines[2].glow.as_ref().unwrap().composite
+        );
         queue.submit([]);
         assert!(errors.pop().await.is_none());
     }

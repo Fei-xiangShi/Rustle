@@ -113,6 +113,20 @@ impl App {
                 Space::new().width(0).height(0).into()
             };
 
+        let covered = self.ui.lyrics.is_open
+            && self.playback.current_song.is_some()
+            && !lyrics_animating
+            && lyrics_progress >= 1.0
+            && !self.ui.lyrics.textured_bg_shader.is_transitioning()
+            && !self.ui.smooth_scroll.is_animating()
+            && !self.ui.sidebar_dragging;
+        self.view_layers(context, lyrics_overlay, covered)
+    }
+
+    fn view_underlay(
+        &self,
+        context: ResponsiveContext,
+    ) -> (Element<'_, Message>, Element<'_, Message>) {
         // Left sidebar
         let sidebar = components::sidebar::view(
             components::sidebar::SidebarView {
@@ -494,6 +508,18 @@ impl App {
             } else {
                 Space::new().width(0).height(0).into()
             };
+
+        (main_layout, sidebar_drawer_overlay)
+    }
+
+    fn view_layers<'a>(
+        &'a self,
+        context: ResponsiveContext,
+        lyrics_overlay: Element<'a, Message>,
+        covered: bool,
+    ) -> Element<'a, Message> {
+        let (main_layout, sidebar_drawer_overlay) =
+            (!covered).then(|| self.view_underlay(context)).unzip();
 
         // Build overlays - always use consistent stack structure to preserve scroll
 
@@ -920,8 +946,8 @@ impl App {
         };
 
         stack![
-            main_layout,
-            sidebar_drawer_overlay,
+            widgets::retained_layer(main_layout),
+            widgets::retained_layer(sidebar_drawer_overlay),
             lyrics_overlay,
             login_popup_overlay,
             modal_slot(0, context),

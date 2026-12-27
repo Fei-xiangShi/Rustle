@@ -32,10 +32,115 @@ pub struct EffectSnapshot {
 }
 
 pub(crate) struct MasterBus {
+    paused: Arc<AtomicBool>,
     pub mixer: rodio::mixer::Mixer,
     pub transport: FadeControl,
     pub volume: FadeControl,
     pub analysis: AudioAnalysisData,
+}
+
+impl MasterBus {
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+
+    pub fn seek_sink(
+        &self,
+        sink: &rodio::Player,
+        position: std::time::Duration,
+    ) -> Result<(), rodio::source::SeekError> {
+        let restore = self.paused.swap(false, Ordering::AcqRel);
+        let result = sink.try_seek(position);
+        self.set_paused(restore);
+        result
+    }
+}
+
+struct MasterOutput<S> {
+    source: S,
+    paused: Arc<AtomicBool>,
+    channels: u32,
+    remaining: u32,
+    silent_samples: u32,
+    drain_samples: u32,
+    draining: bool,
+    sleeping: bool,
+}
+
+impl<S: Source> Iterator for MasterOutput<S> {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        if self.remaining == 0 {
+            self.draining = self.paused.load(Ordering::Acquire);
+            if !self.draining {
+                self.silent_samples = 0;
+            }
+            self.sleeping = self.silent_samples >= self.drain_samples;
+            self.remaining = if self.sleeping {
+                self.channels
+            } else {
+                self.channels * 64
+            };
+        }
+        self.remaining -= 1;
+        if self.sleeping {
+            return Some(0.0);
+        }
+        let sample = self.source.next()?;
+        if self.draining {
+            if sample == 0.0 {
+                self.silent_samples += 1;
+            } else {
+                self.silent_samples = 0;
+            }
+        }
+        Some(sample)
+    }
+}
+
+impl<S: Source> Source for MasterOutput<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+struct ContinuousMixer(rodio::mixer::MixerSource);
+
+impl Iterator for ContinuousMixer {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        Some(self.0.next().unwrap_or(0.0))
+    }
+}
+
+impl Source for ContinuousMixer {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.0.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.0.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 struct AudioProcessingChainShared {
@@ -219,19 +324,30 @@ impl AudioProcessingChain {
         rate: rodio::SampleRate,
     ) -> (MasterBus, impl Source<Item = f32> + Send + use<>) {
         let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
-        mixer.add(rodio::source::Zero::new(channels, rate));
         let bus = MasterBus {
+            paused: Arc::new(AtomicBool::new(false)),
             mixer,
             transport: FadeControl::new(1.0),
             volume: FadeControl::new(1.0),
             analysis: AudioAnalysisData::new(),
         };
         bus.analysis.set_enabled(false);
-        let preamp = GainSource::new(mixed, Gain::Preamp(self.shared.clone()));
+        let preamp = GainSource::new(ContinuousMixer(mixed), Gain::Preamp(self.shared.clone()));
         let eq = Equalizer::new(preamp, self.shared.eq_params.clone());
         let transport = FadeEnvelope::new(eq, bus.transport.clone());
         let volume = FadeEnvelope::new(transport, bus.volume.clone());
         let output = AnalyzingSource::new(SoftClipSource::new(volume), bus.analysis.clone());
+        let channels = u32::from(channels.get());
+        let output = MasterOutput {
+            source: output,
+            paused: bus.paused.clone(),
+            channels,
+            remaining: 0,
+            silent_samples: 0,
+            drain_samples: (rate.get() / 4).max(1).saturating_mul(channels),
+            draining: false,
+            sleeping: false,
+        };
         (bus, output)
     }
 
@@ -541,7 +657,7 @@ struct GainSource<S> {
     current: f32,
     target: f32,
     remaining: u32,
-    channel: u16,
+    samples_left_in_frame: u16,
 }
 
 impl<S: Source> GainSource<S> {
@@ -552,7 +668,7 @@ impl<S: Source> GainSource<S> {
             current: f32::NAN,
             target: f32::NAN,
             remaining: 0,
-            channel: 0,
+            samples_left_in_frame: 0,
         }
     }
 }
@@ -561,7 +677,8 @@ impl<S: Source> Iterator for GainSource<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         let sample = self.source.next()?;
-        if self.channel == 0 {
+        if self.samples_left_in_frame == 0 {
+            self.samples_left_in_frame = self.source.channels().get();
             let target = self.gain.target();
             if self.target != target {
                 self.target = target;
@@ -575,7 +692,7 @@ impl<S: Source> Iterator for GainSource<S> {
                 self.remaining -= 1;
             }
         }
-        self.channel = (self.channel + 1) % self.source.channels();
+        self.samples_left_in_frame -= 1;
         Some(sample * self.current)
     }
 }
@@ -615,6 +732,7 @@ where
     channel: usize,
     current_mix: f32,
     start_mix: f32,
+    target_mix: f32,
     remaining: u64,
     delay_remaining: u64,
     total: u64,
@@ -630,8 +748,8 @@ where
         let channels = source.channels().get() as usize;
         let sample_rate = source.sample_rate().get() as f32;
         let alpha = 1.0 - (-std::f32::consts::TAU * 400.0 / sample_rate).exp();
-        let current_mix = f32::from_bits(control.target_bits.load(Ordering::Acquire));
         let generation = control.generation.load(Ordering::Acquire);
+        let current_mix = f32::from_bits(control.target_bits.load(Ordering::Acquire));
         Self {
             source,
             control,
@@ -639,6 +757,7 @@ where
             channel: 0,
             current_mix,
             start_mix: current_mix,
+            target_mix: current_mix,
             remaining: 0,
             delay_remaining: 0,
             total: 0,
@@ -652,6 +771,7 @@ where
         if generation != self.generation {
             self.generation = generation;
             self.start_mix = self.current_mix;
+            self.target_mix = f32::from_bits(self.control.target_bits.load(Ordering::Acquire));
             let duration_ms = self.control.duration_ms.load(Ordering::Acquire) as u64;
             let samples_per_second = u64::from(self.source.sample_rate().get())
                 .saturating_mul(u64::from(self.source.channels().get()));
@@ -662,19 +782,15 @@ where
                 .saturating_mul(duration_ms)
                 .saturating_div(1_000);
             self.remaining = self.total;
-            if self.total == 0 && self.delay_remaining == 0 {
-                self.current_mix = f32::from_bits(self.control.target_bits.load(Ordering::Acquire));
-            }
         }
         if self.delay_remaining > 0 {
             self.delay_remaining -= 1;
         } else if self.remaining > 0 {
-            let target = f32::from_bits(self.control.target_bits.load(Ordering::Acquire));
-            let progress = 1.0 - self.remaining as f32 / self.total.max(1) as f32;
-            self.current_mix = self.start_mix + (target - self.start_mix) * progress;
+            let progress = 1.0 - self.remaining as f32 / self.total as f32;
+            self.current_mix = self.start_mix + (self.target_mix - self.start_mix) * progress;
             self.remaining -= 1;
         } else {
-            self.current_mix = f32::from_bits(self.control.target_bits.load(Ordering::Acquire));
+            self.current_mix = self.target_mix;
         }
     }
 }
@@ -688,10 +804,13 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         self.update_automation();
         let sample = self.source.next()?;
-        let channel = self.channel.min(self.low_pass.len().saturating_sub(1));
-        let low = self.low_pass[channel] + self.alpha * (sample - self.low_pass[channel]);
-        self.low_pass[channel] = low;
-        self.channel = (self.channel + 1) % self.low_pass.len().max(1);
+        let previous = &mut self.low_pass[self.channel];
+        let low = *previous + self.alpha * (sample - *previous);
+        *previous = low;
+        self.channel += 1;
+        if self.channel == self.low_pass.len() {
+            self.channel = 0;
+        }
         Some((sample - low) + low * self.current_mix)
     }
 }
@@ -866,6 +985,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn continuous_mixer_matches_silent_source_during_overlap_and_gaps() {
+        let channels = rodio::ChannelCount::new(2).unwrap();
+        let rate = rodio::SampleRate::new(48000).unwrap();
+        let (reference_bus, mut reference) = rodio::mixer::mixer(channels, rate);
+        reference_bus.add(rodio::source::Zero::new(channels, rate));
+        let (bus, source) = rodio::mixer::mixer(channels, rate);
+        let mut output = ContinuousMixer(source);
+        for index in 0..64 {
+            if matches!(index, 1 | 4 | 23 | 24 | 38) {
+                for mixer in [&reference_bus, &bus] {
+                    mixer.add(rodio::buffer::SamplesBuffer::new(
+                        channels,
+                        rate,
+                        vec![0.3, -0.2, 0.1, 0.4, -0.6, 0.5],
+                    ));
+                }
+            }
+            assert_eq!(
+                output.next().unwrap().to_bits(),
+                reference.next().unwrap().to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn sleeping_master_preserves_interleaving_and_does_not_consume_input() {
+        let channels = rodio::ChannelCount::new(2).unwrap();
+        let rate = rodio::SampleRate::new(48000).unwrap();
+        let (bus, mut output) = AudioProcessingChain::new().master(channels, rate);
+        bus.set_paused(true);
+        output.nth(25999);
+        bus.mixer.add(rodio::buffer::SamplesBuffer::new(
+            channels,
+            rate,
+            vec![0.25, -0.5, 0.375, -0.125],
+        ));
+        assert!(output.by_ref().take(1001).all(|sample| sample == 0.0));
+        bus.set_paused(false);
+        assert_eq!(output.next(), Some(0.0));
+        assert_eq!(
+            output.take(4).collect::<Vec<_>>(),
+            [0.25, -0.5, 0.375, -0.125]
+        );
+    }
+
+    #[test]
+    fn seek_wakes_a_sleeping_master_without_resuming_playback() {
+        use std::time::Duration;
+        let channels = rodio::ChannelCount::new(1).unwrap();
+        let rate = rodio::SampleRate::new(48000).unwrap();
+        let (bus, mut output) = AudioProcessingChain::new().master(channels, rate);
+        let sink = rodio::Player::connect_new(&bus.mixer);
+        sink.pause();
+        sink.append(rodio::buffer::SamplesBuffer::new(
+            channels,
+            rate,
+            vec![0.25; 96000],
+        ));
+        bus.set_paused(true);
+        output.nth(16000);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            bus.seek_sink(&sink, Duration::from_secs(1)).unwrap();
+            sender.send((bus, sink)).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let (bus, sink) = loop {
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(output.by_ref().take(256).all(|sample| sample == 0.0));
+            if let Ok(result) = receiver.try_recv() {
+                break result;
+            }
+            std::thread::yield_now();
+        };
+        worker.join().unwrap();
+        assert!(sink.is_paused());
+        assert!(bus.paused.load(Ordering::Acquire));
+        assert_eq!(sink.get_pos(), Duration::from_secs(1));
+        sink.play();
+        bus.set_paused(false);
+        assert_eq!(output.nth(1000), Some(0.25));
+    }
+
+    #[test]
+    fn master_survives_empty_intervals_and_starts_each_input_on_the_left_channel() {
+        let channels = rodio::ChannelCount::new(2).unwrap();
+        let rate = rodio::SampleRate::new(48000).unwrap();
+        let (bus, mut output) = AudioProcessingChain::new().master(channels, rate);
+        for level in [0.125, 0.375] {
+            assert_eq!(output.next(), Some(0.0));
+            bus.mixer.add(rodio::buffer::SamplesBuffer::new(
+                channels,
+                rate,
+                vec![level, -level, level, -level],
+            ));
+            assert_eq!(output.next(), Some(0.0));
+            assert_eq!(
+                output.by_ref().take(4).collect::<Vec<_>>(),
+                [level, -level, level, -level]
+            );
+            assert!(output.by_ref().take(100).all(|sample| sample == 0.0));
+        }
+    }
+
+    #[test]
     fn normalization_changes_apply_to_running_and_prepared_tracks() {
         let chain = AudioProcessingChain::new();
         let make = || {
@@ -969,6 +1193,33 @@ mod tests {
             f32::from_bits(runtime.bass_control.target_bits.load(Ordering::Acquire)),
             1.0
         );
+    }
+
+    #[test]
+    fn bass_swap_retargets_after_a_stereo_frame_without_channel_bleed() {
+        let control = BassAutomationControl::new(0.0);
+        let source = rodio::buffer::SamplesBuffer::new(
+            rodio::ChannelCount::new(2).unwrap(),
+            rodio::SampleRate::new(1_000).unwrap(),
+            [0.5, 0.0].repeat(4),
+        );
+        let mut bass = BassSwapSource::new(source, control.clone());
+        control.set(1.0, std::time::Duration::from_millis(2));
+        bass.next().unwrap();
+        assert_eq!(bass.next(), Some(0.0));
+        assert_eq!(bass.current_mix, 0.25);
+
+        control.set_after(
+            0.75,
+            std::time::Duration::from_millis(1),
+            std::time::Duration::ZERO,
+        );
+        bass.next().unwrap();
+        assert_eq!(bass.next(), Some(0.0));
+        assert_eq!(bass.current_mix, 0.25);
+        bass.next().unwrap();
+        assert_eq!(bass.current_mix, 0.75);
+        assert_eq!(bass.next(), Some(0.0));
     }
 
     #[test]

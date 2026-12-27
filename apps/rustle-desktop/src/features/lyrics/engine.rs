@@ -30,6 +30,7 @@ pub mod sdf_cache;
 pub mod sdf_generator;
 pub mod spring;
 pub mod text_shaper;
+mod timeline;
 pub mod types;
 pub mod vertex;
 
@@ -254,6 +255,7 @@ pub struct LyricsEngine {
     /// Pre-allocated animation buffers for efficient rendering
     /// Avoids per-frame Vec allocations in LyricsEnginePrimitive::from_engine
     animation_buffers: AnimationBuffers,
+    line_frame_pending: bool,
     /// Current time in milliseconds
     current_time_ms: f64,
     /// Whether mouse is hovering
@@ -263,9 +265,10 @@ pub struct LyricsEngine {
     /// Current scroll target index (for auto-scroll)
     scroll_to_index: usize,
     /// Buffered (active) line indices
-    buffered_lines: std::collections::HashSet<usize>,
+    buffered_lines: Arc<std::collections::HashSet<usize>>,
     /// Hot (currently playing) line indices
     hot_lines: std::collections::HashSet<usize>,
+    timeline: timeline::LineTimeline,
     /// Last update time
     last_update: Instant,
     /// Cached shaped lines (Single Source of Truth for text layout)
@@ -337,13 +340,15 @@ impl LyricsEngine {
             interlude_dots: InterludeDots::new(),
             line_animations,
             animation_buffers: AnimationBuffers::new(),
+            line_frame_pending: false,
             config,
             current_time_ms: 0.0,
             is_hovering: false,
             is_playing: true,
             scroll_to_index: 0,
-            buffered_lines: std::collections::HashSet::new(),
+            buffered_lines: Arc::default(),
             hot_lines: std::collections::HashSet::new(),
+            timeline: timeline::LineTimeline::default(),
             last_update: Instant::now(),
             cached_shaped_lines: Arc::new(Vec::new()),
             cached_line_heights: Arc::new(Vec::new()),
@@ -375,30 +380,56 @@ impl LyricsEngine {
         self.physics.update(dt, self.is_hovering);
 
         // Check if we should return to auto-play using configured timeout
-        if self.physics.state() == ScrollState::Idle
-            && self.physics.time_since_interaction() > self.config.scroll_timeout
-            && !self.is_hovering
+        if self
+            .scroll_return_deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.physics.start_auto_play();
+            self.layout_dirty = true;
         }
 
         // Update interlude dots animation
-        self.interlude_dots.update(dt);
+        if self.is_playing {
+            self.interlude_dots.update(dt);
+        }
 
         // Update line animations
-        self.line_animations.update(dt);
+        if self.line_frame_pending {
+            self.line_animations.update(dt);
+            self.animation_buffers
+                .update_from_manager(&self.line_animations);
+            self.line_frame_pending = self
+                .line_animations
+                .animations_slice()
+                .iter()
+                .any(|line| line.is_animating());
+        }
 
         // Keep the dots aligned with animated line movement.
         self.update_interlude_transform();
 
-        // Update animation buffers from line animations (in-place, no allocations)
-        // This prepares the data for LyricsEnginePrimitive::from_engine
-        self.animation_buffers
-            .update_from_manager(&self.line_animations);
-
         // Update current time for animations
-        self.current_time_ms += (dt * 1000.0) as f64;
+        if self.is_playing {
+            self.current_time_ms += (dt * 1000.0) as f64;
+        }
         self.last_update = Instant::now();
+    }
+
+    pub fn needs_paused_frame(&self, time_ms: f64) -> bool {
+        self.is_playing
+            || self.layout_dirty
+            || self.current_time_ms != time_ms
+            || self.line_frame_pending
+            || (self.last_disable_blur && !self.is_manually_scrolling())
+    }
+
+    pub fn scroll_return_deadline(&self) -> Option<Instant> {
+        if !self.is_manually_scrolling() || self.is_hovering {
+            return None;
+        }
+        self.physics
+            .last_interaction()
+            .checked_add(std::time::Duration::try_from_secs_f32(self.config.scroll_timeout).ok()?)
     }
 
     /// Get the current configuration
@@ -431,6 +462,7 @@ impl LyricsEngine {
     pub fn handle_wheel(&mut self, delta: f32) {
         if delta.is_finite() && delta != 0.0 {
             self.physics.scroll_by(delta);
+            self.layout_dirty = true;
         }
     }
 
@@ -448,6 +480,7 @@ impl LyricsEngine {
 
     /// Get mutable line animation manager
     pub fn line_animations_mut(&mut self) -> &mut LineAnimationManager {
+        self.line_frame_pending = true;
         &mut self.line_animations
     }
 
@@ -468,7 +501,8 @@ impl LyricsEngine {
     /// Reset state that must not leak across lyric loads, even if line counts match.
     pub fn reset_for_new_lyrics(&mut self) {
         self.hot_lines.clear();
-        self.buffered_lines.clear();
+        self.timeline.rebuild(&[]);
+        self.buffered_lines = Arc::default();
         self.scroll_to_index = 0;
         self.current_time_ms = 0.0;
         self.last_target_align_index = 0;
@@ -480,6 +514,7 @@ impl LyricsEngine {
         self.interlude_align_right = false;
         self.line_animations.reset();
         self.animation_buffers.clear();
+        self.line_frame_pending = false;
         self.line_traits = LyricsLineTraits::default();
         self.line_traits_source_ptr = 0;
         self.line_traits_source_len = 0;
@@ -515,8 +550,6 @@ impl LyricsEngine {
         // 1. buffered_lines 发生变化（scroll_changed）
         // 2. 显式 seek 操作（is_seek）
         // 3. 歌词变化（lyrics_changed）- 切歌或首次加载时立即排版
-        // 4. 用户正在手动滚动（物理状态不是 AutoPlay）
-        // 5. 正在平滑回弹到中心（position 不为 0）
         let disable_blur = self.physics.state()
             != crate::features::lyrics::engine::physics::ScrollState::AutoPlay
             || self.physics.position().abs() > 0.5;
@@ -527,9 +560,7 @@ impl LyricsEngine {
             || lyrics_changed
             || self.layout_dirty
             || blur_state_changed
-            || self.physics.state()
-                != crate::features::lyrics::engine::physics::ScrollState::AutoPlay
-            || self.physics.position().abs() > 0.5
+            || (!self.is_manually_scrolling() && self.physics.position().abs() > 0.5)
         {
             self.calc_scroll_target(lines, is_seek || lyrics_changed);
         } else {
@@ -612,10 +643,12 @@ impl LyricsEngine {
         let is_non_dynamic = self.line_traits.is_non_dynamic;
 
         // Ensure we have animations for all lines
-        let is_bg_flags: Vec<bool> = lines.iter().map(|l| l.is_bg).collect();
-        let was_reset = self
-            .line_animations
-            .ensure_capacity(lines.len(), &is_bg_flags);
+        let was_reset = self.line_animations.len() != lines.len();
+        if was_reset {
+            let is_bg_flags: Vec<bool> = lines.iter().map(|line| line.is_bg).collect();
+            self.line_animations
+                .ensure_capacity(lines.len(), &is_bg_flags);
+        }
 
         // If animations were reset (new song), force seek behavior
         let is_seek = is_seek || was_reset;
@@ -718,6 +751,7 @@ impl LyricsEngine {
         }
 
         self.layout_dirty = false;
+        self.line_frame_pending = true;
         self.update_interlude_transform();
         self.last_disable_blur =
             self.physics.state() != ScrollState::AutoPlay || manual_scroll_offset.abs() > 0.5;
@@ -794,11 +828,16 @@ impl LyricsEngine {
     /// - 如果当前所有缓冲行都将被删除且有新热行加入，则删除所有缓冲行并加入新热行
     fn update_hot_lines(&mut self, time_ms: f64, lines: &[LyricLineData], is_seek: bool) -> bool {
         let time = time_ms as u64;
+        if !self.timeline.advance(time, is_seek) {
+            return false;
+        }
+        self.scan_hot_lines(time, lines, is_seek)
+    }
+
+    fn scan_hot_lines(&mut self, time: u64, lines: &[LyricLineData], is_seek: bool) -> bool {
         let old_buffered_lines = self.buffered_lines.clone();
 
         // Step 1: 先检索当前已经超出时间范围的热行，从 hot_lines 中移除
-        let mut removed_hot_ids: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
         let hot_lines_snapshot: Vec<usize> = self.hot_lines.iter().copied().collect();
         for last_hot_id in hot_lines_snapshot {
             if let Some(line) = lines.get(last_hot_id) {
@@ -823,17 +862,13 @@ impl LyricsEngine {
 
                     if start_time > time || end_time <= time {
                         self.hot_lines.remove(&last_hot_id);
-                        removed_hot_ids.insert(last_hot_id);
                         self.hot_lines.remove(&(last_hot_id + 1));
-                        removed_hot_ids.insert(last_hot_id + 1);
                     }
                 } else if line.start_ms > time || line.end_ms <= time {
                     self.hot_lines.remove(&last_hot_id);
-                    removed_hot_ids.insert(last_hot_id);
                 }
             } else {
                 self.hot_lines.remove(&last_hot_id);
-                removed_hot_ids.insert(last_hot_id);
             }
         }
 
@@ -873,37 +908,27 @@ impl LyricsEngine {
             } else {
                 self.scroll_to_index = lines.iter().position(|l| l.start_ms >= time).unwrap_or(0);
             }
-            self.buffered_lines.clear();
-            for &v in &self.hot_lines {
-                self.buffered_lines.insert(v);
+            if *self.buffered_lines != self.hot_lines {
+                self.buffered_lines = Arc::new(self.hot_lines.clone());
             }
         } else if !removed_ids.is_empty() || !added_ids.is_empty() {
             if removed_ids.is_empty() && !added_ids.is_empty() {
                 // 只有新增，没有删除 -> 直接添加到 bufferedLines
-                for &v in &added_ids {
-                    self.buffered_lines.insert(v);
-                }
+                Arc::make_mut(&mut self.buffered_lines).extend(added_ids);
                 self.scroll_to_index = *self.buffered_lines.iter().min().unwrap_or(&0);
             } else if added_ids.is_empty() && !removed_ids.is_empty() {
                 // 只有删除，没有新增
                 // 关键逻辑：只有当 removedIds 等于 bufferedLines 时才删除
                 // 这意味着如果还有其他行在 bufferedLines 中，不会删除任何行
-                if removed_ids == self.buffered_lines {
-                    for v in self.buffered_lines.clone() {
-                        if !self.hot_lines.contains(&v) {
-                            self.buffered_lines.remove(&v);
-                        }
-                    }
+                if removed_ids == *self.buffered_lines {
+                    self.buffered_lines = Arc::default();
                 }
                 // 注意：这种情况下不更新 scroll_to_index
             } else {
                 // 既有新增又有删除
-                for &v in &added_ids {
-                    self.buffered_lines.insert(v);
-                }
-                for &v in &removed_ids {
-                    self.buffered_lines.remove(&v);
-                }
+                let buffered = Arc::make_mut(&mut self.buffered_lines);
+                buffered.extend(added_ids);
+                buffered.retain(|index| !removed_ids.contains(index));
                 if !self.buffered_lines.is_empty() {
                     self.scroll_to_index = *self.buffered_lines.iter().min().unwrap_or(&0);
                 }
@@ -1064,16 +1089,11 @@ impl LyricsEngine {
         self.interlude_dots.set_transform(left, top);
     }
 
-    /// Pause playback effects
-    pub fn pause(&mut self) {
-        self.is_playing = false;
-        self.interlude_dots.pause();
-    }
-
-    /// Resume playback effects
-    pub fn resume(&mut self) {
-        self.is_playing = true;
-        self.interlude_dots.resume();
+    pub fn set_playing(&mut self, playing: bool) {
+        if self.is_playing != playing {
+            self.is_playing = playing;
+            self.layout_dirty = true;
+        }
     }
 
     /// Check if playing
@@ -1087,8 +1107,8 @@ impl LyricsEngine {
     }
 
     /// Get buffered line indices
-    pub fn buffered_lines(&self) -> &std::collections::HashSet<usize> {
-        &self.buffered_lines
+    pub fn buffered_lines(&self) -> Arc<std::collections::HashSet<usize>> {
+        Arc::clone(&self.buffered_lines)
     }
 
     /// Get scroll target index
@@ -1100,6 +1120,7 @@ impl LyricsEngine {
     pub fn sync_line_traits(&mut self, lines: &[LyricLineData]) {
         let source_ptr = lines.as_ptr() as usize;
         if source_ptr != self.line_traits_source_ptr || lines.len() != self.line_traits_source_len {
+            self.timeline.rebuild(lines);
             self.line_traits = LyricsLineTraits::from_lines(lines);
             self.line_traits_source_ptr = source_ptr;
             self.line_traits_source_len = lines.len();
@@ -1115,6 +1136,82 @@ impl LyricsEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_matches_full_scan_across_overlap_gaps_and_seeks() {
+        let lines = [
+            (100, 400, false),
+            (90, 600, true),
+            (350, 550, false),
+            (800, 900, false),
+            (800, 1050, false),
+            (950, 1300, true),
+        ]
+        .map(|(start_ms, end_ms, is_bg)| LyricLineData {
+            start_ms,
+            end_ms,
+            is_bg,
+            ..Default::default()
+        });
+        let mut indexed = LyricsEngine::new(LyricsEngineConfig::default());
+        let mut reference = LyricsEngine::new(LyricsEngineConfig::default());
+        indexed.sync_line_traits(&lines);
+        for time in (0..1400)
+            .chain((0..1400).rev())
+            .chain([100, 500, 799, 800, 1100, 0])
+        {
+            let seek = matches!(time, 215 | 362 | 802);
+            assert_eq!(
+                indexed.update_hot_lines(time as f64, &lines, seek),
+                reference.scan_hot_lines(time, &lines, seek),
+                "time={time}"
+            );
+            assert_eq!(indexed.hot_lines, reference.hot_lines);
+            assert_eq!(indexed.buffered_lines, reference.buffered_lines);
+            assert_eq!(indexed.scroll_to_index, reference.scroll_to_index);
+        }
+        indexed.reset_for_new_lyrics();
+        assert!(indexed.timeline.advance(0, false));
+    }
+
+    #[test]
+    fn paused_lyrics_sleep_after_layout_and_wake_on_seek_and_scroll() {
+        let lines = vec![LyricLineData {
+            text: "Line".into(),
+            start_ms: 0,
+            end_ms: 2000,
+            ..Default::default()
+        }];
+        let mut engine = LyricsEngine::new(LyricsEngineConfig::default());
+        engine.set_playing(false);
+        engine.set_viewport_info(800.0, 600.0);
+        assert!(engine.needs_paused_frame(0.0));
+        engine.set_current_time(0.0, &lines, true);
+        for _ in 0..240 {
+            engine.update(1.0 / 60.0);
+        }
+        assert!(!engine.needs_paused_frame(0.0));
+        let positions = engine.animation_buffers().positions_arc();
+        let highlighted = engine.buffered_lines();
+        engine.update(1.0 / 60.0);
+        assert!(Arc::ptr_eq(
+            &positions,
+            &engine.animation_buffers().positions_arc()
+        ));
+        assert!(engine.needs_paused_frame(500.0));
+        engine.handle_wheel(40.0);
+        assert!(engine.needs_paused_frame(0.0));
+        for _ in 0..240 {
+            engine.set_current_time(0.0, &lines, false);
+            engine.update(1.0 / 60.0);
+        }
+        assert!(!engine.needs_paused_frame(0.0));
+        assert!(engine.scroll_return_deadline().is_some());
+        assert!(Arc::ptr_eq(&highlighted, &engine.buffered_lines()));
+        engine.resume_auto_follow();
+        assert!(engine.scroll_return_deadline().is_none());
+        assert!(engine.needs_paused_frame(0.0));
+    }
 
     #[test]
     fn manual_browsing_ends_on_resume_timeout_and_new_lyrics() {

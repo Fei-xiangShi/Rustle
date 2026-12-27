@@ -108,9 +108,8 @@ impl ScrollPhysics {
         self.state
     }
 
-    /// 获取距上次交互的时间
-    pub fn time_since_interaction(&self) -> f32 {
-        self.last_interaction_time.elapsed().as_secs_f32()
+    pub(super) fn last_interaction(&self) -> Instant {
+        self.last_interaction_time
     }
 
     /// Clamp current manual scroll position to the latest bounds.

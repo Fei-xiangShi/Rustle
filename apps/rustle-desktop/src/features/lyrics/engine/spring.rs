@@ -259,11 +259,15 @@ impl Spring {
         self.get_v2 = Arc::new(|_| 0.0);
     }
 
+    pub(super) fn is_animating(&self) -> bool {
+        !self.resting || self.queue_params.is_some() || self.queue_position.is_some()
+    }
+
     /// 更新弹簧状态 - 每帧调用
     ///
     /// @param delta 距上次更新的时间（秒）
     pub fn update(&mut self, delta: Num) {
-        if self.resting && self.queue_params.is_none() && self.queue_position.is_none() {
+        if !self.is_animating() {
             return;
         }
         self.current_time += delta;
@@ -401,9 +405,11 @@ mod tests {
     fn settled_solver_sleeps_but_delayed_targets_and_velocity_wake_it() {
         let mut spring = Spring::new(10.0);
         let solver = spring.current_solver.clone();
+        assert!(!spring.is_animating());
         spring.update(0.1);
         assert!(Arc::ptr_eq(&solver, &spring.current_solver));
         spring.set_target_with_delay(50.0, 0.1);
+        assert!(spring.is_animating());
         spring.update(0.05);
         assert_eq!(spring.position(), 10.0);
         spring.update(0.05);

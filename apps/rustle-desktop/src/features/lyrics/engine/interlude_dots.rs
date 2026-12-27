@@ -94,8 +94,6 @@ pub struct InterludeDots {
     pub left: f32,
     /// Position Y
     pub top: f32,
-    /// Whether the dots are currently playing animation
-    pub playing: bool,
     /// Current interlude range (start_ms, end_ms)
     current_interlude: Option<InterludeRange>,
     /// Current time in milliseconds
@@ -121,7 +119,6 @@ impl InterludeDots {
         Self {
             left: 0.0,
             top: 0.0,
-            playing: true,
             current_interlude: None,
             current_time: 0.0,
             target_breathe_duration: 1500.0,
@@ -167,23 +164,9 @@ impl InterludeDots {
         self.current_time = time_ms;
     }
 
-    /// Pause animation
-    pub fn pause(&mut self) {
-        self.playing = false;
-    }
-
-    /// Resume animation
-    pub fn resume(&mut self) {
-        self.playing = true;
-    }
-
     /// Update animation state
     /// delta: time elapsed in seconds
     pub fn update(&mut self, delta: f32) {
-        if !self.playing {
-            return;
-        }
-
         // Convert delta to milliseconds
         self.current_time += delta * 1000.0;
 

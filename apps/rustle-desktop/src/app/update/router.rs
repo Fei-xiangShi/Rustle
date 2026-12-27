@@ -8,11 +8,15 @@ use crate::app::state::{App, DiscoverViewMode, NavigationEntry, Route, SearchTab
 use crate::ui::components::{LibraryItem, NavItem};
 
 impl App {
-    pub(super) fn sync_audio_analysis_state(&self) {
-        let enabled = matches!(self.ui.current_route, Route::AudioEngine)
+    pub(in crate::app) fn audio_visualization_active(&self) -> bool {
+        matches!(self.ui.current_route, Route::AudioEngine)
+            && self.playback_runtime().clock_running()
             && !self.core.is_window_hidden()
-            && !self.core.settings.display.power_saving_mode;
-        self.set_audio_analysis_enabled(enabled);
+            && !self.core.settings.display.power_saving_mode
+    }
+
+    pub(in crate::app) fn sync_audio_analysis_state(&self) {
+        self.set_audio_analysis_enabled(self.audio_visualization_active());
     }
 
     fn close_route_overlays(&mut self) {

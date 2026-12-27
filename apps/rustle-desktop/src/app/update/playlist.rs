@@ -349,10 +349,10 @@ impl App {
                 // actor samples its clock on its own maintenance deadline and the
                 // shared state extrapolates between samples, so frames read the
                 // snapshot without waking the audio thread.
-                let needs_frame_position = self.ui.lyrics.is_open
-                    || self.ui.lyrics.animation.is_animating()
-                    || matches!(self.ui.current_route, Route::AudioEngine)
-                    || !self.playback_is_playing();
+                let needs_frame_position = self.playback_runtime().clock_running()
+                    && (self.ui.lyrics.is_open
+                        || self.ui.lyrics.animation.is_animating()
+                        || matches!(self.ui.current_route, Route::AudioEngine));
                 if needs_frame_position {
                     self.refresh_playback_runtime();
                 }
@@ -361,8 +361,8 @@ impl App {
                 self.check_lyrics_page_close();
 
                 // Update lyrics animations if lyrics page is open
-                if self.ui.lyrics.is_open {
-                    let _ = self.update_lyrics_animations();
+                if self.lyrics_need_frame() {
+                    self.update_lyrics_animations();
                 }
 
                 // 清理已完成的淡出动画

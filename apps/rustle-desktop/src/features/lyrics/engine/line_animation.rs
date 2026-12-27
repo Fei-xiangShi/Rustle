@@ -425,6 +425,20 @@ impl LineAnimation {
         self.snap_mask_targets();
     }
 
+    fn has_transitions(&self) -> bool {
+        self.blur_transition_elapsed < AMLL_TRANSITION_DURATION
+            || self.opacity_transition_elapsed < AMLL_TRANSITION_DURATION
+            || self.bright_mask_transition_elapsed < mask_duration(self.target_bright_mask_alpha)
+            || self.dark_mask_transition_elapsed < mask_duration(self.target_dark_mask_alpha)
+    }
+
+    pub(super) fn is_animating(&self) -> bool {
+        self.pos_y.is_animating()
+            || self.scale.is_animating()
+            || self.bg_slide_y.is_animating()
+            || self.has_transitions()
+    }
+
     /// 更新弹簧和平滑过渡 - 每帧调用
     ///
     /// @param delta 距上次更新的时间（秒）
@@ -433,11 +447,7 @@ impl LineAnimation {
         self.scale.update(delta as f64);
         self.bg_slide_y.update(delta as f64);
 
-        if self.blur_transition_elapsed >= AMLL_TRANSITION_DURATION
-            && self.opacity_transition_elapsed >= AMLL_TRANSITION_DURATION
-            && self.bright_mask_transition_elapsed >= mask_duration(self.target_bright_mask_alpha)
-            && self.dark_mask_transition_elapsed >= mask_duration(self.target_dark_mask_alpha)
-        {
+        if !self.has_transitions() {
             return;
         }
         self.blur_transition_elapsed =

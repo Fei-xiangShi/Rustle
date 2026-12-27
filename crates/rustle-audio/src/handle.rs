@@ -522,6 +522,10 @@ impl AudioHandle {
         self.state.get_info()
     }
 
+    pub fn snapshot(&self) -> super::events::PlaybackSnapshot {
+        self.state.snapshot()
+    }
+
     /// Get display position
     ///
     /// Returns target position during pending seek, otherwise actual position.
@@ -532,7 +536,7 @@ impl AudioHandle {
 
     /// Check if player has no loaded audio
     pub fn is_empty(&self) -> bool {
-        self.state.current_path().is_none() && self.state.is_stopped()
+        !self.state.has_loaded_audio()
     }
 
     /// Get contiguous disk-cache progress for streaming playback.

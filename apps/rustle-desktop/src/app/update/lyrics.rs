@@ -1227,7 +1227,6 @@ impl App {
         self.ui.lyrics.shaped_content_width = 0.0;
         self.ui.lyrics.shaped_font_size = 0.0;
         self.ui.lyrics.pending_viewport_size = None;
-        self.ui.lyrics.current_line_idx = None;
         self.ui.lyrics.is_loading = true;
         self.ui.lyrics.load_error = None;
 
@@ -1252,7 +1251,6 @@ impl App {
         self.ui.lyrics.shaped_font_size = 0.0;
         self.ui.lyrics.is_loading = false;
         self.ui.lyrics.load_error = None;
-        self.ui.lyrics.current_line_idx = None;
 
         // Clear engine's cached data for re-layout, but keep the engine instance
         // (engine is pre-created at app startup to avoid FontSystem::new() delay)
@@ -1277,7 +1275,6 @@ impl App {
         self.ui.lyrics.shaped_font_size = 0.0;
         self.ui.lyrics.is_loading = false;
         self.ui.lyrics.load_error = Some(error.user_summary().to_owned());
-        self.ui.lyrics.current_line_idx = None;
 
         if let Some(engine_cell) = &self.ui.lyrics.engine {
             let mut engine = engine_cell.borrow_mut();
@@ -1400,8 +1397,41 @@ impl App {
         self.apply_lyrics_viewport_size(size)
     }
 
+    pub(in crate::app) fn lyrics_need_frame(&self) -> bool {
+        let lyrics = &self.ui.lyrics;
+        if !lyrics.is_open || self.core.settings.display.power_saving_mode {
+            return false;
+        }
+        self.playback_runtime().clock_running()
+            || lyrics.textured_bg_shader.is_transitioning()
+            || (!lyrics.lines.is_empty()
+                && lyrics
+                    .cached_engine_lines
+                    .as_ref()
+                    .is_some_and(|lines| !lines.is_empty())
+                && lyrics.engine.as_ref().is_some_and(|engine| {
+                    let engine = engine.borrow();
+                    engine.needs_paused_frame(self.lyrics_engine_time_ms())
+                        || engine
+                            .scroll_return_deadline()
+                            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+                }))
+    }
+
+    fn lyrics_engine_time_ms(&self) -> f64 {
+        let runtime = self.playback_runtime();
+        if runtime.has_loaded_audio && !runtime.info.duration.is_zero() {
+            runtime.display_position.as_secs_f64() * 1000.0
+        } else {
+            self.playback
+                .saved_state
+                .as_ref()
+                .map_or(0.0, |state| state.position_secs * 1000.0)
+        }
+    }
+
     /// Update lyrics line animations based on current playback position
-    pub fn update_lyrics_animations(&mut self) -> Task<Message> {
+    pub(in crate::app) fn update_lyrics_animations(&mut self) {
         let now = std::time::Instant::now();
         let delta_secs = if let Some(last) = self.ui.lyrics.last_update {
             let delta = now.duration_since(last).as_secs_f32();
@@ -1411,49 +1441,28 @@ impl App {
         };
         self.ui.lyrics.last_update = Some(now);
 
-        let power_saving = self.core.settings.display.power_saving_mode;
-
-        if !power_saving && let Some(start_time) = self.ui.lyrics.shader_start_time {
-            let elapsed_ms = now.duration_since(start_time).as_secs_f32() * 1000.0;
-            let shader_time = elapsed_ms / 10000.0;
-            self.ui.lyrics.bg_shader.set_time(elapsed_ms);
-            self.ui.lyrics.textured_bg_shader.set_time(shader_time);
-            self.ui
-                .lyrics
-                .textured_bg_shader
-                .update(delta_secs * 1000.0);
+        let running = self.playback_runtime().clock_running();
+        if running {
+            self.ui.lyrics.shader_elapsed_ms += f64::from(delta_secs) * 1000.0;
         }
+        let elapsed_ms = self.ui.lyrics.shader_elapsed_ms as f32;
+        self.ui.lyrics.bg_shader.set_time(elapsed_ms);
+        self.ui
+            .lyrics
+            .textured_bg_shader
+            .set_time(elapsed_ms / 10000.0);
+        self.ui
+            .lyrics
+            .textured_bg_shader
+            .update(delta_secs * 1000.0);
 
-        if self.ui.lyrics.lines.is_empty() {
-            return Task::none();
+        if !self.ui.lyrics.lines.is_empty() {
+            self.update_lyrics_engine(delta_secs, running);
         }
-
-        let runtime = self.playback_runtime();
-        let position_ms = if runtime.has_loaded_audio && runtime.info.duration.as_secs_f32() > 0.0 {
-            (runtime.display_position.as_secs_f32() * 1000.0) as u64
-        } else {
-            0
-        };
-
-        let new_current_line =
-            crate::ui::pages::find_current_line(&self.ui.lyrics.lines, position_ms);
-
-        if new_current_line != self.ui.lyrics.current_line_idx {
-            self.ui.lyrics.current_line_idx = new_current_line;
-        }
-
-        if !power_saving {
-            self.update_lyrics_engine(delta_secs);
-        }
-
-        Task::none()
     }
 
     /// Update lyrics engine with current state
-    fn update_lyrics_engine(&mut self, delta_secs: f32) {
-        // Engine is now pre-created at app startup, so just check if lines changed
-        let just_initialized = false;
-
+    fn update_lyrics_engine(&mut self, delta_secs: f32, running: bool) {
         let Some(engine_lines) = self.ui.lyrics.cached_engine_lines.clone() else {
             return;
         };
@@ -1462,38 +1471,18 @@ impl App {
 
         let viewport_height = self.ui.lyrics.viewport_height;
 
-        let runtime = self.playback_runtime();
-        let time_ms = if runtime.has_loaded_audio && runtime.info.duration.as_secs_f32() > 0.0 {
-            runtime.display_position.as_secs_f64() * 1000.0
-        } else {
-            self.playback
-                .saved_state
-                .as_ref()
-                .map(|s| s.position_secs * 1000.0)
-                .unwrap_or(0.0)
-        };
-
-        let is_playing = matches!(
-            self.playback_runtime().info.status,
-            crate::audio::PlaybackStatus::Playing
-        );
+        let time_ms = self.lyrics_engine_time_ms();
 
         if let Some(engine_cell) = &self.ui.lyrics.engine {
             let mut engine = engine_cell.borrow_mut();
-
-            engine.update(delta_secs);
 
             if !defer_layout_until_transition_finishes {
                 engine.set_viewport_info(viewport_height, self.ui.lyrics.viewport_width);
             }
 
-            if is_playing {
-                engine.resume();
-            } else {
-                engine.pause();
-            }
-
-            engine.set_current_time(time_ms, &engine_lines, just_initialized);
+            engine.set_playing(running);
+            engine.set_current_time(time_ms, &engine_lines, false);
+            engine.update(delta_secs);
         }
     }
 
@@ -1612,11 +1601,6 @@ impl App {
     /// Update background asynchronously (color extraction + texture)
     fn update_background_async(&mut self, song: &crate::database::DbSong) -> Task<Message> {
         let song_id = song.id;
-
-        // Reset shader time if needed
-        if self.ui.lyrics.shader_start_time.is_none() {
-            self.ui.lyrics.shader_start_time = Some(std::time::Instant::now());
-        }
 
         let Some(path) = self.resolved_song_cover_local_path(song) else {
             self.ui.lyrics.textured_bg_shader.clear_cover();

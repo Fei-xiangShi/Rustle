@@ -376,6 +376,7 @@ impl App {
             }
             Message::UpdatePowerSavingMode(enabled) => {
                 self.core.settings.display.power_saving_mode = *enabled;
+                self.ui.lyrics.last_update = None;
                 self.sync_audio_analysis_state();
                 tracing::info!("Power saving mode: {}", enabled);
 

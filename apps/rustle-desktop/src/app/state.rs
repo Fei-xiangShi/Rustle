@@ -1452,13 +1452,12 @@ impl Drop for CoreState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PlaybackRuntimeState {
     pub info: PlaybackInfo,
     pub display_position: Duration,
     pub cache_progress: Option<f32>,
     pub has_loaded_audio: bool,
-    pub analysis: AudioAnalysisData,
 }
 
 fn status_with_pause_intent(
@@ -1477,24 +1476,13 @@ fn status_with_pause_intent(
     }
 }
 
-impl Default for PlaybackRuntimeState {
-    fn default() -> Self {
-        Self {
-            info: PlaybackInfo::default(),
-            display_position: Duration::ZERO,
-            cache_progress: None,
-            has_loaded_audio: false,
-            analysis: AudioAnalysisData::new(),
-        }
-    }
-}
-
 impl PlaybackRuntimeState {
+    pub fn clock_running(&self) -> bool {
+        self.info.status == PlaybackStatus::Playing
+    }
+
     pub fn is_playing(&self) -> bool {
-        matches!(
-            self.info.status,
-            PlaybackStatus::Playing | PlaybackStatus::Buffering { .. }
-        )
+        self.clock_running() || self.is_buffering()
     }
 
     pub fn is_buffering(&self) -> bool {
@@ -1509,6 +1497,27 @@ impl PlaybackRuntimeState {
 #[cfg(test)]
 mod playback_intent_tests {
     use super::*;
+
+    #[test]
+    fn buffering_keeps_the_pause_control_but_freezes_the_visual_clock() {
+        let mut runtime = PlaybackRuntimeState::default();
+        for (status, active, running) in [
+            (PlaybackStatus::Stopped, false, false),
+            (PlaybackStatus::Playing, true, true),
+            (
+                PlaybackStatus::Buffering {
+                    position: Duration::ZERO,
+                },
+                true,
+                false,
+            ),
+            (PlaybackStatus::Paused, false, false),
+        ] {
+            runtime.info.status = status;
+            assert_eq!(runtime.is_playing(), active);
+            assert_eq!(runtime.clock_running(), running);
+        }
+    }
 
     #[test]
     fn pause_intent_overrides_playing_and_buffering_until_backend_confirms() {
@@ -1622,31 +1631,30 @@ impl App {
     }
 
     pub(crate) fn refresh_playback_runtime(&mut self) {
-        let analysis = self.core.audio_chain.analysis();
+        let was_running = self.playback.runtime.clock_running();
         let pause_requested =
             self.playback.machine.intent == super::playback_machine::TransportIntent::Pause;
 
         if let Some(audio) = self.audio_handle() {
-            let mut info = audio.get_info();
+            let snapshot = audio.snapshot();
+            let mut info = snapshot.info;
             info.status = status_with_pause_intent(info.status, pause_requested);
             self.playback.runtime = PlaybackRuntimeState {
                 info,
-                display_position: audio.display_position(),
-                cache_progress: audio.cache_progress(),
-                has_loaded_audio: !audio.is_empty(),
-                analysis,
+                display_position: snapshot.display_position,
+                cache_progress: snapshot.cache_progress,
+                has_loaded_audio: snapshot.has_loaded_audio,
             };
-            return;
+        } else {
+            let mut runtime = PlaybackRuntimeState::default();
+            if let Some(saved_state) = &self.playback.saved_state {
+                runtime.info.volume = saved_state.volume as f32;
+            }
+            self.playback.runtime = runtime;
         }
-
-        let mut runtime = PlaybackRuntimeState {
-            analysis,
-            ..PlaybackRuntimeState::default()
-        };
-        if let Some(saved_state) = &self.playback.saved_state {
-            runtime.info.volume = saved_state.volume as f32;
+        if was_running != self.playback.runtime.clock_running() {
+            self.sync_audio_analysis_state();
         }
-        self.playback.runtime = runtime;
     }
 
     pub(crate) fn playback_runtime(&self) -> &PlaybackRuntimeState {
@@ -1682,7 +1690,7 @@ impl App {
     }
 
     pub(crate) fn playback_analysis_data(&self) -> AudioAnalysisData {
-        self.playback.runtime.analysis.clone()
+        self.core.audio_chain.analysis()
     }
 
     pub(crate) fn play_audio_file(
@@ -1906,20 +1914,6 @@ impl App {
                 }
             }
         }
-    }
-
-    pub(crate) fn pause_audio_output_with_fade(
-        &self,
-        fade_out: bool,
-    ) -> crate::audio::PlaybackResult<()> {
-        self.require_audio_handle()?.pause_with_fade(fade_out)
-    }
-
-    pub(crate) fn resume_audio_output_with_fade(
-        &self,
-        fade_in: bool,
-    ) -> crate::audio::PlaybackResult<()> {
-        self.require_audio_handle()?.resume_with_fade(fade_in)
     }
 
     pub(crate) fn seek_audio_output(&mut self, position: Duration) {
@@ -2657,7 +2651,6 @@ impl UiState {
                 displayed_song_id: None,
                 pending_song_id: None,
                 lines: Vec::new(),
-                current_line_idx: None,
                 last_update: None,
                 bg_colors: crate::utils::DominantColors::dark_default(),
                 // Initialized directly as requested
@@ -2666,7 +2659,7 @@ impl UiState {
                 // Engine will be created lazily when FontSystem is ready
                 // This avoids blocking app startup with FontSystem::new()
                 engine: None,
-                shader_start_time: None,
+                shader_elapsed_ms: 0.0,
                 cached_engine_lines: None,
                 cached_shaped_lines: None,
                 // FontSystem will be created asynchronously
@@ -3328,7 +3321,6 @@ pub struct LyricsState {
     /// Song currently being loaded for display.
     pub pending_song_id: Option<i64>,
     pub lines: Vec<crate::application::lyrics::LyricLine>,
-    pub current_line_idx: Option<usize>,
     pub last_update: Option<Instant>,
 
     // Visuals & Shaders
@@ -3337,7 +3329,7 @@ pub struct LyricsState {
     pub textured_bg_shader: TexturedBackgroundProgram,
     /// 歌词引擎 (RefCell 用于 view() 中的内部可变性)
     pub engine: Option<std::cell::RefCell<crate::features::lyrics::engine::LyricsEngine>>,
-    pub shader_start_time: Option<Instant>,
+    pub shader_elapsed_ms: f64,
     /// Cached engine lines to avoid recreating every frame
     /// Using Arc for O(1) clone in view function (thread-safe for iced Primitive)
     pub cached_engine_lines:
