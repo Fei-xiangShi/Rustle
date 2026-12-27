@@ -274,12 +274,15 @@ impl AudioAnalysisData {
         let sample_rate = self.sample_rate();
         let decay = self.decay().powf(steps);
         let attack_keep = 0.3_f32.powf(steps.min(1.0));
-        if let Ok(spectrum) = samples_fft_to_spectrum(
-            &windowed,
-            sample_rate,
-            FrequencyLimit::Range(MIN_FREQ, MAX_FREQ.min(sample_rate as f32 / 2.0 - 1.0)),
-            Some(&divide_by_N_sqrt),
-        ) {
+        let upper_frequency = MAX_FREQ.min(sample_rate as f32 / 2.0 - 1.0);
+        if upper_frequency >= MIN_FREQ
+            && let Ok(spectrum) = samples_fft_to_spectrum(
+                &windowed,
+                sample_rate,
+                FrequencyLimit::range(MIN_FREQ, upper_frequency),
+                Some(&divide_by_N_sqrt),
+            )
+        {
             let freq_data = spectrum.data();
             let mut freq_idx = 0;
             for (bar_idx, bar) in reader.spectrum_db.iter_mut().enumerate() {
@@ -515,6 +518,18 @@ mod tests {
             peak.abs_diff(expected) <= 2,
             "peak bar {peak}, expected ~{expected}"
         );
+    }
+
+    #[test]
+    fn spectrum_stays_silent_when_sample_rate_is_below_analysis_range() {
+        let analysis = AudioAnalysisData::new();
+        analysis.set_enabled(true);
+        let mut source = sine(FFT_SIZE as u64);
+        source.sample_rate = 32;
+        source.frequency = 4.0;
+        AnalyzingSource::new(source, analysis.clone()).for_each(drop);
+        assert!(analysis.left_rms() > 0.0);
+        assert!(analysis.spectrum_db().iter().all(|db| *db == -60.0));
     }
 
     #[test]

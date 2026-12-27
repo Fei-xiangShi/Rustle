@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
-rodio = { version = "0.22.2", features = ["symphonia-all"] }
+rodio = { version = "0.23.0", features = ["symphonia-all"] }
 rustle-domain.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

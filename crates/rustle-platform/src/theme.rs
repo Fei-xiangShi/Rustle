@@ -3,6 +3,43 @@
 //! Provides font weights and other theme values that vary by platform.
 
 use cosmic_text::{FontSystem, fontdb::Database};
+
+#[cfg(not(target_os = "linux"))]
+pub use iced::system::theme_changes as system_theme_changes;
+
+#[cfg(target_os = "linux")]
+pub fn system_theme_changes() -> iced::Subscription<iced::theme::Mode> {
+    use ashpd::desktop::settings::{ColorScheme, Settings};
+    use iced::{futures::StreamExt, theme::Mode};
+
+    fn mode(scheme: ColorScheme) -> Mode {
+        match scheme {
+            ColorScheme::PreferDark => Mode::Dark,
+            ColorScheme::PreferLight => Mode::Light,
+            ColorScheme::NoPreference => Mode::None,
+        }
+    }
+
+    iced::Subscription::run(|| {
+        async_stream::stream! {
+            let Ok(settings) = Settings::new().await else {
+                tracing::debug!("Desktop settings portal unavailable");
+                return;
+            };
+            let changes = settings.receive_color_scheme_changed().await;
+            if let Ok(scheme) = settings.color_scheme().await {
+                yield mode(scheme);
+            }
+            if let Ok(changes) = changes {
+                let mut changes = std::pin::pin!(changes);
+                while let Some(scheme) = changes.next().await {
+                    yield mode(scheme);
+                }
+            }
+        }
+    })
+}
+
 /// Configures the global `iced` font database so generic sans-serif text
 /// resolves to the intended platform UI family.
 pub fn configure_iced_font_system() {

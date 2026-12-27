@@ -10,6 +10,7 @@ use super::{
 };
 use rustle_domain::playback::PlayMode;
 use std::cell::RefCell;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tray_icon::{
     TrayIcon, TrayIconBuilder,
@@ -45,8 +46,7 @@ pub fn start_macos_tray(
         .with_menu_on_left_click(true)
         .with_menu_on_right_click(true)
         .with_tooltip(&presentation.tooltip)
-        .with_icon(icon)
-        .with_icon_as_template(true)
+        .with_icon_templated(icon)
         .build()
         .tray_context("create macOS status item")?;
 
@@ -153,7 +153,7 @@ struct MenuItems {
 }
 
 fn install_menu_handler(command_tx: mpsc::Sender<TrayCommand>) {
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let command = match event.id.0.as_str() {
             PLAY_PAUSE_ID => Some(TrayCommand::PlayPause),
             PREV_TRACK_ID => Some(TrayCommand::PrevTrack),
@@ -178,7 +178,7 @@ fn install_menu_handler(command_tx: mpsc::Sender<TrayCommand>) {
                 }
             }
         }
-    }));
+    })));
 }
 
 fn build_menu(presentation: &TrayPresentation) -> Result<(Menu, MenuItems), TrayError> {

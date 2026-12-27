@@ -220,7 +220,7 @@ pub fn is_available() -> bool {
     {
         TRAY_HANDLE
             .get()
-            .is_some_and(|handle| !handle.handle.is_closed())
+            .is_some_and(|handle| !handle.handle.is_stopped())
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]

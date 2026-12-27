@@ -66,7 +66,7 @@ impl KsniTray for LinuxTray {
         create_menu(&self.presentation, &self.tx)
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         let _ = self
             .tx
             .try_send(TrayCommand::Window(TrayWindowCommand::PrimaryActivation));
@@ -183,7 +183,7 @@ fn create_menu(
         StandardItem {
             label: presentation.play_pause.to_string(),
             icon_name: play_icon.to_string(),
-            activate: Box::new(|tray: &mut LinuxTray| {
+            activate: Box::new(|tray: &mut LinuxTray, _token| {
                 let _ = tray.tx.try_send(TrayCommand::PlayPause);
             }),
             ..Default::default()
@@ -192,7 +192,7 @@ fn create_menu(
         StandardItem {
             label: presentation.previous.to_string(),
             icon_name: "media-skip-backward-symbolic".to_string(),
-            activate: Box::new(|tray: &mut LinuxTray| {
+            activate: Box::new(|tray: &mut LinuxTray, _token| {
                 let _ = tray.tx.try_send(TrayCommand::PrevTrack);
             }),
             ..Default::default()
@@ -201,7 +201,7 @@ fn create_menu(
         StandardItem {
             label: presentation.next.to_string(),
             icon_name: "media-skip-forward-symbolic".to_string(),
-            activate: Box::new(|tray: &mut LinuxTray| {
+            activate: Box::new(|tray: &mut LinuxTray, _token| {
                 let _ = tray.tx.try_send(TrayCommand::NextTrack);
             }),
             ..Default::default()
@@ -217,7 +217,7 @@ fn create_menu(
             StandardItem {
                 label: fav_label.to_string(),
                 icon_name: fav_icon.to_string(),
-                activate: Box::new(|tray: &mut LinuxTray| {
+                activate: Box::new(|tray: &mut LinuxTray, _token| {
                     let _ = tray.tx.try_send(TrayCommand::ToggleFavorite);
                 }),
                 ..Default::default()
@@ -234,13 +234,13 @@ fn create_menu(
         },
         MenuItem::Separator,
         // Play mode submenu
-        SubMenu {
+        Submenu {
             label: presentation.play_mode_label.to_string(),
             icon_name: "media-playlist-consecutive-symbolic".to_string(),
             submenu: vec![
                 RadioGroup {
                     selected: play_mode_index,
-                    select: Box::new(|tray: &mut LinuxTray, index| {
+                    select: Box::new(|tray: &mut LinuxTray, index, _token| {
                         let mode = match index {
                             0 => PlayMode::Sequential,
                             1 => PlayMode::LoopAll,
@@ -283,7 +283,7 @@ fn create_menu(
         StandardItem {
             label: presentation.toggle_window.to_string(),
             icon_name: "view-restore-symbolic".to_string(),
-            activate: Box::new(|tray: &mut LinuxTray| {
+            activate: Box::new(|tray: &mut LinuxTray, _token| {
                 let _ = tray
                     .tx
                     .try_send(TrayCommand::Window(TrayWindowCommand::Toggle));
@@ -296,7 +296,7 @@ fn create_menu(
         StandardItem {
             label: presentation.quit.to_string(),
             icon_name: "application-exit-symbolic".to_string(),
-            activate: Box::new(|tray: &mut LinuxTray| {
+            activate: Box::new(|tray: &mut LinuxTray, _token| {
                 let _ = tray.tx.try_send(TrayCommand::Quit);
             }),
             ..Default::default()

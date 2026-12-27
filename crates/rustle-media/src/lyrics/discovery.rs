@@ -275,9 +275,11 @@ fn extract_embedded_lyrics(audio_path: &Path) -> Vec<String> {
                             candidates.push(text.content.to_string())
                         }
                         Frame::Binary(binary) if frame.id_str() == "SYLT" => {
-                            if let Ok(sync) =
-                                SynchronizedTextFrame::parse(&binary.data, binary.flags())
-                                && sync.timestamp_format == TimestampFormat::MS
+                            if let Ok(sync) = SynchronizedTextFrame::parse(
+                                &binary.data,
+                                lofty::config::ParsingMode::BestAttempt,
+                                binary.flags(),
+                            ) && sync.timestamp_format == TimestampFormat::MS
                                 && sync.content_type == SyncTextContentType::Lyrics
                             {
                                 let mut text = String::new();

@@ -13,15 +13,15 @@ publish = false
 workspace = true
 
 [dependencies]
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
-rodio = { version = "0.22.2", features = ["symphonia-all"] }
+rodio = { version = "0.23.0", features = ["symphonia-all"] }
 rustle-application.workspace = true
 rustle-decode.workspace = true
 rustle-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-spectrum-analyzer = "1.8.0"
+spectrum-analyzer = "2.0.0"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tracing.workspace = true
 
@@ -35,10 +35,10 @@ objc2-core-audio = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Threading",
 ] }
-windows-core = "0.62.2"
+windows-core = "0.101.0"

@@ -153,6 +153,7 @@ pub fn start(
                     MediaControlEvent::Raise => Some(MediaCommand::Raise),
                     MediaControlEvent::Quit => Some(MediaCommand::Quit),
                     MediaControlEvent::OpenUri(uri) => Some(MediaCommand::OpenUri(uri)),
+                    _ => None,
                 };
 
                 if let Some(cmd) = cmd {

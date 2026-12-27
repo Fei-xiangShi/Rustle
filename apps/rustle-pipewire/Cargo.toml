@@ -10,4 +10,4 @@ publish = false
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-pipewire = { version = "0.10.0", features = ["v0_3_53"] }
+pipewire = { version = "0.10.1", features = ["v0_3_53"] }

@@ -127,7 +127,7 @@ pub fn hotkey_for_binding(binding: &KeyBinding) -> Option<HotKey> {
         modifiers |= Modifiers::CONTROL;
     }
     if binding.modifiers.cmd {
-        modifiers |= Modifiers::SUPER;
+        modifiers |= Modifiers::META;
     }
     if binding.modifiers.alt {
         modifiers |= Modifiers::ALT;
@@ -460,7 +460,7 @@ mod tests {
 
         let hotkey = hotkey_for_binding(&binding).unwrap();
         assert_eq!(hotkey.key, Code::Space);
-        assert!(hotkey.mods.contains(Modifiers::SUPER));
+        assert!(hotkey.mods.contains(Modifiers::META));
         assert!(hotkey.mods.contains(Modifiers::SHIFT));
         assert!(!hotkey.mods.contains(Modifiers::CONTROL));
 

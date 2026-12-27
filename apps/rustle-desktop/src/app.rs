@@ -151,6 +151,7 @@ impl App {
 
         let init_task = Task::batch([
             update::release::daily_check(),
+            #[cfg(not(target_os = "linux"))]
             iced::system::theme().map(Message::SystemThemeChanged),
             Task::perform(cleanup, |_| Message::Noop),
             open_window_and_init_services,
@@ -364,7 +365,7 @@ impl App {
 
         // Batch all subscriptions
         iced::Subscription::batch([
-            iced::system::theme_changes().map(Message::SystemThemeChanged),
+            crate::platform::theme::system_theme_changes().map(Message::SystemThemeChanged),
             // Maintenance outlives playback/download events and retries entries
             // once their ten-minute grace expires, including while hidden.
             iced::time::every(Duration::from_secs(60)).map(|_| Message::EnforceCacheLimit),

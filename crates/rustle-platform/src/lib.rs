@@ -89,25 +89,28 @@ pub fn open_in_file_manager(path: &std::path::Path) -> Result<(), PlatformError>
 mod linux_file_manager {
     use std::{io, path::Path, process::Command, time::Duration};
 
-    fn show_item(uri: &str) -> zbus::Result<()> {
+    async fn show_item(uri: &str) -> zbus::Result<()> {
         const INTERFACE: &str = "org.freedesktop.FileManager1";
-        let connection = zbus::blocking::connection::Builder::session()?
+        let connection = zbus::connection::Builder::session()
             .method_timeout(Duration::from_secs(5))
-            .build()?;
-        connection.call_method(
-            Some(INTERFACE),
-            "/org/freedesktop/FileManager1",
-            Some(INTERFACE),
-            "ShowItems",
-            &(vec![uri], ""),
-        )?;
+            .build()
+            .await?;
+        connection
+            .call_method(
+                Some(INTERFACE),
+                "/org/freedesktop/FileManager1",
+                Some(INTERFACE),
+                "ShowItems",
+                &(vec![uri], ""),
+            )
+            .await?;
         Ok(())
     }
 
     pub(super) fn reveal(path: &Path) -> io::Result<()> {
         let path = std::path::absolute(path)?;
         if let Ok(uri) = url::Url::from_file_path(&path) {
-            match show_item(uri.as_str()) {
+            match zbus::block_on(show_item(uri.as_str())) {
                 Ok(()) => return Ok(()),
                 Err(error) => tracing::debug!(%error, "ShowItems failed, trying xdg-open"),
             }

@@ -15,9 +15,9 @@ workspace = true
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
-iced = { version = "=0.15.0-dev", features = ["advanced", "canvas", "image", "svg"] }
+iced = { workspace = true, features = ["canvas", "image", "svg"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-rand = "0.10.2"
+rand = "0.10.5"
 tracing.workspace = true
 
 [dev-dependencies]

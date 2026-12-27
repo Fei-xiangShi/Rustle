@@ -135,7 +135,7 @@ fn open_output_inner(
     let sample_rate = rodio::SampleRate::new(config.sample_rate()).ok_or_else(|| {
         PlaybackError::DeviceUnavailable("output device reported a zero sample rate".to_string())
     })?;
-    let callback = move |error: rodio::cpal::StreamError| {
+    let callback = move |error: rodio::CpalError| {
         on_failure(PlaybackError::DeviceUnavailable(error.to_string()));
     };
     let stream = DeviceSinkBuilder::from_device(device)
