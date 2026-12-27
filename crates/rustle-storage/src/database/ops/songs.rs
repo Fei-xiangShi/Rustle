@@ -4,7 +4,52 @@ use crate::database::StorageResult as Result;
 use sqlx::{Pool, Sqlite};
 
 use super::current_timestamp;
-use crate::database::{DbSong, NewSong};
+use crate::database::{DbSong, LocalSongState, NewSong};
+
+pub async fn local_song_states(pool: &Pool<Sqlite>, queued: bool) -> Result<Vec<LocalSongState>> {
+    let query = if queued {
+        "SELECT id, file_path, last_modified, is_missing FROM songs WHERE id IN (SELECT song_id FROM queue) AND file_path NOT GLOB 'ncm://*'"
+    } else {
+        "SELECT id, file_path, last_modified, is_missing FROM songs WHERE id NOT IN (SELECT song_id FROM queue WHERE song_id IS NOT NULL) AND file_path NOT GLOB 'ncm://*'"
+    };
+    Ok(sqlx::query_as(query).fetch_all(pool).await?)
+}
+
+pub async fn flip_changed_availability(
+    pool: &Pool<Sqlite>,
+    changes: &[LocalSongState],
+) -> Result<u64> {
+    const BATCH: usize = 200;
+    if changes.is_empty() {
+        return Ok(0);
+    }
+    let mut transaction = pool.begin().await?;
+    let mut changed = 0;
+    let now = current_timestamp();
+    for batch in changes.chunks(BATCH) {
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "UPDATE songs SET is_missing = NOT is_missing, last_modified = ",
+        );
+        query
+            .push_bind(now)
+            .push(" WHERE (id, file_path, last_modified, is_missing) IN (");
+        query.push_values(batch, |mut row, song| {
+            row.push_bind(song.id)
+                .push_bind(&song.file_path)
+                .push_bind(song.last_modified)
+                .push_bind(song.is_missing);
+        });
+        query.push(")");
+        changed += query
+            .build()
+            .persistent(batch.len() == BATCH)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+    }
+    transaction.commit().await?;
+    Ok(changed)
+}
 
 /// Upsert a local song by storage path while preserving the existing row id.
 /// A scan without gain analysis preserves cached gain only when the non-null

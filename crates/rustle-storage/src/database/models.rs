@@ -4,6 +4,14 @@
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+#[derive(Debug, FromRow)]
+pub struct LocalSongState {
+    pub id: i64,
+    pub file_path: String,
+    pub last_modified: i64,
+    pub is_missing: bool,
+}
+
 /// Borrowed input for recording a completed download.
 #[derive(Debug, Clone, Copy)]
 pub struct NewDownload<'a> {
@@ -89,6 +97,9 @@ pub struct DbPlaylist {
 /// Playback state for resuming
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct DbPlaybackState {
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub queue_matches_storage: bool,
     /// Always id=1, singleton row
     pub id: i64,
     /// Currently playing song id

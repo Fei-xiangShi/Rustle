@@ -49,6 +49,14 @@ impl Database {
         ops::get_all_songs(&self.pool).await
     }
 
+    pub async fn local_song_states(&self, queued: bool) -> Result<Vec<LocalSongState>> {
+        ops::local_song_states(&self.pool, queued).await
+    }
+
+    pub async fn flip_changed_availability(&self, changes: &[LocalSongState]) -> Result<u64> {
+        ops::flip_changed_availability(&self.pool, changes).await
+    }
+
     pub async fn get_all_songs_including_missing(&self) -> Result<Vec<DbSong>> {
         ops::get_all_songs_including_missing(&self.pool).await
     }
@@ -123,6 +131,28 @@ impl Database {
 
     pub async fn get_all_playlists(&self) -> Result<Vec<DbPlaylist>> {
         ops::get_all_playlists(&self.pool).await
+    }
+
+    pub async fn playlist_cover_candidates(&self, ids: &[i64]) -> Result<Vec<(i64, String)>> {
+        let mut candidates = Vec::new();
+        for batch in ids.chunks(500) {
+            let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+                "SELECT ps.playlist_id, s.file_path FROM playlist_songs ps JOIN songs s ON s.id = ps.song_id WHERE s.is_missing = 0 AND ps.playlist_id IN (",
+            );
+            let mut values = query.separated(", ");
+            for id in batch {
+                values.push_bind(*id);
+            }
+            query.push(") ORDER BY ps.playlist_id, ps.position");
+            candidates.extend(
+                query
+                    .build_query_as::<(i64, String)>()
+                    .persistent(false)
+                    .fetch_all(&self.pool)
+                    .await?,
+            );
+        }
+        Ok(candidates)
     }
 
     pub async fn get_playlist(&self, id: i64) -> Result<Option<DbPlaylist>> {
@@ -254,7 +284,29 @@ impl Database {
     }
 
     pub async fn get_queue(&self) -> Result<Vec<DbSong>> {
-        ops::get_queue(&self.pool).await
+        let mut conn = self.pool.acquire().await?;
+        ops::get_queue(&mut conn, None).await
+    }
+
+    pub async fn restore_playback(&self) -> Result<(DbPlaybackState, Vec<DbSong>)> {
+        let mut tx = self.pool.begin().await?;
+        let mut state =
+            sqlx::query_as::<_, DbPlaybackState>("SELECT * FROM playback_state WHERE id = 1")
+                .fetch_one(&mut *tx)
+                .await?;
+        let songs = ops::get_queue(&mut tx, Some(&mut state)).await?;
+        tx.commit().await?;
+        if (state.queue_position < 0 && state.playback_origin.is_some())
+            || std::time::Duration::try_from_secs_f64(state.position_secs).is_err()
+        {
+            state.position_secs = 0.0;
+        }
+        state.volume = if state.volume.is_finite() {
+            state.volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Ok((state, songs))
     }
 
     pub async fn remove_from_queue(&self, position: i64) -> Result<()> {
@@ -336,6 +388,119 @@ impl Database {
 #[cfg(test)]
 mod playback_snapshot_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn availability_batches_skip_cloud_and_stale_rows_and_roll_back_on_error() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrations::initialize(pool.clone(), PathBuf::from(":memory:"))
+            .await
+            .unwrap();
+        sqlx::query("WITH RECURSIVE ids(num) AS (VALUES(1) UNION ALL SELECT num+1 FROM ids WHERE num<205) INSERT INTO songs (id,file_path,title,last_modified,created_at,is_missing) SELECT num,'local/'||num,'song',1,1,num%2 FROM ids").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO songs (file_path,title,last_modified,created_at) VALUES ('ncm://42','cloud',1,1)").execute(&pool).await.unwrap();
+        let db = Database { pool };
+        let mut states = db.local_song_states(false).await.unwrap();
+        states.sort_by_key(|song| song.id);
+        assert_eq!(states.len(), 205);
+        sqlx::query("UPDATE songs SET last_modified=2 WHERE id=1")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE songs SET file_path='renamed' WHERE id=2")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER fail_last BEFORE UPDATE ON songs WHEN OLD.id=205 BEGIN SELECT RAISE(ABORT,'write failed'); END").execute(&db.pool).await.unwrap();
+        assert!(db.flip_changed_availability(&states).await.is_err());
+        sqlx::query("DROP TRIGGER fail_last")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(db.flip_changed_availability(&states).await.unwrap(), 203);
+        assert_eq!(db.flip_changed_availability(&states).await.unwrap(), 0);
+        for song in db.local_song_states(false).await.unwrap() {
+            assert_eq!(song.is_missing, (song.id % 2 == 1) ^ (song.id > 2));
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_maps_original_positions_across_missing_songs_and_batch_boundaries() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrations::initialize(pool.clone(), PathBuf::from(":memory:"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO songs (file_path, title, last_modified, created_at, is_missing) VALUES ('a', 'A', 1, 1, 1), ('ncm://42', 'B', 1, 1, 0), ('c', 'C', 1, 1, 0)")
+            .execute(&pool).await.unwrap();
+        let db = Database { pool };
+        let mut ids = vec![1; 249];
+        ids.extend([2, 2, 3]);
+        let mut tx = db.pool.begin().await.unwrap();
+        ops::set_queue_tx(&mut tx, &ids, None).await.unwrap();
+        let origins = serde_json::to_string(&(0..ids.len()).collect::<Vec<_>>()).unwrap();
+        sqlx::query("UPDATE playback_state SET current_song_id=2, queue_position=250, queue_origins=?, playback_origin='250', position_secs=73")
+            .bind(origins).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let queued = db.local_song_states(true).await.unwrap();
+        assert_eq!(queued.len(), 2);
+        assert!(queued.iter().any(|song| song.id == 1 && song.is_missing));
+        assert!(db.local_song_states(false).await.unwrap().is_empty());
+        let (state, songs) = db.restore_playback().await.unwrap();
+        assert!(!state.queue_matches_storage);
+        assert_eq!(
+            songs.iter().map(|song| song.id).collect::<Vec<_>>(),
+            [-42, -42, 3]
+        );
+        assert_eq!(state.queue_position, 1);
+        assert_eq!(state.queue_origins.as_deref(), Some("[249,250,251]"));
+        assert_eq!(state.position_secs, 73.0);
+        for invalid in [-1.0, f64::MAX, f64::INFINITY] {
+            sqlx::query("UPDATE playback_state SET position_secs=?, volume=2")
+                .bind(invalid)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            let (state, _) = db.restore_playback().await.unwrap();
+            assert_eq!(state.position_secs, 0.0);
+            assert_eq!(state.volume, 1.0);
+        }
+        sqlx::query("UPDATE playback_state SET position_secs=73")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE songs SET is_missing=1 WHERE id=2")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (state, songs) = db.restore_playback().await.unwrap();
+        assert_eq!(state.queue_position, -1);
+        assert_eq!(state.position_secs, 0.0);
+        assert_eq!(songs.len(), 1);
+        assert_eq!(state.queue_origins.as_deref(), Some("[251]"));
+        sqlx::query("UPDATE songs SET is_missing = (id = 3)")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (state, songs) = db.restore_playback().await.unwrap();
+        assert_eq!(songs.len(), 251);
+        assert!(!state.queue_matches_storage);
+        sqlx::query("UPDATE songs SET is_missing = 0")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(db.restore_playback().await.unwrap().0.queue_matches_storage);
+        sqlx::query("UPDATE queue SET position=400 WHERE position=251")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(!db.restore_playback().await.unwrap().0.queue_matches_storage);
+    }
 
     #[tokio::test]
     async fn playback_snapshot_preserves_duplicate_origins_and_rolls_back_on_failure() {

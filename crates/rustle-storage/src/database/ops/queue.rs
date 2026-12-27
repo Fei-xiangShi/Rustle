@@ -1,9 +1,9 @@
 //! Queue operations
 
 use crate::database::StorageResult as Result;
-use sqlx::{Pool, Sqlite, SqliteConnection};
+use sqlx::{Pool, QueryBuilder, Sqlite, SqliteConnection};
 
-use crate::database::DbSong;
+use crate::database::{DbPlaybackState, DbSong};
 
 /// Clear the current queue
 pub async fn clear_queue(pool: &Pool<Sqlite>) -> Result<()> {
@@ -25,11 +25,19 @@ pub async fn set_queue_tx(
 ) -> Result<()> {
     clear_queue_tx(conn).await?;
 
-    for (position, song_id) in song_ids.iter().enumerate() {
-        sqlx::query("INSERT INTO queue (song_id, position, source_playlist_id) VALUES (?, ?, ?)")
-            .bind(song_id)
-            .bind(position as i64)
-            .bind(source_playlist_id)
+    const BATCH: usize = 250;
+    for (batch, ids) in song_ids.chunks(BATCH).enumerate() {
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "INSERT INTO queue (song_id, position, source_playlist_id) ",
+        );
+        query.push_values(ids.iter().enumerate(), |mut row, (index, id)| {
+            row.push_bind(*id)
+                .push_bind((batch * BATCH + index) as i64)
+                .push_bind(source_playlist_id);
+        });
+        query
+            .build()
+            .persistent(ids.len() == BATCH)
             .execute(&mut *conn)
             .await?;
     }
@@ -37,30 +45,68 @@ pub async fn set_queue_tx(
     Ok(())
 }
 
-/// Get current queue
-/// For NCM songs (file_path starts with "ncm://"), the ID is converted to negative
-pub async fn get_queue(pool: &Pool<Sqlite>) -> Result<Vec<DbSong>> {
-    let mut songs = sqlx::query_as::<_, DbSong>(
+#[derive(sqlx::FromRow)]
+struct QueueRow {
+    position: i64,
+    stored_count: i64,
+    #[sqlx(flatten)]
+    song: DbSong,
+}
+
+pub async fn get_queue(
+    conn: &mut SqliteConnection,
+    state: Option<&mut DbPlaybackState>,
+) -> Result<Vec<DbSong>> {
+    let rows = sqlx::query_as::<_, QueueRow>(
         r#"
-        SELECT s.* FROM songs s
+        SELECT q.position, (SELECT COUNT(*) FROM queue) AS stored_count, s.* FROM songs s
         INNER JOIN queue q ON s.id = q.song_id
         WHERE s.is_missing = 0
         ORDER BY q.position
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
 
-    // Convert NCM song IDs to negative for consistency with the app
-    for song in &mut songs {
-        if song.file_path.starts_with("ncm://")
-            && let Ok(ncm_id) = song.file_path.trim_start_matches("ncm://").parse::<i64>()
+    if let Some(state) = state {
+        state.queue_matches_storage = rows
+            .first()
+            .is_some_and(|row| row.stored_count == rows.len() as i64)
+            && rows
+                .iter()
+                .enumerate()
+                .all(|(index, row)| row.position == index as i64);
+        let index = rows.iter().position(|row| {
+            row.position == state.queue_position
+                && state.current_song_id.is_none_or(|id| row.song.id == id)
+        });
+        state.queue_position = index.map_or(-1, |index| index as i64);
+        if !state.queue_matches_storage
+            && let Some(encoded) = state.queue_origins.as_deref()
+            && let Ok(origins) = serde_json::from_str::<Vec<serde_json::Value>>(encoded)
         {
-            song.id = -ncm_id;
+            let visible = rows
+                .iter()
+                .map(|row| origins.get(row.position as usize))
+                .collect::<Option<Vec<_>>>();
+            state.queue_origins = visible.and_then(|values| serde_json::to_string(&values).ok());
         }
     }
-
-    Ok(songs)
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut song = row.song;
+            if let Some(id) = song
+                .file_path
+                .strip_prefix("ncm://")
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            {
+                song.id = -id;
+            }
+            song
+        })
+        .collect())
 }
 
 /// Remove song from queue by position

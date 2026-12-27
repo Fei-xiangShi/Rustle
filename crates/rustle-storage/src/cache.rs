@@ -717,18 +717,22 @@ impl ClearResult {
 /// This should be called at application startup to remove any temp files
 /// left behind from interrupted downloads.
 pub fn cleanup_temp_files(download_dir: Option<&Path>) -> ClearResult {
+    cleanup_temp_files_before(download_dir, SystemTime::now())
+}
+
+pub fn cleanup_temp_files_before(download_dir: Option<&Path>, cutoff: SystemTime) -> ClearResult {
     let mut result = ClearResult::default();
 
     // Clean cache directories
     for dir in cache_directories() {
-        cleanup_temp_files_in_dir(&dir, false, &mut result);
+        cleanup_temp_files_in_dir(&dir, false, cutoff, &mut result);
     }
-    cleanup_temp_files_in_dir(&cache_dir(), false, &mut result);
+    cleanup_temp_files_in_dir(&cache_dir(), false, cutoff, &mut result);
 
     // The download directory is user-visible, so only remove temp files that
     // were created by `unique_temp_path`, never arbitrary user `.tmp` files.
     if let Some(download_dir) = download_dir {
-        cleanup_temp_files_in_dir(download_dir, true, &mut result);
+        cleanup_temp_files_in_dir(download_dir, true, cutoff, &mut result);
     }
 
     if result.files_deleted > 0 {
@@ -760,7 +764,12 @@ fn is_app_temp_file_name(name: &str) -> bool {
         && parts.next().is_some_and(|value| !value.is_empty())
 }
 
-fn cleanup_temp_files_in_dir(dir: &Path, app_temp_only: bool, result: &mut ClearResult) {
+fn cleanup_temp_files_in_dir(
+    dir: &Path,
+    app_temp_only: bool,
+    cutoff: SystemTime,
+    result: &mut ClearResult,
+) {
     if !dir.exists() {
         return;
     }
@@ -773,13 +782,9 @@ fn cleanup_temp_files_in_dir(dir: &Path, app_temp_only: bool, result: &mut Clear
         }
     };
 
+    let root = !app_temp_only && dir == cache_dir();
     for entry in read_dir.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        // Check if it's a .tmp file
         let is_tmp = if app_temp_only {
             path.file_name()
                 .and_then(|value| value.to_str())
@@ -787,13 +792,19 @@ fn cleanup_temp_files_in_dir(dir: &Path, app_temp_only: bool, result: &mut Clear
         } else {
             path.extension().map(|e| e == "tmp").unwrap_or(false)
         };
-        let is_qr = dir == cache_dir()
+        let is_qr = root
             && path
                 .file_name()
                 .and_then(|value| value.to_str())
                 .is_some_and(|name| name.starts_with("qrimage_") && name.ends_with(".png"));
         if is_tmp || is_qr {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() || !metadata.modified().is_ok_and(|time| time < cutoff) {
+                continue;
+            }
+            let size = metadata.len();
             match fs::remove_file(&path) {
                 Ok(_) => {
                     info!("Cleaned up orphan temp file: {:?} ({} bytes)", path, size);
@@ -850,7 +861,14 @@ mod tests {
         fs::write(&user_file, b"user content").unwrap();
         fs::write(&app_file, b"incomplete").unwrap();
         let mut result = ClearResult::default();
-        cleanup_temp_files_in_dir(&root, true, &mut result);
+        cleanup_temp_files_in_dir(&root, true, UNIX_EPOCH, &mut result);
+        assert!(app_file.exists());
+        cleanup_temp_files_in_dir(
+            &root,
+            true,
+            SystemTime::now() + Duration::from_secs(2),
+            &mut result,
+        );
         assert_eq!(result.files_deleted, 1);
         assert_eq!(fs::read(&user_file).unwrap(), b"user content");
         assert!(!app_file.exists());
