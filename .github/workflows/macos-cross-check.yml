@@ -1,0 +1,52 @@
+name: Experimental macOS cross-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      accept_apple_sdk_license:
+        description: I have accepted the Apple Xcode and SDKs Agreement for this build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build:
+    if: inputs.accept_apple_sdk_license
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+            deployment: '11.0'
+          - target: x86_64-apple-darwin
+            arch: x86_64
+            deployment: '10.13'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          accept-apple-sdk-license: ${{ inputs.accept_apple_sdk_license }}
+          deployment-target: ${{ matrix.deployment }}
+
+      - name: Build Rustle from source without a restored cache
+        run: |
+          cargo build --locked --release --package rustle --bin rustle --target ${{ matrix.target }}
+          echo '${{ matrix.arch }} release build: '"${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Mach-O architecture and dependencies
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          path: target/${{ matrix.target }}/release/rustle
+          arches: ${{ matrix.arch }}
+          check-linkage: 'true'
