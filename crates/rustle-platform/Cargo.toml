@@ -31,6 +31,7 @@ url = "2.5.8"
 ksni = { version = "0.3.6", default-features = false, features = ["tokio"] }
 mpris-server = "0.10.0"
 x11rb = "0.14.0"
+zbus = { version = "5.19", default-features = false, features = ["tokio", "blocking-api"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

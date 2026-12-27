@@ -32,7 +32,6 @@ pub fn init() {
     window::initialize_process();
 }
 
-/// Open the parent directory of the given file path in the system file manager.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
     #[error("failed to open the path in the system file manager")]
@@ -60,15 +59,11 @@ impl From<PlatformError> for rustle_application::error::AppError {
     }
 }
 
+/// Reveal the file in the system file manager, selecting it when supported.
 pub fn open_in_file_manager(path: &std::path::Path) -> Result<(), PlatformError> {
     #[cfg(target_os = "linux")]
     {
-        let dir = path.parent().unwrap_or(path);
-        std::process::Command::new("xdg-open")
-            .arg(dir)
-            .spawn()
-            .map(|_| ())
-            .map_err(PlatformError::FileManager)
+        linux_file_manager::reveal(path).map_err(PlatformError::FileManager)
     }
     #[cfg(target_os = "windows")]
     {
@@ -87,6 +82,44 @@ pub fn open_in_file_manager(path: &std::path::Path) -> Result<(), PlatformError>
     {
         let _ = path;
         Err(PlatformError::Unsupported)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_file_manager {
+    use std::{io, path::Path, process::Command, time::Duration};
+
+    fn show_item(uri: &str) -> zbus::Result<()> {
+        const INTERFACE: &str = "org.freedesktop.FileManager1";
+        let connection = zbus::blocking::connection::Builder::session()?
+            .method_timeout(Duration::from_secs(5))
+            .build()?;
+        connection.call_method(
+            Some(INTERFACE),
+            "/org/freedesktop/FileManager1",
+            Some(INTERFACE),
+            "ShowItems",
+            &(vec![uri], ""),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn reveal(path: &Path) -> io::Result<()> {
+        let path = std::path::absolute(path)?;
+        if let Ok(uri) = url::Url::from_file_path(&path) {
+            match show_item(uri.as_str()) {
+                Ok(()) => return Ok(()),
+                Err(error) => tracing::debug!(%error, "ShowItems failed, trying xdg-open"),
+            }
+        }
+        let status = Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(&path))
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("xdg-open failed: {status}")))
+        }
     }
 }
 
