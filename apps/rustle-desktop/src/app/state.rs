@@ -2511,6 +2511,7 @@ pub struct UiState {
     pub toast: Option<Toast>,
     pub toast_visible: bool,
     pub toast_generation: u64,
+    pub update_check_manual: Option<bool>,
     pub undo_removal: Option<crate::database::RemovedMembership>,
     pub hover_seek: Option<f32>,
 
@@ -2626,6 +2627,7 @@ impl UiState {
             toast: None,
             toast_visible: false,
             toast_generation: 0,
+            update_check_manual: None,
             undo_removal: None,
             hover_seek: None,
             overlay_stack: Vec::new(),

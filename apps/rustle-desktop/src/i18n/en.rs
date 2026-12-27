@@ -96,6 +96,11 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::SettingsEqualizerDesc => "Enable audio equalizer",
 
         // Audio Engine Page
+        Key::CheckForUpdates => "Check for updates",
+        Key::CheckingUpdates => "Checking for updates…",
+        Key::UpdateAvailable => "New version available:",
+        Key::UpToDate => "You’re up to date",
+        Key::UpdateCheckFailed => "Update check failed. Try again later.",
         Key::AudioEngineTitle => "Rustle Audio Engine",
         Key::AudioEngineDesc => "Advanced audio processing and visualization",
         Key::AudioEngineEqualizer => "Equalizer",

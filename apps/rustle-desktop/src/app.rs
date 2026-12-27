@@ -150,6 +150,7 @@ impl App {
             .chain(Task::done(Message::InitializeGlobalHotkeys));
 
         let init_task = Task::batch([
+            update::release::daily_check(),
             iced::system::theme().map(Message::SystemThemeChanged),
             Task::perform(cleanup, |_| Message::Noop),
             open_window_and_init_services,

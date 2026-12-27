@@ -26,6 +26,7 @@ mod preload;
 pub mod preload_coordinator;
 mod protocol;
 mod queue;
+pub(super) mod release;
 pub mod queue_navigator;
 mod router;
 mod scroll;

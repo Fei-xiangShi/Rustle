@@ -92,6 +92,11 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::SettingsEqualizerDesc => "启用音频均衡器调节",
 
         // Audio Engine Page
+        Key::CheckForUpdates => "检查更新",
+        Key::CheckingUpdates => "正在检查更新…",
+        Key::UpdateAvailable => "发现新版本",
+        Key::UpToDate => "已是最新版本",
+        Key::UpdateCheckFailed => "检查更新失败，请稍后重试",
         Key::AudioEngineTitle => "Rustle 音频引擎",
         Key::AudioEngineDesc => "高级音频处理与可视化",
         Key::AudioEngineEqualizer => "均衡器",

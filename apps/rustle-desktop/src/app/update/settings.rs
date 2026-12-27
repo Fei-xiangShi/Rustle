@@ -267,6 +267,8 @@ impl App {
     /// Handle settings-related messages
     pub fn handle_settings(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
+            Message::CheckForUpdates { manual } => Some(self.check_for_updates(*manual)),
+            Message::UpdateChecked(result) => Some(self.update_checked(result)),
             Message::UpdateCloseBehavior(behavior) => {
                 self.core.settings.close_behavior = *behavior;
                 Some(Task::perform(async { Message::SaveSettings }, |m| m))

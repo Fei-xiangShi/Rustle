@@ -37,6 +37,8 @@ directories = "6.0.0"
 
 serde.workspace = true
 serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+semver = "1"
 sys-locale = "0.3.2"
 tracing.workspace = true
 anyhow.workspace = true

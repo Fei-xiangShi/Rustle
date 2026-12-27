@@ -158,6 +158,8 @@ pub enum Message {
     UpdateEqualizerPreamp(f32),
     /// Update spectrum analyzer settings
     UpdateSpectrumDecay(f32),
+    CheckForUpdates { manual: bool },
+    UpdateChecked(Result<Option<String>, ()>),
     UpdateSpectrumBarsMode(bool),
     /// Update display settings
     UpdateTheme(crate::features::settings::ThemePreference),
@@ -1085,6 +1087,8 @@ impl std::fmt::Debug for Message {
             Self::UpdateEqualizerValues(_) => simple!("UpdateEqualizerValues"),
             Self::UpdateEqualizerPreamp(v) => simple!("UpdateEqualizerPreamp", "{:.1}", v),
             Self::UpdateSpectrumDecay(v) => simple!("UpdateSpectrumDecay", "{:.2}", v),
+            Self::CheckForUpdates { .. } => simple!("CheckForUpdates"),
+            Self::UpdateChecked(_) => simple!("UpdateChecked"),
             Self::UpdateSpectrumBarsMode(b) => simple!("UpdateSpectrumBarsMode", "{}", b),
             Self::UpdateTheme(theme) => simple!("UpdateTheme", "{:?}", theme),
             Self::SystemThemeChanged(mode) => simple!("SystemThemeChanged", "{:?}", mode),

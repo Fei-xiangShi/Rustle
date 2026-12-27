@@ -1206,7 +1206,17 @@ fn about_section(locale: Locale, context: ResponsiveContext) -> Element<'static,
             Space::new().height(tokens.space(16.0)),
             app_name,
             Space::new().height(tokens.space(4.0)),
-            version,
+            row![
+                version,
+                button(text(locale.get(Key::CheckForUpdates)).size(tokens.text(TextRole::Caption)))
+                    .padding([tokens.space(5.0), tokens.space(12.0)])
+                    .style(move |theme, status| {
+                        theme::secondary_button(theme, status, tokens.theme_metrics())
+                    })
+                    .on_press(Message::CheckForUpdates { manual: true }),
+            ]
+            .spacing(tokens.space(12.0))
+            .align_y(Alignment::Center),
             Space::new().height(tokens.space(12.0)),
             description,
             Space::new().height(tokens.space(8.0)),
