@@ -25,13 +25,96 @@ fn page_padding(tokens: UiTokens) -> Padding {
     Padding::new(tokens.space(32.0))
 }
 
+fn show_local_listening(state: &DiscoverPageState) -> bool {
+    use DiscoverViewMode::*;
+    state.view_mode == Overview
+        && !state
+            .failed_sections
+            .iter()
+            .any(|(_, code)| code.category() == crate::error::ErrorCategory::Authentication)
+        && state.hot_playlists.is_empty()
+        && state.official_playlists.is_empty()
+        && state.recommended_playlists.is_empty()
+        && state.daily_recommend_preview.is_none()
+        && state.personal_fm_preview.is_none()
+        && state.private_radar.is_none()
+        && [AllHot, AllOfficial, AllRecommended]
+            .into_iter()
+            .filter(|section| *section != AllRecommended || !state.guest)
+            .all(|section| {
+                state
+                    .failed_sections
+                    .iter()
+                    .any(|(failed, _)| *failed == section)
+            })
+}
+
 pub fn view<'a>(
     state: &'a DiscoverPageState,
     image_state: &'a ImageState,
     locale: Locale,
     active_personal_fm_cover: Option<&'a iced::widget::image::Handle>,
+    local_playlist: Option<i64>,
     context: ResponsiveContext,
 ) -> Element<'a, Message> {
+    if show_local_listening(state) {
+        let tokens = context.tokens;
+        let network = state
+            .failed_sections
+            .iter()
+            .all(|(_, code)| *code == crate::error::ErrorCode::NetworkRequestFailed);
+        let title = if network {
+            Key::NetworkListening
+        } else {
+            Key::OfflineNotice
+        };
+        let action = move |label, message, primary| {
+            iced::widget::button(text(locale.get(label)).size(tokens.text(TextRole::Body)))
+                .padding([tokens.space(10.), tokens.space(18.)])
+                .style(move |theme, status| {
+                    if primary {
+                        theme::primary_button(theme, status, tokens.theme_metrics())
+                    } else {
+                        theme::secondary_button(theme, status, tokens.theme_metrics())
+                    }
+                })
+                .on_press(message)
+        };
+        let mut content = column![text(locale.get(title)).size(tokens.text(TextRole::Title))]
+            .align_x(iced::Alignment::Center)
+            .spacing(tokens.space(14.));
+        if let Some(id) = local_playlist {
+            content = content.push(action(Key::OpenLocal, Message::OpenPlaylist(id), true));
+        } else {
+            content = content.push(
+                text(locale.get(Key::LocalListeningHint))
+                    .size(tokens.text(TextRole::Body))
+                    .align_x(iced::Alignment::Center)
+                    .style(|theme| text::Style {
+                        color: Some(theme::text_secondary(theme)),
+                    }),
+            );
+        }
+        content = content
+            .push(action(
+                Key::ImportLocalPlaylist,
+                Message::ImportLocalPlaylist,
+                local_playlist.is_none(),
+            ))
+            .push(action(
+                if network {
+                    Key::Reconnect
+                } else {
+                    Key::DownloadRetry
+                },
+                Message::RetryDiscover(DiscoverViewMode::Overview),
+                false,
+            ));
+        return container(content)
+            .padding(page_padding(tokens))
+            .center(Fill)
+            .into();
+    }
     match state.view_mode {
         DiscoverViewMode::Overview => view_overview(
             state,
@@ -277,19 +360,41 @@ fn section_body<'a>(
             text(locale.get(Key::ClickToLogin)).size(tokens.text(TextRole::Label)),
         )
         .on_press(Message::ToggleLoginPopup)
-        .style(iced::widget::button::secondary)
+        .style(move |theme, status| {
+            theme::secondary_button(theme, status, tokens.theme_metrics())
+        })
         .into();
     }
-    if state.failed_sections.contains(&section) {
+    if let Some((_, code)) = state
+        .failed_sections
+        .iter()
+        .find(|(failed, _)| *failed == section)
+    {
+        use crate::error::ErrorCode;
+        let (label, action) = match code {
+            ErrorCode::AuthenticationRequired | ErrorCode::AuthenticationExpired => {
+                (Key::ClickToLogin, Message::ToggleLoginPopup)
+            }
+            _ => (Key::DownloadRetry, Message::RetryDiscover(section)),
+        };
+        let reason = match code {
+            ErrorCode::NetworkTimeout => Key::TimedOut,
+            ErrorCode::AuthenticationRequired | ErrorCode::AuthenticationExpired => {
+                Key::LoginRequired
+            }
+            _ => Key::OfflineNotice,
+        };
         body = body.push(
-            iced::widget::button(
-                text(locale.get(Key::OfflineNotice)).size(tokens.text(TextRole::Label)),
-            )
-            .style(iced::widget::button::secondary)
-            .on_press_maybe(
-                (!state.hot_loading && !state.official_loading && !state.recommended_loading)
-                    .then_some(Message::RetryDiscover),
-            ),
+            row![
+                text(locale.get(reason)).size(tokens.text(TextRole::Label)),
+                iced::widget::button(text(locale.get(label)).size(tokens.text(TextRole::Label)))
+                    .style(move |theme, status| {
+                        theme::secondary_button(theme, status, tokens.theme_metrics())
+                    })
+                    .on_press(action)
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(tokens.space(10.)),
         );
     } else if items.is_empty() && loading {
         return row((0..3).map(|_| {
@@ -354,6 +459,31 @@ mod tests {
     use crate::ui::components::NavItem;
     use crate::ui::responsive::ResponsiveContext;
     use iced::Size;
+
+    #[test]
+    fn local_listening_requires_all_relevant_sections_to_have_failed() {
+        use super::{DiscoverPageState, DiscoverViewMode::*, show_local_listening};
+        use crate::error::ErrorCode::NetworkRequestFailed;
+        let mut state = DiscoverPageState::default();
+        assert!(!show_local_listening(&state));
+        state.failed_sections.push((AllHot, NetworkRequestFailed));
+        assert!(!show_local_listening(&state));
+        state
+            .failed_sections
+            .push((AllOfficial, NetworkRequestFailed));
+        assert!(show_local_listening(&state));
+        state.guest = false;
+        assert!(!show_local_listening(&state));
+        state
+            .failed_sections
+            .push((AllRecommended, NetworkRequestFailed));
+        assert!(show_local_listening(&state));
+        state.failed_sections[2].1 = crate::error::ErrorCode::AuthenticationRequired;
+        assert!(!show_local_listening(&state));
+        state.failed_sections[2].1 = NetworkRequestFailed;
+        state.view_mode = AllHot;
+        assert!(!show_local_listening(&state));
+    }
 
     #[test]
     fn personal_fm_card_reuses_sidebar_navigation_action() {

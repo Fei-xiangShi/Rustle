@@ -102,6 +102,9 @@ impl App {
             }
 
             Message::TrayUnavailable(error) => {
+                let warn_user = self.core.is_window_hidden()
+                    || self.core.settings.close_behavior
+                        == crate::features::CloseBehavior::MinimizeToTray;
                 let first_failure = !matches!(
                     self.core.tray_availability,
                     TrayAvailability::Unavailable(_)
@@ -112,7 +115,7 @@ impl App {
                 if self.core.is_window_hidden() {
                     tasks.push(self.update(Message::ShowWindow));
                 }
-                if first_failure {
+                if first_failure && warn_user {
                     tasks.push(Self::toast_warning(
                         self.core
                             .locale
@@ -163,6 +166,9 @@ impl App {
                         return Some(self.update(Message::ConfirmExit));
                     }
                     TrayCommand::AvailabilityChanged(availability) => {
+                        let warn_user = self.core.is_window_hidden()
+                            || self.core.settings.close_behavior
+                                == crate::features::CloseBehavior::MinimizeToTray;
                         let became_unavailable =
                             matches!(availability, TrayAvailability::Unavailable(_))
                                 && !matches!(
@@ -179,7 +185,7 @@ impl App {
                             if self.core.is_window_hidden() {
                                 tasks.push(self.update(Message::ShowWindow));
                             }
-                            if became_unavailable {
+                            if became_unavailable && warn_user {
                                 tasks.push(Self::toast_warning(
                                     self.core
                                         .locale

@@ -394,7 +394,6 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::SettingsDownloadChange => "Change",
 
         Key::DownloadSubtitle => "Manage your offline music library",
-        Key::SearchFailed => "Search failed. Please try again.",
         Key::PreviousPage => "Previous",
         Key::PageNumber => "Page",
         Key::JumpToPage => "Go",
@@ -426,9 +425,6 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::DownloadRemoved => "Download history entry removed",
         Key::LoginRequired => "Sign in to NetEase Cloud Music first.",
         Key::NoDownloads => "No songs available to download",
-        Key::CannotOpenFiles => {
-            "Cannot open the selected files. They are unreadable or unsupported."
-        }
         Key::ImportComplete => "Import complete",
         Key::WaitForImport => "Wait for the current import to finish.",
         Key::LibraryStarting => "The library is starting up. Please try again later.",
@@ -463,7 +459,6 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::QrWaiting => "Waiting for scan…",
         Key::QrScanned => "Scanned. Confirm sign-in in the app.",
         Key::QrRefresh => "QR code expired. Refresh to try again.",
-        Key::QrExpired => "QR code expired",
         Key::LoginSuccess => "Signed in",
         Key::LoggedOut => "Signed out",
         Key::LogoutSaveFailed => "Signed out, but could not save the local session state.",
@@ -528,7 +523,9 @@ pub(super) const fn translate(key: Key) -> &'static str {
             "Enter a positive track number and a year from 1 to 9999, or leave them blank."
         }
         Key::InvalidPort => "Enter a port from 1 to 65535",
-        Key::SettingsSaveFailed => "Could not save settings",
+        Key::SettingsSaveFailed => {
+            "Changes apply to this session only. Check write access to the settings folder."
+        }
         Key::AlreadyQueued => "Already queued or downloaded",
         Key::LyricsFailed => "Could not load lyrics",
         Key::PauseAll => "Pause all",
@@ -538,11 +535,21 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::RemoveHistory => "Remove record only",
         Key::RemainingTime => "ETA",
         Key::LocatePlaying => "Locate playing track",
-        Key::OfflineNotice => "Could not load playlists · Retry",
+        Key::OfflineNotice => "Playlists are temporarily unavailable",
+        Key::LocalListeningHint => "Import a music folder to listen without a connection.",
+        Key::NetworkListening => "Enjoy your music offline",
+        Key::Reconnect => "Reconnect",
+        Key::OpenLocal => "Open local playlist",
+        Key::HistoryIncomplete => "Some download history was not saved",
+        Key::ViewDownloads => "View downloads",
+        Key::InvalidHost => "Enter a proxy host",
+        Key::InvalidMusicLink => "Use a Rustle link to a song, playlist, artist, or album.",
+        Key::ScanFailed => "Check folder access and try importing again.",
+        Key::WatchInterrupted => "Folder updates paused. Reopen the folder to sync changes.",
+        Key::FolderDenied => "Allow access to this folder and try again.",
         Key::Undo => "Undo",
         Key::BufferingAudio => "Buffering…",
         Key::PlaybackPaused => "Paused",
-        Key::PlaybackRetry => "Playback failed · Retry",
         Key::StorageError => "Storage operation failed",
         Key::MediaError => "Media operation failed",
         Key::AudioError => "Audio operation failed",

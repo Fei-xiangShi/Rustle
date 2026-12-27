@@ -41,7 +41,7 @@ pub enum ScanProgress {
     /// Scanning was cancelled
     Cancelled,
     /// An error occurred
-    Error(String),
+    Error(crate::i18n::Key),
 }
 
 /// Reason why a file was skipped
@@ -66,15 +66,18 @@ impl SkipReason {
             Self::Corrupted => locale.get(Key::Corrupted).into(),
             Self::NotAudioFile => locale.get(Key::NotAudioFile).into(),
             Self::EmptyFile => locale.get(Key::EmptyFile).into(),
-            Self::MetadataError(message) => locale.metadata_error(message),
-            Self::DatabaseError(message) => locale.database_error(message),
+            Self::MetadataError(_) => locale.get(Key::ReadSongFailed).into(),
+            Self::DatabaseError(_) => locale.get(Key::StorageError).into(),
         }
     }
 }
 
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.localized(Default::default()))
+        match self {
+            Self::MetadataError(reason) | Self::DatabaseError(reason) => f.write_str(reason),
+            _ => f.write_str(&self.localized(Default::default())),
+        }
     }
 }
 
@@ -204,4 +207,24 @@ pub type ProgressReceiver = mpsc::UnboundedReceiver<ScanProgress>;
 /// Create a new progress channel
 pub fn progress_channel() -> (ProgressSender, ProgressReceiver) {
     mpsc::unbounded_channel()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SkipReason;
+    use crate::i18n::{Language, Locale};
+
+    #[test]
+    fn import_diagnostics_are_not_shown_to_listeners() {
+        for language in Language::all() {
+            let locale = Locale::new(*language);
+            for reason in [
+                SkipReason::DatabaseError("private/path".into()),
+                SkipReason::MetadataError("private/path".into()),
+            ] {
+                assert!(!reason.localized(locale).contains("private/path"));
+                assert!(reason.to_string().contains("private/path"));
+            }
+        }
+    }
 }

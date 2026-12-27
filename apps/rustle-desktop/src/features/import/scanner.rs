@@ -47,9 +47,12 @@ pub async fn scan_and_import(
     let files = tokio::task::spawn_blocking({
         let root = root.clone();
         let config = config.clone();
-        move || discover_audio_files(&root, &config)
+        move || {
+            std::fs::read_dir(&root)?;
+            Ok::<_, std::io::Error>(discover_audio_files(&root, &config))
+        }
     })
-    .await?;
+    .await??;
 
     let total_files = files.len() as u64;
     state.set_total(total_files);

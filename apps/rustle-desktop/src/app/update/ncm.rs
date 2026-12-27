@@ -15,24 +15,18 @@ use crate::ui::pages::{self, playlist::ProfileStats};
 
 use super::discover::is_login_only_feature_playlist;
 
-/// Return `Some(toast_warning)` if user is not logged in, `None` if logged in.
 macro_rules! require_logged_in {
     ($self:expr) => {
         if !$self.core.is_logged_in {
-            return Some(Self::toast_warning(
-                $self.core.locale.get(Key::NotLoggedIn).to_string(),
-            ));
+            return Some(Task::done(Message::SignInNeeded));
         }
     };
 }
 
-/// Return `Some(toast_warning)` if NCM client is not available, `None` if available.
 macro_rules! require_ncm_client {
     ($self:expr) => {
         if $self.core.ncm_client.is_none() {
-            return Some(Self::toast_warning(
-                $self.core.locale.get(Key::NotLoggedIn).to_string(),
-            ));
+            return Some(Task::done(Message::SignInNeeded));
         }
     };
 }
@@ -286,7 +280,7 @@ impl App {
 
     pub(super) fn start_personal_fm_route(&mut self) -> Task<Message> {
         let Some(client) = self.core.ncm_client.clone() else {
-            return Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string());
+            return Task::done(Message::SignInNeeded);
         };
         self.invalidate_open_files_autoplay();
         let locale = self.core.locale;
@@ -395,7 +389,7 @@ impl App {
         let Some(client) = &self.core.ncm_client else {
             self.ui.playlist_page.load_state =
                 crate::app::update::page_loader::PlaylistLoadState::Idle;
-            return Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string());
+            return Task::done(Message::SignInNeeded);
         };
 
         let client = client.clone();
@@ -557,7 +551,7 @@ impl App {
             );
         }
         self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
-        Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
+        Task::done(Message::SignInNeeded)
     }
 
     pub(super) fn open_artist_route(&mut self, artist_id: u64) -> Task<Message> {
@@ -623,7 +617,7 @@ impl App {
             );
         }
         self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
-        Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
+        Task::done(Message::SignInNeeded)
     }
 
     pub(super) fn open_user_route(&mut self, user_id: u64) -> Task<Message> {
@@ -689,7 +683,7 @@ impl App {
             );
         }
         self.ui.playlist_page.load_state = crate::app::update::page_loader::PlaylistLoadState::Idle;
-        Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
+        Task::done(Message::SignInNeeded)
     }
 
     /// Handle NCM-related messages
@@ -876,12 +870,16 @@ impl App {
                         if let Some((path, unikey)) = result {
                             Message::QrCodeReady(path, unikey)
                         } else {
-                            Message::ShowErrorToast(locale.get(Key::QrFailed).to_string())
+                            Message::QrCodeFailed
                         }
                     },
                 ))
             }
 
+            Message::QrCodeFailed => {
+                self.ui.home.qr_status = Some(Key::QrFailed);
+                Some(Task::none())
+            }
             Message::QrCodeReady(path, unikey) => {
                 self.ui.home.qr_code_path = Some(path.clone());
                 self.ui.home.qr_unikey = Some(unikey.clone());
@@ -956,8 +954,9 @@ impl App {
                 }
                 QrLoginStatus::Expired => {
                     self.ui.home.qr_status = Some(Key::QrRefresh);
-                    self.ui.home.login_popup_open = false;
-                    Some(Self::toast_error(locale.get(Key::QrExpired).to_string()))
+                    self.ui.home.qr_unikey = None;
+                    self.ui.home.qr_code_path = None;
+                    Some(Task::none())
                 }
                 QrLoginStatus::Success => {
                     self.ui.home.qr_status = Some(Key::LoginSuccess);
@@ -977,11 +976,15 @@ impl App {
                     Some(Task::none())
                 }
                 QrLoginStatus::Error(err) => {
-                    self.ui.home.qr_status = Some(Key::LoginFailed);
-                    self.ui.home.login_popup_open = false;
-                    Some(Self::toast_error(
-                        locale.login_failed(locale.error_summary(err)),
-                    ))
+                    tracing::warn!(%err, "QR login failed");
+                    self.ui.home.qr_status = Some(match err.code() {
+                        crate::error::ErrorCode::NetworkTimeout => Key::TimedOut,
+                        crate::error::ErrorCode::NetworkRequestFailed => Key::RequestFailed,
+                        _ => Key::LoginFailed,
+                    });
+                    self.ui.home.qr_unikey = None;
+                    self.ui.home.qr_code_path = None;
+                    Some(Task::none())
                 }
             },
 
@@ -1000,7 +1003,27 @@ impl App {
                 user_info.vip = login_info.vip.clone();
                 self.core.user_info = Some(user_info);
 
+                let resume = match self.ui.current_route {
+                    Route::Search { .. }
+                        if self.ui.search.error.as_ref().is_some_and(|error| {
+                            error.category() == crate::error::ErrorCategory::Authentication
+                        }) =>
+                    {
+                        Task::done(Message::RetrySearch)
+                    }
+                    _ if self
+                        .ui
+                        .playlist_page
+                        .current
+                        .as_ref()
+                        .is_some_and(|page| page.total_duration.requires_login()) =>
+                    {
+                        Task::done(Message::RetryDetail)
+                    }
+                    _ => Task::none(),
+                };
                 Some(Task::batch([
+                    resume,
                     Self::toast_success(locale.get(Key::LoginSuccess).to_string()),
                     self.load_discover_data(),
                     self.load_account_data(),
@@ -1052,8 +1075,11 @@ impl App {
 
             Message::ToggleLoginPopup => {
                 self.ui.home.login_popup_open = !self.ui.home.login_popup_open;
-                if self.ui.home.login_popup_open && self.ui.home.qr_code_path.is_none() {
-                    Some(Task::done(Message::RequestQrCode))
+                if self.ui.home.login_popup_open
+                    && !self.core.is_logged_in
+                    && self.ui.home.qr_code_path.is_none()
+                {
+                    self.handle_ncm(&Message::RequestQrCode)
                 } else {
                     Some(Task::none())
                 }
@@ -1212,9 +1238,7 @@ impl App {
 
             Message::OpenNcmPlaylist(playlist_id) => {
                 if !self.core.is_logged_in && is_login_only_feature_playlist(*playlist_id) {
-                    return Some(Self::toast_warning(
-                        self.core.locale.get(Key::NotLoggedIn).to_string(),
-                    ));
+                    return Some(Task::done(Message::SignInNeeded));
                 }
 
                 let route = Route::NcmPlaylist(*playlist_id);
@@ -1266,9 +1290,7 @@ impl App {
                         },
                     ))
                 } else {
-                    Some(Self::toast_warning(
-                        self.core.locale.get(Key::NotLoggedIn).to_string(),
-                    ))
+                    Some(Task::done(Message::SignInNeeded))
                 }
             }
 
@@ -1282,9 +1304,7 @@ impl App {
                 let internal_id = -(*playlist_id as i64);
                 let refresh_id = *playlist_id;
                 let Some(client) = &self.core.ncm_client else {
-                    return Some(Self::toast_warning(
-                        self.core.locale.get(Key::NotLoggedIn).to_string(),
-                    ));
+                    return Some(Task::done(Message::SignInNeeded));
                 };
 
                 if let Some(detail) = cached {
@@ -1404,9 +1424,7 @@ impl App {
                     crate::app::update::page_loader::PlaylistLoadState::Loading;
 
                 let Some(client) = &self.core.ncm_client else {
-                    return Some(Self::toast_warning(
-                        self.core.locale.get(Key::NotLoggedIn).to_string(),
-                    ));
+                    return Some(Task::done(Message::SignInNeeded));
                 };
                 let track_task = fetch_ncm_playlist_chunks(
                     client.clone(),
@@ -1537,7 +1555,7 @@ impl App {
                     page.total_duration =
                         crate::ui::pages::playlist::DetailSummary::Failed(message.clone());
                 }
-                Some(Self::toast_error(locale.error_summary(message).to_owned()))
+                Some(Task::none())
             }
 
             Message::NcmPlaylistSongsChunk(
@@ -2128,11 +2146,7 @@ impl App {
                     let msg = self.core.locale.get(Key::SongAddedToPlaylist);
                     Some(Self::toast_success(msg.to_string()))
                 }
-                Err(e) => Some(Self::toast_error(format!(
-                    "{}: {}",
-                    locale.get(Key::OperationFailed),
-                    locale.error_summary(e)
-                ))),
+                Err(error) => Some(Self::toast_error(locale.error_summary(error))),
             },
 
             _ => None,
@@ -2185,34 +2199,16 @@ impl App {
         let is_logged_in = self.core.is_logged_in;
         self.ui.discover.guest = !is_logged_in;
         self.ui.discover.failed_sections.clear();
-        self.ui.discover.recommended_loading = is_logged_in;
+        self.ui.discover.recommended_loading = false;
         self.ui.discover.private_radar_loading = is_logged_in;
-        self.ui.discover.hot_loading = true;
-        self.ui.discover.official_loading = true;
 
-        let mut tasks = Vec::new();
-
+        use crate::app::DiscoverViewMode::*;
+        let mut tasks = vec![
+            self.load_discover_section(AllHot),
+            self.load_discover_section(AllOfficial),
+        ];
         if is_logged_in {
-            tasks.push(Task::perform(
-                {
-                    let client = client.clone();
-                    async move {
-                        client?
-                            .recommend_playlists()
-                            .await
-                            .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
-                            .ok()
-                    }
-                },
-                move |result| match result {
-                    Some(playlists) => Message::RecommendedPlaylistsLoaded(generation, playlists),
-                    None => Message::DiscoverFailed(
-                        generation,
-                        crate::app::DiscoverViewMode::AllRecommended,
-                    ),
-                },
-            ));
-
+            tasks.push(self.load_discover_section(AllRecommended));
             tasks.push(Task::perform(
                 {
                     let client = client.clone();
@@ -2283,43 +2279,50 @@ impl App {
             self.ui.discover.private_radar = None;
         }
 
-        tasks.push(Task::perform(
-            {
-                let client = client.clone();
-                async move {
-                    client?
-                        .hot_playlists("全部", 0, 30)
-                        .await
-                        .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
-                        .ok()
-                }
-            },
-            move |result| match result {
-                Some(playlists) => Message::HotPlaylistsLoaded(generation, playlists),
-                None => Message::DiscoverFailed(generation, crate::app::DiscoverViewMode::AllHot),
-            },
-        ));
-
-        tasks.push(Task::perform(
-            {
-                let client = client.clone();
-                async move {
-                    client?
-                        .high_quality_playlists("全部", None, 30)
-                        .await
-                        .map_err(|error| tracing::warn!(%error,"Discovery request failed"))
-                        .ok()
-                }
-            },
-            move |result| match result {
-                Some(playlists) => Message::OfficialPlaylistsLoaded(generation, playlists),
-                None => {
-                    Message::DiscoverFailed(generation, crate::app::DiscoverViewMode::AllOfficial)
-                }
-            },
-        ));
-
         Task::batch(tasks)
+    }
+
+    pub(super) fn load_discover_section(
+        &mut self,
+        section: crate::app::DiscoverViewMode,
+    ) -> Task<Message> {
+        use crate::app::DiscoverViewMode::*;
+        let state = &mut self.ui.discover;
+        let generation = state.load_generation;
+        let client = self.core.ncm_client.clone();
+        match section {
+            AllHot => state.hot_loading = true,
+            AllOfficial => state.official_loading = true,
+            AllRecommended => state.recommended_loading = true,
+            Overview => return Task::none(),
+        }
+        state
+            .failed_sections
+            .retain(|(failed, _)| *failed != section);
+        Task::perform(
+            async move {
+                let client = client.ok_or(crate::error::ErrorCode::NetworkRequestFailed)?;
+                match section {
+                    AllHot => client.hot_playlists("全部", 0, 30).await,
+                    AllOfficial => client.high_quality_playlists("全部", None, 30).await,
+                    AllRecommended => client.recommend_playlists().await,
+                    Overview => unreachable!(),
+                }
+                .map_err(|error| {
+                    tracing::warn!(%error, ?section, "Discovery request failed");
+                    error.code()
+                })
+            },
+            move |result| match result {
+                Err(code) => Message::DiscoverFailed(generation, section, code),
+                Ok(items) => match section {
+                    AllHot => Message::HotPlaylistsLoaded(generation, items),
+                    AllOfficial => Message::OfficialPlaylistsLoaded(generation, items),
+                    AllRecommended => Message::RecommendedPlaylistsLoaded(generation, items),
+                    Overview => unreachable!(),
+                },
+            },
+        )
     }
 
     /// Daily Recommend is backed by a synthetic playlist ID (`0`), but its

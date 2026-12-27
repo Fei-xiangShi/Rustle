@@ -69,6 +69,8 @@ impl App {
 
                     pages::lyrics::view(pages::lyrics::LyricsPageView {
                         locale: self.core.locale,
+                        retry_lyrics: self.ui.lyrics.load_error.is_some()
+                            && !self.ui.lyrics.is_loading,
                         placeholder: self.core.locale.get(if self.ui.lyrics.is_loading {
                             crate::i18n::Key::Loading
                         } else if self.ui.lyrics.load_error.is_some() {
@@ -263,21 +265,16 @@ impl App {
                 liked_songs,
                 playing_track,
             ),
-            Route::Discover(mode) => {
-                let _ = mode;
-                pages::discover::view(
-                    &self.ui.discover,
-                    &self.ui.image_state,
-                    self.core.locale,
-                    active_personal_fm_cover,
-                    context,
-                )
-            }
-            Route::Radio => pages::discover::view(
+            Route::Discover(_) | Route::Radio => pages::discover::view(
                 &self.ui.discover,
                 &self.ui.image_state,
                 self.core.locale,
                 active_personal_fm_cover,
+                self.library
+                    .playlists
+                    .iter()
+                    .find(|playlist| !playlist.is_smart)
+                    .map(|playlist| playlist.id),
                 context,
             ),
             Route::Downloads => crate::ui::components::download_panel::download_panel(
@@ -432,6 +429,15 @@ impl App {
             current_favorite,
             progress_colors,
             is_buffering,
+            buffer_percent: self
+                .playback
+                .active_streaming_buffer
+                .as_ref()
+                .filter(|_| is_buffering)
+                .map(|buffer| {
+                    let target = buffer.policy().high_water_mark_bytes().max(1);
+                    (buffer.buffered_ahead().min(target) * 100 / target) as u32
+                }),
             download_progress: self.playback_cache_progress(),
             is_fm_mode,
             is_first_song,
@@ -533,33 +539,47 @@ impl App {
 
         // Build overlays - always use consistent stack structure to preserve scroll
 
-        // Toast overlay (empty space if not visible)
-        let toast_overlay: Element<'_, Message> = if self.ui.toast_visible {
-            if let Some(toast) = &self.ui.toast {
-                let toast_widget = widgets::view_toast(toast, context.tokens);
-                let mut notice = row![toast_widget]
-                    .align_y(Alignment::Center)
-                    .spacing(context.tokens.space(6.));
+        let toast_overlay: Element<'_, Message> =
+            if self.ui.toast.is_some() || self.ui.undo_removal.is_some() {
+                use super::update::toast::NoticeAction;
+                use crate::i18n::Key;
+                let locale = self.core.locale;
+                let mut notices = column![]
+                    .align_x(Alignment::Center)
+                    .spacing(context.tokens.space(8.));
                 if self.ui.undo_removal.is_some() {
-                    notice = notice.push(
-                        button(
-                            text(self.core.locale.get(crate::i18n::Key::Undo))
-                                .size(context.tokens.text(TextRole::Label)),
-                        )
-                        .on_press(Message::UndoRemoval(self.ui.toast_generation)),
-                    );
+                    notices = notices.push(widgets::view_toast(
+                        &widgets::Toast::success(locale.get(Key::RemovedFromPlaylist)),
+                        context.tokens,
+                        Some((
+                            locale.get(Key::Undo),
+                            Message::UndoRemoval(self.ui.undo_generation),
+                        )),
+                    ));
                 }
-                container(notice)
+                if let Some(toast) = &self.ui.toast {
+                    let action = match self.ui.toast_action {
+                        Some(NoticeAction::Downloads) => Some((
+                            locale.get(Key::ViewDownloads),
+                            Message::Navigate(components::NavItem::Downloads),
+                        )),
+                        Some(NoticeAction::SignIn)
+                            if !self.ui.home.login_popup_open && !self.core.is_logged_in =>
+                        {
+                            Some((locale.get(Key::ClickToLogin), Message::ToggleLoginPopup))
+                        }
+                        _ => None,
+                    };
+                    notices = notices.push(widgets::view_toast(toast, context.tokens, action));
+                }
+                container(notices)
                     .width(Fill)
-                    .padding(context.tokens.space(20.0))
+                    .padding(context.tokens.space(20.))
                     .align_x(Alignment::Center)
                     .into()
             } else {
-                Space::new().width(0).height(0).into()
-            }
-        } else {
-            Space::new().width(0).height(0).into()
-        };
+                Space::new().into()
+            };
 
         // Login popup overlay (independent — not managed by overlay stack)
         let login_popup_overlay = components::login_popup::view(
@@ -948,7 +968,6 @@ impl App {
         };
 
         // Keep borderless-window resize handles from sitting above a blocking overlay.
-        // Toasts are deliberately excluded so they remain fully pointer-transparent.
         let resize_handles: Element<'_, Message> = if self.ui.has_blocking_pointer_overlay() {
             Space::new().width(0).height(0).into()
         } else {

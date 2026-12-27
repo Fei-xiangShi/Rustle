@@ -1,10 +1,7 @@
 //! Toast notification widget
 //!
-//! Modern dark minimalist toast notifications.
-//! Follows Shadcn UI / Spotify style: dark surface with accent color accents.
-
-use iced::widget::{Space, container, row, svg, text};
-use iced::{Alignment, Element, Padding};
+use iced::widget::{button, container, row, svg, text};
+use iced::{Alignment, Element};
 
 use crate::responsive::{RadiusRole, TextRole, UiTokens};
 use crate::{icons, theme};
@@ -72,65 +69,51 @@ impl Toast {
     }
 }
 
-/// Build a toast notification widget
-///
-/// Modern dark minimalist style:
-/// - Dark gray background (blends with dark mode)
-/// - Subtle border for depth
-/// - Accent color only on icon (not background)
-/// - Soft shadow for floating effect
-pub fn view_toast<'a, Message: 'a>(toast: &Toast, tokens: UiTokens) -> Element<'a, Message> {
+pub fn view_toast<'a, Message: Clone + 'a>(
+    toast: &Toast,
+    tokens: UiTokens,
+    action: Option<(&'static str, Message)>,
+) -> Element<'a, Message> {
     let style = toast.style;
     let icon = toast.style.icon_svg();
     let message = toast.message.clone();
-
-    // Left accent bar (thin vertical line)
-    let accent_bar = container(
-        Space::new()
-            .width(tokens.size(3.0))
-            .height(tokens.size(20.0)),
-    )
-    .style(move |_theme| iced::widget::container::Style {
-        background: Some(iced::Background::Color(style.accent_color(_theme))),
-        border: iced::Border {
-            radius: tokens.size(2.0).into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
 
     // Icon with accent color
     let icon_widget = svg(svg::Handle::from_memory(icon.as_bytes()))
         .width(tokens.size(14.0))
         .height(tokens.size(14.0))
-        .style(move |_theme, _status| svg::Style {
-            color: Some(style.accent_color(_theme)),
+        .style(move |theme, _status| svg::Style {
+            color: Some(style.accent_color(theme)),
         });
 
     // Message text
     let message_widget = text(message)
+        .wrapping(text::Wrapping::WordOrGlyph)
         .size(tokens.text(TextRole::Label))
         .style(|theme| text::Style {
             color: Some(theme::text_primary(theme)),
         });
 
-    // Toast content
-    let content = row![
-        accent_bar,
-        Space::new().width(tokens.space(12.0)),
-        icon_widget,
-        Space::new().width(tokens.space(10.0)),
-        message_widget,
-    ]
-    .align_y(Alignment::Center)
-    .padding(
-        Padding::new(tokens.space(14.0))
-            .left(tokens.space(12.0))
-            .right(tokens.space(20.0)),
-    );
-
-    // Toast container with dark surface style
+    let message_widget = if action.is_some() {
+        message_widget.width(iced::Fill)
+    } else {
+        message_widget
+    };
+    let mut content = row![icon_widget, message_widget]
+        .spacing(tokens.space(10.0))
+        .align_y(Alignment::Center);
+    if let Some((label, message)) = action {
+        content = content.push(
+            button(text(label).size(tokens.text(TextRole::Label)))
+                .style(move |theme, status| {
+                    theme::secondary_button(theme, status, tokens.theme_metrics())
+                })
+                .on_press(message),
+        );
+    }
     container(content)
+        .width(iced::Length::Fit.max(tokens.size(480.0)))
+        .padding([tokens.space(10.0), tokens.space(14.0)])
         .style(move |theme| iced::widget::container::Style {
             // Surface elevated background
             background: Some(iced::Background::Color(theme::surface_elevated(theme))),

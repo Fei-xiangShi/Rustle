@@ -1644,7 +1644,7 @@ impl App {
             Task::batch([resolve_task, event_task])
         } else {
             self.playback.machine.pending = None;
-            Self::toast_warning(self.core.locale.get(Key::NotLoggedIn).to_string())
+            Task::done(Message::SignInNeeded)
         }
     }
 

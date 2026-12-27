@@ -207,11 +207,12 @@ impl App {
     }
 
     fn radio_load_failed(&mut self, summary: DetailSummary) -> Task<Message> {
-        let message = summary.label(self.core.locale);
         self.ui.playlist_page.load_state = PlaylistLoadState::Ready;
         if let Some(page) = &mut self.ui.playlist_page.current {
             page.total_duration = summary;
+            Task::none()
+        } else {
+            Self::toast_error(summary.label(self.core.locale))
         }
-        Self::toast_error(message)
     }
 }

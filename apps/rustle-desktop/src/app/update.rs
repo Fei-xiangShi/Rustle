@@ -33,7 +33,7 @@ mod scroll;
 mod search;
 mod settings;
 pub mod song_resolver;
-mod toast;
+pub(super) mod toast;
 mod tray;
 mod window;
 
@@ -80,12 +80,12 @@ impl App {
 
         // Try each handler in order until one handles the message
         handle!(handle_audio_index);
+        handle!(handle_toast);
         handle!(handle_navigation);
         handle!(handle_context_menu);
         handle!(handle_overlay);
         handle!(handle_database);
         handle!(handle_import);
-        handle!(handle_toast);
         handle!(handle_download);
         handle!(handle_playback);
         handle!(handle_scroll);

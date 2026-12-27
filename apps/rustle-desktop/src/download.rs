@@ -47,6 +47,9 @@ pub struct DownloadTask {
 #[derive(Debug, Default)]
 pub struct DownloadManager {
     next_attempt: u64,
+    summary_pending: bool,
+    saving_records: usize,
+    history_incomplete: bool,
     pause: Option<tokio::sync::watch::Sender<bool>>,
     pub skipped: usize,
     pub finished: usize,
@@ -105,6 +108,7 @@ impl DownloadManager {
             return false;
         }
         self.failed.retain(|t| t.song_id != song_id);
+        self.summary_pending = true;
         self.pending.push_back(DownloadTask {
             song_id,
             ncm_id,
@@ -122,6 +126,22 @@ impl DownloadManager {
             metadata,
         });
         true
+    }
+
+    fn take_summary(&mut self) -> Option<(usize, usize, bool)> {
+        if self.saving_records > 0
+            || !self.summary_pending
+            || !self.pending.is_empty()
+            || !self.active.is_empty()
+        {
+            return None;
+        }
+        self.summary_pending = false;
+        (self.finished + self.errors > 0).then_some((
+            self.finished,
+            self.errors,
+            std::mem::take(&mut self.history_incomplete),
+        ))
     }
 
     pub fn current_attempt(&self, song_id: i64, attempt: u64) -> bool {
@@ -352,6 +372,35 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn summary_waits_for_all_transfers_and_history_and_is_consumed_once() {
+        let mut manager = DownloadManager::default();
+        for id in 1..=2 {
+            manager.enqueue_song(
+                -id,
+                id as u64,
+                MusicQuality::High,
+                PathBuf::new(),
+                Default::default(),
+            );
+        }
+        assert_eq!(manager.take_summary(), None);
+        manager.schedule().unwrap();
+        manager.schedule().unwrap();
+        manager.complete(-1, PathBuf::new());
+        assert_eq!(manager.take_summary(), None);
+        manager.saving_records = 1;
+        manager.fail(
+            -2,
+            crate::error::AppError::from_code(crate::error::ErrorCode::NetworkTimeout),
+        );
+        assert_eq!(manager.take_summary(), None);
+        manager.saving_records = 0;
+        manager.history_incomplete = true;
+        assert_eq!(manager.take_summary(), Some((1, 1, true)));
+        assert_eq!(manager.take_summary(), None);
+    }
+
+    #[test]
     fn cancelling_the_last_paused_download_does_not_stall_the_next_batch() {
         let mut manager = DownloadManager::default();
         manager.enqueue_song(
@@ -363,6 +412,7 @@ mod tests {
         );
         manager.toggle_pause();
         manager.cancel(-1);
+        assert_eq!(manager.take_summary(), None);
         assert!(!manager.paused());
     }
     #[test]

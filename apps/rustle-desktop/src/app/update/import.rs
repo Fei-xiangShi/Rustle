@@ -145,7 +145,9 @@ impl App {
                 }
                 Err(error) => {
                     self.ui.importing_playlist = None;
-                    Some(Self::toast_error(locale.import_playlist_failed(error)))
+                    Some(Self::toast_error(
+                        locale.import_playlist_failed(locale.error_summary(error)),
+                    ))
                 }
             },
 
@@ -320,7 +322,7 @@ impl App {
                     })
                     .await
                     .map(|playlist_id| (root_path, playlist_id))
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::error::AppError::from)
                 },
                 Message::ImportPlaylistPrepared,
             );
@@ -346,7 +348,15 @@ impl App {
             tokio::spawn(async move {
                 if let Err(e) = scan_and_import(db, root_path, config, cache, state, tx).await {
                     tracing::error!("Scan error: {}", e);
-                    let _ = progress_tx.send(ScanProgress::Error(e.to_string()));
+                    let reason = if e
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+                    {
+                        Key::FolderDenied
+                    } else {
+                        Key::ScanFailed
+                    };
+                    let _ = progress_tx.send(ScanProgress::Error(reason));
                 }
             });
 
@@ -546,7 +556,10 @@ impl App {
                     |message| message,
                 )
             }
-            WatchEvent::Error(err) => Self::toast_warning(locale.watch_error(err)),
+            WatchEvent::Error(err) => {
+                tracing::warn!(%err, "Library watcher interrupted");
+                Self::toast_warning(locale.get(Key::WatchInterrupted))
+            }
         }
     }
 
@@ -633,15 +646,14 @@ impl App {
                     }
                     playlist.set_status(locale.skipped(file_name, explanation));
                 }
-                tracing::debug!("Skipped file {}: {}", file_name, reason);
+                tracing::debug!(?reason, "Skipped file {}", file_name);
             }
-            ScanProgress::Error(err) => {
-                tracing::error!("Scan error: {}", err);
+            ScanProgress::Error(reason) => {
                 self.library.scan_state = None;
                 self.library.scan_handle = None;
                 return Task::batch([
                     self.discard_importing_playlist(),
-                    Self::toast_error(locale.import_failed(err)),
+                    Self::toast_error(locale.get(*reason)),
                 ]);
             }
             ScanProgress::Completed {
@@ -744,7 +756,7 @@ impl App {
                 self.library.scan_handle = None;
                 return Task::batch([
                     self.discard_importing_playlist(),
-                    Self::toast_warning(locale.get(Key::ImportCancelled).to_string()),
+                    Self::toast_info(locale.get(Key::ImportCancelled).to_string()),
                 ]);
             }
         }

@@ -26,7 +26,7 @@ pub fn play_mode_button(
         (
             icons::RADIO_ACTIVE,
             locale.get(Key::DiscoverPersonalFm),
-            Message::ShowWarningToast(locale.get(Key::FmModeLocked).to_string()),
+            Message::ShowInfoToast(locale.get(Key::FmModeLocked).to_string()),
         )
     } else {
         let (icon, label) = match play_mode {

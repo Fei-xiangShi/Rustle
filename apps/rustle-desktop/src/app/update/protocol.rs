@@ -23,7 +23,7 @@ impl App {
             Ok(action) => self.dispatch_protocol_action(action),
             Err(err) => {
                 tracing::warn!("Invalid URI '{}': {}", uri, err);
-                Task::done(Message::ShowWarningToast(locale.invalid_link(err)))
+                Self::toast_warning(locale.get(crate::i18n::Key::InvalidMusicLink))
             }
         }
     }
@@ -56,9 +56,7 @@ impl App {
             ProtocolAction::PlaySong(id) => {
                 self.invalidate_open_files_autoplay();
                 let Some(client) = self.core.ncm_client.clone() else {
-                    return Task::done(Message::ShowWarningToast(
-                        locale.get(crate::i18n::Key::NotLoggedIn).to_string(),
-                    ));
+                    return Task::done(Message::SignInNeeded);
                 };
                 let Some(selection) = self.begin_playback_selection(false) else {
                     return Task::none();

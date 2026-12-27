@@ -118,6 +118,7 @@ pub struct PlayerBarView<'a> {
     pub current_favorite: Option<(u64, bool)>,
     pub progress_colors: Option<[Color; 3]>,
     pub is_buffering: bool,
+    pub buffer_percent: Option<u32>,
     pub download_progress: Option<f32>,
     pub is_fm_mode: bool,
     pub is_first_song: bool,
@@ -143,6 +144,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
         current_favorite,
         progress_colors,
         is_buffering,
+        buffer_percent,
         download_progress,
         is_fm_mode,
         is_first_song,
@@ -171,6 +173,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
             play_mode,
             current_favorite,
             is_buffering,
+            buffer_percent,
             is_fm_mode,
             is_first_song,
             current_song_cover.as_ref(),
@@ -260,6 +263,7 @@ fn build_body(
     play_mode: PlayMode,
     current_favorite: Option<(u64, bool)>,
     is_buffering: bool,
+    buffer_percent: Option<u32>,
     is_fm_mode: bool,
     is_first_song: bool,
     current_song_cover: Option<&iced::widget::image::Handle>,
@@ -280,20 +284,31 @@ fn build_body(
         tokens,
     );
 
-    let song_info = if retry {
-        button(text(locale.get(Key::PlaybackRetry)).size(tokens.text(TextRole::Label)))
-            .style(button::secondary)
-            .on_press(Message::RetryPlayback)
+    let song_info = if retry || is_buffering {
+        let status: Element<'_, Message> = if retry {
+            button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
+                .style(move |theme, status| {
+                    theme::secondary_button(theme, status, tokens.theme_metrics())
+                })
+                .on_press(Message::RetryPlayback)
+                .into()
+        } else {
+            text(
+                buffer_percent
+                    .map(|progress| locale.buffering(progress))
+                    .unwrap_or_else(|| locale.get(Key::BufferingAudio).to_owned()),
+            )
+            .size(tokens.text(TextRole::Caption))
             .into()
-    } else if is_buffering || (!is_playing && current_song.is_some()) {
+        };
+        row![container(song_info).width(Fill), status]
+            .spacing(tokens.space(6.))
+            .align_y(Alignment::Center)
+            .into()
+    } else if !is_playing && current_song.is_some() {
         iced::widget::tooltip(
             song_info,
-            text(locale.get(if is_buffering {
-                Key::BufferingAudio
-            } else {
-                Key::PlaybackPaused
-            }))
-            .size(tokens.text(TextRole::Label)),
+            text(locale.get(Key::PlaybackPaused)).size(tokens.text(TextRole::Label)),
             iced::widget::tooltip::Position::Top,
         )
         .into()

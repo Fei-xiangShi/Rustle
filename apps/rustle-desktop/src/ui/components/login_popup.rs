@@ -124,7 +124,7 @@ fn view_qr_login<'a>(
         .into()
     } else {
         container(
-            text(locale.get(Key::LoginGeneratingQr).to_string())
+            text(qr_status.unwrap_or(locale.get(Key::LoginGeneratingQr)))
                 .size(tokens.text(TextRole::Body))
                 .style(|theme| text::Style {
                     color: Some(theme::text_secondary(theme)),
@@ -145,11 +145,15 @@ fn view_qr_login<'a>(
         .into()
     };
 
-    let status_text = text(qr_status.unwrap_or(locale.get(Key::LoginInstructions)))
-        .size(tokens.text(TextRole::Body))
-        .style(|theme| text::Style {
-            color: Some(theme::text_secondary(theme)),
-        });
+    let status_text = text(if qr_code_path.is_some() {
+        qr_status.unwrap_or(locale.get(Key::LoginInstructions))
+    } else {
+        ""
+    })
+    .size(tokens.text(TextRole::Body))
+    .style(|theme| text::Style {
+        color: Some(theme::text_secondary(theme)),
+    });
 
     let refresh_button = button(
         row![

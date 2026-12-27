@@ -122,7 +122,7 @@ impl App {
                 let mut tasks = Vec::new();
                 if *skipped > 0 {
                     let text = if songs.is_empty() {
-                        locale.get(crate::i18n::Key::CannotOpenFiles).to_string()
+                        locale.unreadable_files(skipped)
                     } else {
                         locale.skipped_files(skipped)
                     };

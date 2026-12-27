@@ -28,14 +28,24 @@ impl App {
     /// Handle discover page related messages
     pub fn handle_discover(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
-            Message::RetryDiscover => {
-                let state = &self.ui.discover;
-                if state.hot_loading || state.official_loading || state.recommended_loading {
-                    return Some(Task::none());
-                }
-                Some(self.load_discover_data())
+            Message::RetryDiscover(section) => {
+                let failed: Vec<_> = self
+                    .ui
+                    .discover
+                    .failed_sections
+                    .iter()
+                    .map(|(failed, _)| *failed)
+                    .filter(|failed| {
+                        *section == crate::app::DiscoverViewMode::Overview || failed == section
+                    })
+                    .collect();
+                Some(Task::batch(
+                    failed
+                        .into_iter()
+                        .map(|failed| self.load_discover_section(failed)),
+                ))
             }
-            Message::DiscoverFailed(generation, section) => {
+            Message::DiscoverFailed(generation, section, code) => {
                 use crate::app::DiscoverViewMode::*;
                 let state = &mut self.ui.discover;
                 if state.load_generation == *generation {
@@ -45,7 +55,7 @@ impl App {
                         AllOfficial => state.official_loading = false,
                         Overview => return Some(Task::none()),
                     }
-                    state.failed_sections.push(*section);
+                    state.failed_sections.push((*section, *code));
                 }
                 Some(Task::none())
             }
@@ -124,9 +134,7 @@ impl App {
                 let playlist_id = *playlist_id;
 
                 if !self.core.is_logged_in && is_login_only_feature_playlist(playlist_id) {
-                    return Some(Self::toast_warning(
-                        self.core.locale.get(Key::NotLoggedIn).to_string(),
-                    ));
+                    return Some(Task::done(Message::SignInNeeded));
                 }
 
                 // Load and play the playlist

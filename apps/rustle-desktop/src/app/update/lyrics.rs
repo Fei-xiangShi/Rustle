@@ -47,6 +47,15 @@ impl App {
     /// Handle lyrics page related messages
     pub fn handle_lyrics(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
+            Message::RetryLyrics => {
+                if self.ui.lyrics.load_error.is_some()
+                    && !self.ui.lyrics.is_loading
+                    && let Some(song) = self.playback.current_song.clone()
+                {
+                    return Some(self.load_lyrics_async(&song));
+                }
+                Some(Task::none())
+            }
             Message::OpenLyricsPage => {
                 // Only open if there's a song playing
                 if let Some(song) = self.playback.current_song.clone() {

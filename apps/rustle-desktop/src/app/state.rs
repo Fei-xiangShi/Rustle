@@ -2509,7 +2509,8 @@ pub struct UiState {
     pub current_route: Route,
     pub search_query: String,
     pub toast: Option<Toast>,
-    pub toast_visible: bool,
+    pub toast_action: Option<crate::app::update::toast::NoticeAction>,
+    pub undo_generation: u64,
     pub toast_generation: u64,
     pub update_check_manual: Option<bool>,
     pub undo_removal: Option<crate::database::RemovedMembership>,
@@ -2625,7 +2626,8 @@ impl UiState {
             current_route: Route::Discover(DiscoverViewMode::Overview),
             search_query: String::new(),
             toast: None,
-            toast_visible: false,
+            toast_action: None,
+            undo_generation: 0,
             toast_generation: 0,
             update_check_manual: None,
             undo_removal: None,
@@ -2838,6 +2840,21 @@ mod smooth_scroll_animation_tests {
     use super::UiState;
     use crate::ui::animation::SmoothScrollTarget;
     use iced::time::Instant;
+
+    #[test]
+    fn proxy_validation_accepts_only_nonzero_ports() {
+        let mut draft = super::ProxyDraft::new(&crate::features::Settings::default().network);
+        for (input, port) in [
+            ("", None),
+            ("0", None),
+            ("65536", None),
+            (" 1 ", Some(1)),
+            ("65535", Some(65535)),
+        ] {
+            draft.port = input.into();
+            assert_eq!(draft.valid_port(), port);
+        }
+    }
 
     #[test]
     fn smooth_scroll_requests_participate_in_animation_frames() {
@@ -3317,6 +3334,10 @@ pub struct ProxyDraft {
 }
 
 impl ProxyDraft {
+    pub fn valid_port(&self) -> Option<u16> {
+        self.port.trim().parse().ok().filter(|port| *port != 0)
+    }
+
     pub fn new(network: &crate::features::settings::NetworkSettings) -> Self {
         Self {
             network: network.clone(),
@@ -3570,7 +3591,7 @@ const DISCOVER_CARD_HOVER_DURATION: Duration = Duration::from_millis(240);
 
 pub struct DiscoverPageState {
     pub guest: bool,
-    pub failed_sections: Vec<DiscoverViewMode>,
+    pub failed_sections: Vec<(DiscoverViewMode, crate::error::ErrorCode)>,
     /// Current view mode
     pub view_mode: DiscoverViewMode,
     /// Identity of the latest discover-page request batch.

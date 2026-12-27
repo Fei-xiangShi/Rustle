@@ -207,9 +207,18 @@ impl App {
                 self.ui.search.loading = false;
                 self.ui.search.error = Some(error.error.clone());
                 tracing::error!("Search failed: {}", error.error);
-                Some(Self::toast_error(
-                    locale.search_error(locale.error_summary(&error.error)),
-                ))
+                Some(Task::none())
+            }
+            Message::RetrySearch => {
+                let state = &mut self.ui.search;
+                if state.loading || state.error.take().is_none() {
+                    return Some(Task::none());
+                }
+                state.loading = true;
+                state.request_generation = state.request_generation.wrapping_add(1);
+                let (keyword, tab, page) =
+                    (state.keyword.clone(), state.active_tab, state.current_page);
+                Some(self.fetch_results(keyword, tab, page))
             }
 
             Message::SearchPageInputChanged(value) => {

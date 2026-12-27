@@ -420,9 +420,7 @@ impl App {
                         move |result| Message::NcmPlaylistRemoveResult(ncm_id, playlist_id, result),
                     ));
                 }
-                return Some(Self::toast_error(
-                    locale.get(Key::LoginRequired).to_string(),
-                ));
+                return Some(Task::done(Message::SignInNeeded));
             }
             _ => {}
         }
@@ -559,7 +557,7 @@ impl App {
         }
         let edit = edit.clone();
         let Ok((track_number, year)) = edit.numbers() else {
-            return Some(Self::toast_error(locale.get(Key::InvalidSongNumbers)));
+            return Some(Task::none());
         };
         let Some(mut song) = self.find_song_anywhere(song_id) else {
             return Some(Self::toast_error(locale.get(Key::ReadSongFailed)));

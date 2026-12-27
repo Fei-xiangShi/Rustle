@@ -909,6 +909,17 @@ fn network_section(
         ),
     ];
 
+    let invalid_host = show_proxy_details && proxy_host.trim().is_empty();
+    let invalid_port =
+        show_proxy_details && draft.is_some_and(|draft| draft.valid_port().is_none());
+    let hint = |key| {
+        text(locale.get(key))
+            .size(context.tokens.text(TextRole::Caption))
+            .style(|theme| text::Style {
+                color: Some(theme::danger(theme)),
+            })
+            .into()
+    };
     if show_proxy_details {
         items.push(divider(context));
         items.push(setting_row_with_input(
@@ -919,6 +930,9 @@ fn network_section(
             false,
             Message::UpdateProxyHost,
         ));
+        if invalid_host {
+            items.push(hint(Key::InvalidHost));
+        }
         items.push(divider(context));
         items.push(setting_row_with_input(
             context,
@@ -928,6 +942,9 @@ fn network_section(
             false,
             Message::UpdateProxyPort,
         ));
+        if invalid_port {
+            items.push(hint(Key::InvalidPort));
+        }
         items.push(divider(context));
         items.push(setting_row_with_input(
             context,
@@ -951,7 +968,13 @@ fn network_section(
     if draft.is_some() {
         items.push(
             button(text(locale.get(Key::Save)))
-                .on_press(Message::ApplyProxySettings)
+                .padding([context.tokens.space(8.0), context.tokens.space(16.0)])
+                .style(move |theme, status| {
+                    theme::secondary_button(theme, status, context.tokens.theme_metrics())
+                })
+                .on_press_maybe(
+                    (!invalid_host && !invalid_port).then_some(Message::ApplyProxySettings),
+                )
                 .into(),
         );
     }

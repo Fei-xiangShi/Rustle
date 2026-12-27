@@ -597,23 +597,13 @@ impl App {
                 let mut network = draft.network.clone();
                 network.overseas_compatibility = self.core.settings.network.overseas_compatibility;
                 if !matches!(network.proxy_type, ProxyType::None | ProxyType::System) {
-                    let Some(port) = draft
-                        .port
-                        .trim()
-                        .parse::<u16>()
-                        .ok()
-                        .filter(|port| *port != 0)
-                    else {
-                        return Some(Self::toast_error(
-                            self.core.locale.get(crate::i18n::Key::InvalidPort),
-                        ));
+                    let Some(port) = draft.valid_port() else {
+                        return Some(Task::none());
                     };
                     network.proxy_port = port;
                     network.proxy_host = network.proxy_host.trim().to_owned();
                     if network.proxy_host.is_empty() {
-                        return Some(Self::toast_error(
-                            self.core.locale.get(crate::i18n::Key::SettingsProxyHost),
-                        ));
+                        return Some(Task::none());
                     }
                 }
                 if let Some(client) = &mut self.core.ncm_client {

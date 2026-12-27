@@ -41,6 +41,16 @@ pub enum DetailSummary {
 }
 
 impl DetailSummary {
+    pub(crate) fn requires_login(&self) -> bool {
+        match self {
+            Self::Error(Key::PodcastLogin | Key::LoginRequired | Key::NotLoggedIn) => true,
+            Self::Failed(error) | Self::EpisodesFailed(error) => {
+                error.category() == crate::error::ErrorCategory::Authentication
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn label(&self, locale: Locale) -> String {
         match self {
             Self::Empty => String::new(),
@@ -244,7 +254,9 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         button(text(locale.get(key)).size(tokens.text(TextRole::Label)))
             .padding(tokens.space(6.))
             .on_press(message)
-            .style(button::secondary)
+            .style(move |theme, status| {
+                theme::secondary_button(theme, status, tokens.theme_metrics())
+            })
     };
     let mut tools = row![].align_y(Alignment::Center).spacing(tokens.space(8.));
     if !selected.is_empty() {
@@ -264,10 +276,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
     {
         tools = tools.push(action(Key::LocatePlaying, Message::LocatePlaying));
     }
-    if matches!(
-        playlist.total_duration,
-        DetailSummary::Error(Key::PodcastLogin)
-    ) {
+    if playlist.total_duration.requires_login() {
         tools = tools.push(action(Key::ClickToLogin, Message::ToggleLoginPopup));
     } else if matches!(
         playlist.total_duration,

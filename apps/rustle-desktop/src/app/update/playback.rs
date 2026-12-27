@@ -185,7 +185,7 @@ impl App {
 
             Message::CyclePlayMode => {
                 if self.is_fm_mode() {
-                    return Some(Self::toast_error(locale.get(Key::FmModeLocked).to_string()));
+                    return Some(Self::toast_info(locale.get(Key::FmModeLocked).to_string()));
                 }
 
                 self.core.settings.play_mode = self.core.settings.play_mode.next();
@@ -419,17 +419,9 @@ impl App {
                     crate::audio::PlaybackError::StreamingFailed(_)
                         | crate::audio::PlaybackError::UnsupportedStreaming(_)
                         | crate::audio::PlaybackError::NetworkError(_)
-                ) {
-                    let progress = self
-                        .playback
-                        .active_streaming_buffer
-                        .as_ref()
-                        .map(|buffer| {
-                            let target = buffer.policy().high_water_mark_bytes().max(1);
-                            (buffer.buffered_ahead().min(target) * 100 / target) as u32
-                        })
-                        .unwrap_or(0);
-                    return Self::toast_info(locale.buffering(progress));
+                ) && !self.playback_is_buffering()
+                {
+                    return Self::toast_warning(locale.get(Key::NetworkReadError));
                 }
             }
             AudioEvent::SeekStarted {

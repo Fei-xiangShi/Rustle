@@ -583,7 +583,7 @@ impl App {
                         move |result| match result {
                             Ok(true) => Message::MembershipChanged(pid, true),
                             Ok(false) => {
-                                Message::ShowWarningToast(locale.get(Key::AlreadyAdded).into())
+                                Message::ShowInfoToast(locale.get(Key::AlreadyAdded).into())
                             }
                             Err(error) => Message::WriteFailed(error.into()),
                         },

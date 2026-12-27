@@ -40,6 +40,7 @@ use crate::ui::widgets::{self, ControlSize, SliderSize};
 /// `is_maximized`: Whether the application window is currently maximized
 pub struct LyricsPageView<'a> {
     pub locale: Locale,
+    pub retry_lyrics: bool,
     pub placeholder: &'static str,
     pub song: &'a DbSong,
     pub image_state: &'a ImageState,
@@ -65,6 +66,7 @@ pub struct LyricsPageView<'a> {
 
 pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
     let LyricsPageView {
+        retry_lyrics,
         placeholder,
         locale,
         song,
@@ -97,6 +99,22 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
     let tokens = context.tokens;
     let title_bar_height = top_bar_height(&context);
 
+    let retry_panel = move || -> Element<'static, Message> {
+        container(
+            column![
+                text(placeholder).size(tokens.text(TextRole::Subtitle)),
+                button(text(locale.get(crate::i18n::Key::DownloadRetry)))
+                    .style(move |theme, status| {
+                        theme::secondary_button(theme, status, tokens.theme_metrics())
+                    })
+                    .on_press(Message::RetryLyrics),
+            ]
+            .align_x(Alignment::Center)
+            .spacing(tokens.space(12.)),
+        )
+        .center(Fill)
+        .into()
+    };
     let content: Element<'a, Message> = match lyrics_page_layout(context) {
         LyricsPageLayout::Split => {
             let artwork_panel = build_artwork_panel(ArtworkPanelView {
@@ -114,7 +132,9 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                 context,
                 presentation: ArtworkPanelPresentation::Wide,
             });
-            let lyrics_panel = if power_saving_mode {
+            let lyrics_panel = if retry_lyrics {
+                retry_panel()
+            } else if power_saving_mode {
                 build_simple_lyrics_panel(
                     placeholder,
                     cached_engine_lines,
@@ -220,7 +240,9 @@ pub fn view<'a>(view: LyricsPageView<'a>) -> Element<'a, Message> {
                             }
                         }
                         LyricsDisplayMode::Lyrics => {
-                            let lyrics_panel = if power_saving_mode {
+                            let lyrics_panel = if retry_lyrics {
+                                retry_panel()
+                            } else if power_saving_mode {
                                 build_simple_lyrics_panel(
                                     placeholder,
                                     cached_engine_lines,

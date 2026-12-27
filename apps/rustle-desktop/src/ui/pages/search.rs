@@ -115,13 +115,19 @@ fn view_for_context<'a>(
     // Content area
     let content: Element<'a, Message> = if state.loading {
         loading_state(locale, context)
-    } else if state.error.is_some() {
+    } else if let Some(error) = &state.error {
+        let (label, action) = if error.category() == crate::error::ErrorCategory::Authentication {
+            (Key::ClickToLogin, Message::ToggleLoginPopup)
+        } else {
+            (Key::DownloadRetry, Message::RetrySearch)
+        };
         container(
             column![
-                text(locale.get(Key::SearchFailed)).size(tokens.text(TextRole::Body)),
-                button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
+                text(locale.search_error(locale.error_summary(error)))
+                    .size(tokens.text(TextRole::Body)),
+                button(text(locale.get(label)).size(tokens.text(TextRole::Label)))
                     .padding(tokens.space(10.0))
-                    .on_press(Message::SearchSubmit)
+                    .on_press(action)
                     .style(move |theme, status| theme::secondary_button(
                         theme,
                         status,
