@@ -666,7 +666,7 @@ fn display_section(
     locale: Locale,
     context: ResponsiveContext,
 ) -> Element<'static, Message> {
-    use crate::features::CloseBehavior;
+    use crate::features::{CloseBehavior, settings::ThemePreference};
 
     let tokens = context.tokens;
 
@@ -675,12 +675,25 @@ fn display_section(
     column![
         setting_row(
             context,
-            locale.get(Key::SettingsDarkMode),
+            locale.get(Key::SettingsTheme),
             None,
-            toggler(settings.display.dark_mode)
-                .on_toggle(Message::UpdateDarkMode)
-                .size(tokens.text(TextRole::Title))
-                .into()
+            labeled_pick_list(
+                context,
+                vec![
+                    ThemePreference::System,
+                    ThemePreference::Light,
+                    ThemePreference::Dark
+                ],
+                Some(settings.display.theme),
+                Message::UpdateTheme,
+                move |theme| locale
+                    .get(match theme {
+                        ThemePreference::System => Key::ThemeSystem,
+                        ThemePreference::Light => Key::ThemeLight,
+                        ThemePreference::Dark => Key::ThemeDark,
+                    })
+                    .to_owned()
+            )
         ),
         divider(context),
         setting_row(

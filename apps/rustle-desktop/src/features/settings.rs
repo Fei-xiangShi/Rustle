@@ -275,11 +275,47 @@ impl EqualizerPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    pub fn is_dark(self, system: iced::theme::Mode) -> bool {
+        match self {
+            Self::System => system == iced::theme::Mode::Dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+fn deserialize_theme<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ThemePreference, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StoredTheme {
+        Preference(ThemePreference),
+        Legacy(bool),
+    }
+
+    Ok(match StoredTheme::deserialize(deserializer)? {
+        StoredTheme::Preference(theme) => theme,
+        StoredTheme::Legacy(true) => ThemePreference::Dark,
+        StoredTheme::Legacy(false) => ThemePreference::Light,
+    })
+}
+
 /// Display and interface settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisplaySettings {
-    /// Dark mode enabled
-    pub dark_mode: bool,
+    #[serde(default, alias = "dark_mode", deserialize_with = "deserialize_theme")]
+    pub theme: ThemePreference,
     /// Application language
     #[serde(default = "default_language")]
     pub language: String,
@@ -454,7 +490,7 @@ fn default_language() -> String {
 impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
-            dark_mode: true,
+            theme: ThemePreference::System,
             language: default_language(),
             power_saving_mode: false,
         }
@@ -582,6 +618,49 @@ impl std::error::Error for SettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_follows_system_unless_overridden() {
+        use iced::theme::Mode;
+        let display: DisplaySettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(display.theme, DisplaySettings::default().theme);
+        assert_eq!(display.theme, ThemePreference::System);
+        for mode in [Mode::None, Mode::Light, Mode::Dark] {
+            assert_eq!(display.theme.is_dark(mode), mode == Mode::Dark);
+            assert!(ThemePreference::Dark.is_dark(mode));
+            assert!(!ThemePreference::Light.is_dark(mode));
+        }
+    }
+
+    #[test]
+    fn theme_preserves_legacy_preferences_and_round_trips() {
+        for (value, expected) in [
+            (true, ThemePreference::Dark),
+            (false, ThemePreference::Light),
+        ] {
+            let display: DisplaySettings =
+                serde_json::from_value(serde_json::json!({"dark_mode": value})).unwrap();
+            assert_eq!(display.theme, expected);
+        }
+        for theme in [
+            ThemePreference::System,
+            ThemePreference::Light,
+            ThemePreference::Dark,
+        ] {
+            let saved = serde_json::to_value(DisplaySettings {
+                theme,
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(saved.get("dark_mode").is_none());
+            assert_eq!(
+                serde_json::from_value::<DisplaySettings>(saved)
+                    .unwrap()
+                    .theme,
+                theme
+            );
+        }
+    }
 
     #[test]
     fn only_chinese_locales_default_to_chinese() {

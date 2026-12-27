@@ -160,7 +160,8 @@ pub enum Message {
     UpdateSpectrumDecay(f32),
     UpdateSpectrumBarsMode(bool),
     /// Update display settings
-    UpdateDarkMode(bool),
+    UpdateTheme(crate::features::settings::ThemePreference),
+    SystemThemeChanged(iced::theme::Mode),
     UpdateAppLanguage(String),
     /// Update power saving mode
     UpdatePowerSavingMode(bool),
@@ -1085,7 +1086,8 @@ impl std::fmt::Debug for Message {
             Self::UpdateEqualizerPreamp(v) => simple!("UpdateEqualizerPreamp", "{:.1}", v),
             Self::UpdateSpectrumDecay(v) => simple!("UpdateSpectrumDecay", "{:.2}", v),
             Self::UpdateSpectrumBarsMode(b) => simple!("UpdateSpectrumBarsMode", "{}", b),
-            Self::UpdateDarkMode(b) => simple!("UpdateDarkMode", "{}", b),
+            Self::UpdateTheme(theme) => simple!("UpdateTheme", "{:?}", theme),
+            Self::SystemThemeChanged(mode) => simple!("SystemThemeChanged", "{:?}", mode),
             Self::UpdateAppLanguage(l) => simple!("UpdateAppLanguage", "{}", l),
             Self::UpdatePowerSavingMode(b) => simple!("UpdatePowerSavingMode", "{}", b),
             Self::UpdateLyricsFontFamily(f) => {

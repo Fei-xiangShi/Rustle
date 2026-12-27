@@ -1356,6 +1356,7 @@ pub struct CoreState {
     pub volume_before_mute: Option<f32>,
     pub settings: crate::features::Settings,
     pub locale: Locale,
+    pub system_theme: iced::theme::Mode,
     pub is_logged_in: bool,
 
     // NCM API Client
@@ -1422,6 +1423,7 @@ impl CoreState {
             volume_before_mute: None,
             settings,
             locale,
+            system_theme: iced::theme::Mode::None,
             is_logged_in: false,
             ncm_client: None,
             session_generation: 0,

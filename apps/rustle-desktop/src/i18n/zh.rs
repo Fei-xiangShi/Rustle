@@ -123,7 +123,10 @@ pub(super) const fn translate(key: Key) -> &'static str {
 
         // Settings - Display Section
         Key::SettingsDisplayTitle => "界面与显示",
-        Key::SettingsDarkMode => "深色模式",
+        Key::SettingsTheme => "主题",
+        Key::ThemeSystem => "跟随系统",
+        Key::ThemeLight => "浅色",
+        Key::ThemeDark => "深色",
         Key::SettingsLanguage => "应用语言",
         Key::SettingsPowerSavingMode => "省电模式",
         Key::SettingsPowerSavingModeDesc => "关闭动画和特效，降低 CPU 占用",

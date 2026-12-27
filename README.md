@@ -34,7 +34,7 @@
   <a href="assets/screenshots/discover.png"><img src="assets/readme/discover.webp" width="49%" alt="NetEase Cloud Music playlists"></a>
 </p>
 
-Choose a light or dark theme and control playback with media keys, the Windows system tray, the macOS menu bar and Control Center, or Linux’s tray and MPRIS2 controls.
+Rustle follows your system theme by default. You can also choose Light or Dark in Settings. Control playback with media keys, the Windows system tray, the macOS menu bar and Control Center, or Linux’s tray and MPRIS2 controls.
 
 ## Install
 

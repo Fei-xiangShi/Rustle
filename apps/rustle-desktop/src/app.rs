@@ -150,6 +150,7 @@ impl App {
             .chain(Task::done(Message::InitializeGlobalHotkeys));
 
         let init_task = Task::batch([
+            iced::system::theme().map(Message::SystemThemeChanged),
             Task::perform(cleanup, |_| Message::Noop),
             open_window_and_init_services,
             // Protocol IPC listener and URI stream
@@ -212,8 +213,13 @@ impl App {
 
     /// Application theme for a specific window
     pub fn theme(&self, _window_id: iced::window::Id) -> Theme {
-        // Access settings via core state
-        rustle_ui::theme::application(self.core.settings.display.dark_mode)
+        rustle_ui::theme::application(
+            self.core
+                .settings
+                .display
+                .theme
+                .is_dark(self.core.system_theme),
+        )
     }
 
     /// Dynamic window title based on current playback state
@@ -353,6 +359,7 @@ impl App {
 
         // Batch all subscriptions
         iced::Subscription::batch([
+            iced::system::theme_changes().map(Message::SystemThemeChanged),
             // Maintenance outlives playback/download events and retries entries
             // once their ten-minute grace expires, including while hidden.
             iced::time::every(Duration::from_secs(60)).map(|_| Message::EnforceCacheLimit),

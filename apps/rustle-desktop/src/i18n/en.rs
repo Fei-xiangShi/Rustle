@@ -127,7 +127,10 @@ pub(super) const fn translate(key: Key) -> &'static str {
 
         // Settings - Display Section
         Key::SettingsDisplayTitle => "Display & Interface",
-        Key::SettingsDarkMode => "Dark Mode",
+        Key::SettingsTheme => "Theme",
+        Key::ThemeSystem => "Follow system",
+        Key::ThemeLight => "Light",
+        Key::ThemeDark => "Dark",
         Key::SettingsLanguage => "Language",
         Key::SettingsPowerSavingMode => "Power Saving Mode",
         Key::SettingsPowerSavingModeDesc => "Disable animations and effects to reduce CPU usage",

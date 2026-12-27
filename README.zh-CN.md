@@ -34,7 +34,7 @@
   <a href="assets/screenshots/discover.png"><img src="assets/readme/discover.webp" width="49%" alt="NetEase Cloud Music playlists"></a>
 </p>
 
-支持深浅主题和全局媒体键。你也可以从 Windows 系统托盘、macOS 菜单栏与控制中心，或 Linux 托盘与 MPRIS2 媒体控件操作播放。
+主题默认跟随系统，也可以在设置中固定为浅色或深色。支持全局媒体键。你也可以从 Windows 系统托盘、macOS 菜单栏与控制中心，或 Linux 托盘与 MPRIS2 媒体控件操作播放。
 
 ## 安装
 

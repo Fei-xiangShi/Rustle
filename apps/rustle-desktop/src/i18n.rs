@@ -187,7 +187,10 @@ translation_keys! {
 
     // Settings - Display Section
     SettingsDisplayTitle,
-    SettingsDarkMode,
+    SettingsTheme,
+    ThemeSystem,
+    ThemeLight,
+    ThemeDark,
     SettingsLanguage,
     SettingsPowerSavingMode,
     SettingsPowerSavingModeDesc,

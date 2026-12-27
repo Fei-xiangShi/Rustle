@@ -340,9 +340,12 @@ impl App {
                 self.core.settings.playback.spectrum_bars_mode = *bars_mode;
                 Some(Task::perform(async { Message::SaveSettings }, |m| m))
             }
-            Message::UpdateDarkMode(enabled) => {
-                self.core.settings.display.dark_mode = *enabled;
-                tracing::info!("Dark mode: {}", enabled);
+            Message::SystemThemeChanged(mode) => {
+                self.core.system_theme = *mode;
+                Some(Task::none())
+            }
+            Message::UpdateTheme(theme) => {
+                self.core.settings.display.theme = *theme;
                 Some(Task::perform(async { Message::SaveSettings }, |m| m))
             }
             Message::UpdateAppLanguage(language) => {
