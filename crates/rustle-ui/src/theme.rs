@@ -2,7 +2,7 @@
 //! Supports both dark and light modes with consistent color palette
 
 use iced::font::Weight;
-use iced::widget::{button, container, pick_list, scrollable};
+use iced::widget::{button, container, pick_list, scrollable, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 pub mod decoration;
 pub mod palette;
@@ -647,19 +647,28 @@ pub fn settings_inactive_underline(theme: &Theme) -> Color {
     colors(theme).border
 }
 
-/// Settings input background color
-pub fn settings_input_bg(theme: &Theme) -> Color {
-    colors(theme).surface
-}
-
-/// Settings input border color
-pub fn settings_input_border(theme: &Theme) -> Color {
-    colors(theme).control_border
-}
-
-/// Settings input border hover color
-pub fn settings_input_border_hover(theme: &Theme) -> Color {
-    colors(theme).accent
+pub fn form_input(
+    theme: &Theme,
+    status: text_input::Status,
+    border_width: f32,
+    radius: f32,
+) -> text_input::Style {
+    let palette = colors(theme);
+    let color = match status {
+        text_input::Status::Hovered | text_input::Status::Focused { .. } => palette.accent,
+        _ => palette.control_border,
+    };
+    text_input::Style {
+        background: Background::Color(palette.surface),
+        border: Border {
+            color,
+            width: border_width,
+            radius: radius.into(),
+        },
+        placeholder: palette.muted,
+        value: palette.text,
+        selection: palette.accent,
+    }
 }
 
 /// Shortcut key background color
@@ -675,6 +684,25 @@ pub fn shortcut_bg(theme: &Theme) -> Color {
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn form_input_borders_contrast_in_both_themes() {
+        for dark in [false, true] {
+            let theme = application(dark);
+            let input = |status| form_input(&theme, status, 1.0, 6.0);
+            let idle = input(text_input::Status::Active);
+            assert_eq!(idle.background, Background::Color(surface(&theme)));
+            assert!(idle.border.color.relative_contrast(surface(&theme)) >= 3.0);
+            for status in [
+                text_input::Status::Hovered,
+                text_input::Status::Focused { is_hovered: false },
+            ] {
+                let border = input(status).border;
+                assert_eq!(border.color, accent(&theme));
+                assert!(border.color.relative_contrast(surface(&theme)) >= 3.0);
+            }
+        }
+    }
 
     #[test]
     fn pills_and_open_menus_follow_the_application_palette() {

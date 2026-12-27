@@ -1007,22 +1007,12 @@ where
         .padding([tokens.space(8.0), tokens.space(12.0)])
         .width(Length::Fixed(tokens.size(200.0)))
         .style(move |theme, status| {
-            let border_color = match status {
-                text_input::Status::Focused { .. } => theme::accent(theme),
-                text_input::Status::Hovered => theme::settings_input_border_hover(theme),
-                _ => theme::settings_input_border(theme),
-            };
-            text_input::Style {
-                background: iced::Background::Color(theme::settings_input_bg(theme)),
-                border: Border {
-                    color: border_color,
-                    width: tokens.size(1.0),
-                    radius: tokens.radius(RadiusRole::Small).into(),
-                },
-                placeholder: theme::settings_desc(theme),
-                value: theme::settings_label(theme),
-                selection: theme::accent(theme),
-            }
+            theme::form_input(
+                theme,
+                status,
+                tokens.size(1.0),
+                tokens.radius(RadiusRole::Small),
+            )
         });
 
     setting_row(context, label, None, input.into())

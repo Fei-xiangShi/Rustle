@@ -177,7 +177,12 @@ fn inp<'a>(
             .padding([tokens.space(8.0), tokens.space(10.0)])
             .size(tokens.text(TextRole::Body))
             .style(move |theme, status| {
-                inp_s(theme, status, tokens.radius(RadiusRole::Medium), tokens)
+                theme::form_input(
+                    theme,
+                    status,
+                    tokens.size(1.0),
+                    tokens.radius(RadiusRole::Medium),
+                )
             }),
         iced::widget::Space::new().height(tokens.space(10.0)),
     ]
@@ -206,7 +211,12 @@ fn inp2<'a>(
             .padding([tokens.space(8.0), tokens.space(10.0)])
             .size(tokens.text(TextRole::Body))
             .style(move |theme, status| {
-                inp_s(theme, status, tokens.radius(RadiusRole::Medium), tokens)
+                theme::form_input(
+                    theme,
+                    status,
+                    tokens.size(1.0),
+                    tokens.radius(RadiusRole::Medium),
+                )
             }),
     ]
     .into()
@@ -233,31 +243,6 @@ fn dim_btn(t: &iced::Theme, s: button::Status) -> button::Style {
         background: Some(iced::Background::Color(Color::TRANSPARENT)),
         text_color: tc,
         ..Default::default()
-    }
-}
-
-fn inp_s(
-    t: &iced::Theme,
-    s: text_input::Status,
-    radius: f32,
-    tokens: UiTokens,
-) -> text_input::Style {
-    let accent = theme::accent(t);
-    let c = match s {
-        text_input::Status::Focused { .. } => accent,
-        text_input::Status::Hovered => rustle_ui::theme::white(0.20),
-        _ => rustle_ui::theme::white(0.10),
-    };
-    text_input::Style {
-        background: iced::Background::Color(theme::surface(t)),
-        border: Border {
-            color: c,
-            width: tokens.size(1.0),
-            radius: Radius::new(radius),
-        },
-        placeholder: theme::text_muted(t),
-        value: theme::text_primary(t),
-        selection: accent,
     }
 }
 

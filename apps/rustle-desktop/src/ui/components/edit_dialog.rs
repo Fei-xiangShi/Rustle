@@ -102,11 +102,11 @@ pub fn view_body<'a>(props: PlaylistEditorView<'a>) -> Element<'a, Message> {
         container(cover_content)
             .width(cover_size)
             .height(cover_size)
-            .style(move |_theme| iced::widget::container::Style {
+            .style(move |theme| iced::widget::container::Style {
                 border: iced::Border {
                     radius: cover_radius.into(),
                     width: tokens.size(1.0),
-                    color: rustle_ui::theme::white(0.06)
+                    color: theme::border_color(theme),
                 },
                 ..Default::default()
             }),
@@ -116,6 +116,14 @@ pub fn view_body<'a>(props: PlaylistEditorView<'a>) -> Element<'a, Message> {
     .align_x(Alignment::Center);
 
     // Form fields
+    let input_style = move |theme: &iced::Theme, status| {
+        theme::form_input(
+            theme,
+            status,
+            tokens.size(1.0),
+            tokens.radius(RadiusRole::Small),
+        )
+    };
     let name_label = text(locale.get(Key::EditPlaylistName).to_string())
         .size(tokens.text(TextRole::Body))
         .style(|theme| text::Style {
@@ -129,17 +137,7 @@ pub fn view_body<'a>(props: PlaylistEditorView<'a>) -> Element<'a, Message> {
     .id(iced::widget::Id::new("edit_playlist_name"))
     .padding(tokens.space(12.0))
     .size(tokens.text(TextRole::BodyLarge))
-    .style(move |theme, _status| text_input::Style {
-        background: iced::Background::Color(theme::surface_container(theme)),
-        border: iced::Border {
-            color: theme::divider(theme),
-            width: tokens.size(1.0),
-            radius: tokens.radius(RadiusRole::Small).into(),
-        },
-        placeholder: theme::text_muted(theme),
-        value: theme::text_primary(theme),
-        selection: theme::accent(theme),
-    });
+    .style(input_style);
     let desc_label = text(locale.get(Key::EditPlaylistDesc).to_string())
         .size(tokens.text(TextRole::Body))
         .style(|theme| text::Style {
@@ -153,17 +151,7 @@ pub fn view_body<'a>(props: PlaylistEditorView<'a>) -> Element<'a, Message> {
     .id(iced::widget::Id::new("edit_playlist_description"))
     .padding(tokens.space(12.0))
     .size(tokens.text(TextRole::BodyLarge))
-    .style(move |theme, _status| text_input::Style {
-        background: iced::Background::Color(theme::surface_container(theme)),
-        border: iced::Border {
-            color: theme::divider(theme),
-            width: tokens.size(1.0),
-            radius: tokens.radius(RadiusRole::Small).into(),
-        },
-        placeholder: theme::text_muted(theme),
-        value: theme::text_primary(theme),
-        selection: theme::accent(theme),
-    });
+    .style(input_style);
 
     let watch_section: Element<'a, Message> = if watch_available {
         container(

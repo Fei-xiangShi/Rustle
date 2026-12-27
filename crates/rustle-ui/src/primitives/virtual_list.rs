@@ -581,6 +581,7 @@ where
                         renderer,
                         bounds,
                         &state,
+                        style.text_color,
                         internal_state.scrollbar_hovered,
                         internal_state.scrollbar_dragging,
                     );
@@ -986,6 +987,7 @@ where
         renderer: &mut Renderer,
         bounds: Rectangle,
         state: &VirtualListState,
+        foreground: Color,
         is_hovered: bool,
         is_dragging: bool,
     ) {
@@ -1009,7 +1011,7 @@ where
                     shadow: iced::Shadow::default(),
                     snap: true,
                 },
-                crate::theme::white(alpha),
+                foreground.scale_alpha(alpha),
             );
         }
     }

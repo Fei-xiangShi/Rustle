@@ -21,8 +21,7 @@ pub fn view(context: ResponsiveContext, is_dragging: bool) -> Element<'static, M
         .style(move |t| {
             // Use sidebar background, with subtle highlight when dragging
             let bg = if is_dragging {
-                // Slightly lighter when dragging
-                rustle_ui::theme::white(0.05)
+                theme::accent(t)
             } else {
                 theme::sidebar_bg(t)
             };
