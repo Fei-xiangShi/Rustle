@@ -11,6 +11,34 @@ use crate::platform::window;
 use crate::ui::overlay::{ModalKind, OverlayKind};
 
 impl App {
+    pub(super) fn exit_after_save(&mut self) -> Task<Message> {
+        if self.playback.machine.current.is_some() && !self.playback.startup_restore.in_progress {
+            self.persist_queue_snapshot();
+        }
+        let persistence = &mut self.playback.persistence;
+        persistence.exiting = true;
+        let snapshot = persistence.latest_snapshot.lock().take();
+        let volume = persistence.latest_volume.take();
+        Task::perform(
+            async move {
+                let flush = async move {
+                    for task in [snapshot, volume].into_iter().flatten() {
+                        if let Err(error) = task.await {
+                            tracing::warn!(%error, "Playback persistence worker stopped");
+                        }
+                    }
+                };
+                if tokio::time::timeout(std::time::Duration::from_secs(2), flush)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Playback persistence timed out during shutdown");
+                }
+            },
+            |_| Message::ExitReady,
+        )
+    }
+
     pub(super) fn sync_window_maximized_task() -> Task<Message> {
         iced::window::latest()
             .and_then(|id| iced::window::is_maximized(id).map(Message::WindowMaximized))
@@ -163,7 +191,7 @@ impl App {
                             )));
                     }
                     CloseBehavior::Exit => {
-                        return Some(iced::exit());
+                        return Some(self.exit_after_save());
                     }
                     CloseBehavior::MinimizeToTray => {
                         return Some(self.begin_hide_window());
@@ -178,7 +206,7 @@ impl App {
                     self.core.settings.close_behavior = CloseBehavior::Exit;
                     let _ = self.core.settings.save();
                 }
-                Some(iced::exit())
+                Some(self.exit_after_save())
             }
 
             Message::MinimizeToTray => {

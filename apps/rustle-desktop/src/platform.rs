@@ -4,7 +4,8 @@ pub use rustle_platform::{discord, global_hotkeys, keybindings, protocol, theme,
 
 pub mod media_controls {
     pub use rustle_platform::media_controls::{
-        MediaCommand, MediaHandle, MediaMetadata, MediaPlaybackStatus, MediaState, is_available,
+        MediaCommand, MediaHandle, MediaMetadata, MediaPlaybackStatus, MediaState, MediaTrackId,
+        is_available,
     };
 
     /// Start native media controls through the process-wide guarded worker

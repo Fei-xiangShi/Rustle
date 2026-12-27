@@ -167,7 +167,7 @@ impl App {
             Message::AudioFilesChanged(paths) => {
                 self.library.audio_index.paths.extend(paths.iter().cloned())
             }
-            Message::DownloadCompleted(_, _, path, _) => {
+            Message::DownloadCompleted(_, _, path, ..) => {
                 self.library.audio_index.paths.insert(PathBuf::from(path));
             }
             Message::WatcherEvent(event) => {

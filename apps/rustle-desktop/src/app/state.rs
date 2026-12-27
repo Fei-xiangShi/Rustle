@@ -1366,6 +1366,7 @@ pub struct CoreState {
     // System Integrations
     pub cover_cache: Option<Arc<CoverCache>>,
     pub mpris_handle: Option<MediaHandle>,
+    pub media_metadata: Arc<crate::platform::media_controls::MediaMetadata>,
     pub mpris_rx:
         Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<MediaCommand>>>>,
     pub tray_availability: crate::platform::tray::TrayAvailability,
@@ -1427,6 +1428,7 @@ impl CoreState {
             user_info: None,
             cover_cache: None,
             mpris_handle: None,
+            media_metadata: Default::default(),
             mpris_rx: None,
             tray_availability: crate::platform::tray::TrayAvailability::Starting,
             tray_initialization_requested: false,
@@ -1942,12 +1944,26 @@ impl App {
         }
     }
 
-    pub(crate) fn persist_output_volume(&self, volume: f32) {
+    fn persist_output_volume(&mut self, volume: f32) {
+        use std::sync::atomic::Ordering;
         if let Some(db) = &self.core.db {
             let db = db.clone();
-            tokio::spawn(async move {
-                let _ = db.update_volume(volume as f64).await;
-            });
+            let persistence = &mut self.playback.persistence;
+            let revisions = persistence.volume_revision.clone();
+            let revision = revisions.fetch_add(1, Ordering::SeqCst) + 1;
+            let writer = persistence.writer.clone();
+            persistence.latest_volume = Some(tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                if revisions.load(Ordering::SeqCst) != revision {
+                    return;
+                }
+                let _guard = writer.lock().await;
+                if revisions.load(Ordering::SeqCst) == revision
+                    && let Err(error) = db.update_volume(f64::from(volume)).await
+                {
+                    tracing::warn!(%error, "Failed to persist volume");
+                }
+            }));
         }
     }
 
@@ -1965,31 +1981,38 @@ impl App {
             return;
         };
         let origin = self.playback.machine.origin();
-        let origins: Vec<_> = (0..self.playback.queue.len())
-            .filter_map(|idx| self.playback.queue.entry(idx).map(|entry| entry.1))
-            .collect();
-        let (Ok(playback_origin), Ok(queue_origins)) = (
-            serde_json::to_string(&origin),
-            serde_json::to_string(&origins),
-        ) else {
+        let Ok(playback_origin) = serde_json::to_string(&origin) else {
             tracing::warn!("Failed to serialize playback provenance");
             return;
         };
         let queue_revision = self.playback.queue.revision();
         let saved_queue_revision = self.playback.persistence.saved_queue_revision.clone();
+        let changed = saved_queue_revision.load(Ordering::SeqCst) != queue_revision;
+        let queue_origins = if changed {
+            let origins: Vec<_> = (0..self.playback.queue.len())
+                .filter_map(|idx| self.playback.queue.entry(idx).map(|entry| entry.1))
+                .collect();
+            let Ok(encoded) = serde_json::to_string(&origins) else {
+                tracing::warn!("Failed to serialize queue provenance");
+                return;
+            };
+            Some(encoded)
+        } else {
+            None
+        };
         let mut snapshot = crate::database::DbPlaybackSnapshot {
-            songs: Some(self.playback.queue.to_vec()),
+            songs: changed.then(|| self.playback.queue.to_vec()),
             current_song: self.playback.current_song.clone(),
             queue_position: self.playback.current_index.map_or(-1, |idx| idx as i64),
             position_secs,
             personal_fm_mode: origin.is_fm(),
             playback_origin,
-            queue_origins: Some(queue_origins),
+            queue_origins,
         };
         let revisions = self.playback.persistence.revision.clone();
         let revision = revisions.fetch_add(1, Ordering::SeqCst) + 1;
         let writer = self.playback.persistence.writer.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _guard = writer.lock().await;
             if revisions.load(Ordering::SeqCst) != revision {
                 return;
@@ -2005,11 +2028,19 @@ impl App {
                 Err(error) => tracing::warn!("Failed to persist playback snapshot: {error}"),
             }
         });
+        *self.playback.persistence.latest_snapshot.lock() = Some(task);
     }
 
     pub(crate) fn set_output_volume(&mut self, volume: f32, persist: bool) {
+        if !volume.is_finite() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 1.0);
         self.apply_output_volume(volume);
         if persist {
+            if !self.playback.startup_restore.queue_loaded {
+                self.playback.startup_restore.requested_volume = Some(volume);
+            }
             self.persist_output_volume(volume);
         }
     }
@@ -2201,6 +2232,7 @@ pub struct OpenFilesState {
 
 #[derive(Debug, Clone, Default)]
 pub struct StartupRestoreState {
+    pub requested_volume: Option<f32>,
     pub playback_state_loaded: bool,
     pub queue_loaded: bool,
     pub songs_loaded: bool,
@@ -2516,7 +2548,7 @@ pub struct UiState {
 
     // Playback Controls UI
     pub seek_preview_position: Option<f32>,
-    pub save_position_counter: u32,
+    pub last_position_save: Option<Instant>,
     pub last_mpris_sync: Option<Instant>,
 
     // Sidebar
@@ -2623,7 +2655,7 @@ impl UiState {
             suppressed_recording_hotkey: None,
             queue_visible: false,
             seek_preview_position: None,
-            save_position_counter: 0,
+            last_position_save: None,
             last_mpris_sync: None,
             importing_playlist: None,
             sidebar_animations: Default::default(),

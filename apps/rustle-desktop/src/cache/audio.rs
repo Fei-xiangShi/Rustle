@@ -9,29 +9,64 @@ use std::{
     sync::Arc,
 };
 
+const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
+
+fn oversized_cover() -> DownloadError {
+    DownloadError::io(
+        "read cover",
+        io::Error::new(io::ErrorKind::InvalidData, "Cover exceeds size limit"),
+    )
+}
+
 /// Resolve artwork for both explicit downloads and streaming cache publication.
 /// A supplied cover must be readable; never silently publish without it.
 pub async fn prepare_song_tags(
     _id: u64,
     meta: &SongMetadata,
 ) -> DownloadResult<rustle_media::metadata::MetadataEdits> {
+    if matches!(&meta.cover, Some(CoverSource::Embedded { data, .. }) if data.len() > MAX_COVER_BYTES)
+    {
+        return Err(oversized_cover());
+    }
     let mut edits = meta.to_metadata_edits();
     let data = match &meta.cover {
-        Some(CoverSource::Embedded { data, .. }) => Some(data.clone()),
-        Some(CoverSource::Path(path)) if path.is_file() => Some(
-            tokio::fs::read(path)
+        Some(CoverSource::Embedded { .. }) => edits.cover_data.take(),
+        Some(CoverSource::Path(path)) if path.is_file() => {
+            use tokio::io::AsyncReadExt;
+            let file = tokio::fs::File::open(path)
                 .await
-                .map_err(|e| DownloadError::io("read cover", e))?,
-        ),
+                .map_err(|error| DownloadError::io("open cover", error))?;
+            let mut bytes = Vec::new();
+            file.take(MAX_COVER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|error| DownloadError::io("read cover", error))?;
+            if bytes.len() > MAX_COVER_BYTES {
+                return Err(oversized_cover());
+            }
+            Some(bytes)
+        }
         Some(CoverSource::Url(url)) => {
-            let response = reqwest::Client::builder()
+            let mut response = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?
                 .get(url)
                 .send()
-                .await?
-                .error_for_status()?;
-            Some(response.bytes().await?.to_vec())
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(reqwest::Error::without_url)?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(reqwest::Error::without_url)?
+            {
+                if bytes.len() + chunk.len() > MAX_COVER_BYTES {
+                    return Err(oversized_cover());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Some(bytes)
         }
         _ if meta.cover.is_some() => {
             return Err(DownloadError::io(
@@ -46,6 +81,15 @@ pub async fn prepare_song_tags(
         // blocks have a 24-bit length; an original-size PNG can exceed it even
         // when the downloaded JPEG was small. RGBA8 at 1024px fits comfortably.
         let png = tokio::task::spawn_blocking(move || {
+            let (width, height) = image::ImageReader::new(io::Cursor::new(&data))
+                .with_guessed_format()?
+                .into_dimensions()?;
+            if u64::from(width) * u64::from(height) > 32 * 1024 * 1024 {
+                return Err(image::ImageError::IoError(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Cover exceeds pixel limit",
+                )));
+            }
             let image = image::load_from_memory(&data)?;
             let image = image::DynamicImage::ImageRgba8(image.thumbnail(1024, 1024).to_rgba8());
             let mut output = io::Cursor::new(Vec::new());
@@ -320,7 +364,7 @@ mod tests {
             cover: Some(CoverSource::Url(format!("{url}/cover"))),
             ..Default::default()
         };
-        let downloaded = crate::download::task::download_song(
+        let (downloaded, file_size) = crate::download::task::download_song(
             7,
             &format!("{url}/audio"),
             &root,
@@ -331,6 +375,8 @@ mod tests {
         .await
         .unwrap();
         assert_tags(&downloaded);
+        assert_eq!(file_size, std::fs::metadata(&downloaded).unwrap().len());
+        assert_ne!(file_size, wav().len() as u64);
         let raw = root.join("raw.tmp");
         let bytes = wav();
         std::fs::write(&raw, &bytes).unwrap();

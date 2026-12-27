@@ -12,7 +12,7 @@ use iced::Task;
 use crate::app::Message;
 use crate::application::tray::{TrayLabels, TrayPresentation, TrayState};
 use crate::audio::chain::AudioProcessingChain;
-use crate::database::{Database, DbPlaybackState, DbPlaylist, DbSong, DbWatchedFolder};
+use crate::database::Database;
 use crate::features::PlayMode;
 use crate::features::import::{CoverCache, default_cache_dir};
 use crate::platform::media_controls::{MediaCommand, MediaHandle, start_media_controls};
@@ -100,101 +100,128 @@ pub fn init_database() -> BoxFuture<'static, crate::database::StorageResult<Data
 }
 
 /// Load all songs from database
-pub async fn load_songs(db: Arc<Database>) -> Vec<DbSong> {
-    db.get_all_songs().await.unwrap_or_default()
+pub async fn load_songs(db: Arc<Database>) -> Message {
+    match db.get_all_songs().await {
+        Ok(songs) => Message::SongsLoaded(songs),
+        Err(error) => Message::DatabaseError(error.into()),
+    }
 }
 
 /// Load all playlists from database
-pub async fn load_playlists(db: Arc<Database>) -> Vec<DbPlaylist> {
-    let mut playlists = db.get_all_playlists().await.unwrap_or_default();
-    for playlist in &mut playlists {
-        if playlist
-            .cover_path
-            .as_deref()
-            .is_some_and(crate::image::is_valid_local_path)
-        {
-            continue;
-        }
-        match db.get_playlist_songs(playlist.id).await {
-            Ok(songs) => {
-                restore_playlist_cover(playlist, songs.iter());
-            }
-            Err(error) => {
-                tracing::warn!(playlist_id = playlist.id, %error, "Cannot recover playlist artwork")
-            }
-        }
+pub async fn load_playlists(db: Arc<Database>) -> Message {
+    let playlists = match db.get_all_playlists().await {
+        Ok(playlists) => playlists,
+        Err(error) => return Message::DatabaseError(error.into()),
+    };
+    let (mut playlists, missing) = match tokio::task::spawn_blocking(move || {
+        let missing: Vec<_> = playlists
+            .iter()
+            .filter(|playlist| {
+                !playlist
+                    .cover_path
+                    .as_deref()
+                    .is_some_and(crate::image::is_valid_local_path)
+            })
+            .map(|playlist| playlist.id)
+            .collect();
+        (playlists, missing)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => return validation_error(error),
+    };
+    if missing.is_empty() {
+        return Message::PlaylistsLoaded(playlists);
     }
-    playlists
-}
-
-/// Load playback state from database
-pub async fn load_playback_state(db: Arc<Database>) -> Option<DbPlaybackState> {
-    db.get_playback_state().await.ok()
-}
-
-/// Load queue from database
-pub async fn load_queue(db: Arc<Database>) -> Vec<DbSong> {
-    db.get_queue().await.unwrap_or_default()
+    match db.playlist_cover_candidates(&missing).await {
+        Ok(candidates) => {
+            let covers = tokio::task::spawn_blocking(move || {
+                let mut covers = std::collections::HashMap::new();
+                for (id, path) in candidates {
+                    let file = std::path::Path::new(&path);
+                    if !covers.contains_key(&id) && file.is_absolute() && file.is_file() {
+                        covers.insert(id, path);
+                    }
+                }
+                covers
+            })
+            .await;
+            match covers {
+                Ok(mut covers) => {
+                    for playlist in &mut playlists {
+                        if let Some(path) = covers.remove(&playlist.id) {
+                            playlist.cover_path = Some(path);
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "Cover validation stopped"),
+            }
+        }
+        Err(error) => tracing::warn!(%error, "Cannot recover playlist artwork"),
+    }
+    Message::PlaylistsLoaded(playlists)
 }
 
 /// Load download history from database
-pub async fn load_download_history(db: Arc<Database>) -> Vec<crate::database::DownloadRow> {
-    db.get_all_downloads().await.unwrap_or_default()
+pub async fn load_download_history(
+    db: Arc<Database>,
+    storage: crate::features::settings::StorageSettings,
+) -> Message {
+    let rows = match db.get_all_downloads().await {
+        Ok(rows) => rows,
+        Err(error) => return Message::DatabaseError(error.into()),
+    };
+    match tokio::task::spawn_blocking(move || {
+        crate::download::DownloadManager::prepare_history(rows, &storage.effective_download_dir())
+    })
+    .await
+    {
+        Ok(history) => Message::DownloadsLoaded(history),
+        Err(error) => validation_error(error),
+    }
+}
+
+fn validation_error(error: tokio::task::JoinError) -> Message {
+    Message::DatabaseError(crate::error::AppError::new(
+        crate::error::ErrorCode::StorageRecoveryFailed,
+        format!("Local file validation failed: {error}"),
+    ))
 }
 
 /// Load all watched local library folders from database.
-pub async fn load_watched_folders(db: Arc<Database>) -> Vec<DbWatchedFolder> {
-    db.get_all_watched_folders().await.unwrap_or_default()
+pub async fn load_watched_folders(db: Arc<Database>) -> Message {
+    match db.get_all_watched_folders().await {
+        Ok(folders) => Message::WatchedFoldersLoaded(folders),
+        Err(error) => Message::DatabaseError(error.into()),
+    }
 }
 
 /// Validate all songs in database and mark unavailable local files as missing.
-/// Returns the number of songs whose availability state changed.
-/// NCM songs (file_path starts with "ncm://") are skipped as they are cloud songs
-pub async fn validate_songs(db: Arc<Database>) -> u32 {
-    let songs = match db.get_all_songs_including_missing().await {
+pub async fn validate_songs(db: Arc<Database>, queued: bool) -> Message {
+    let songs = match db.local_song_states(queued).await {
         Ok(songs) => songs,
-        Err(e) => {
-            tracing::error!("Failed to load songs for validation: {}", e);
-            return 0;
-        }
+        Err(error) => return Message::DatabaseError(error.into()),
     };
-
-    let mut changed_count = 0u32;
-
-    for song in songs {
-        // Skip NCM cloud songs - they don't have local files
-        if song.file_path.starts_with("ncm://") {
-            continue;
-        }
-
-        let path = std::path::Path::new(&song.file_path);
-        let Ok(exists) = path.try_exists() else {
-            continue;
-        };
-        if !exists {
-            if !song.is_missing {
-                tracing::info!("Marking song missing (file not found): {}", song.file_path);
-                if let Err(e) = db.mark_song_missing_by_path(&song.file_path).await {
-                    tracing::error!("Failed to mark song missing {}: {}", song.id, e);
-                } else {
-                    changed_count += 1;
-                }
-            }
-        } else if song.is_missing {
-            tracing::info!("Marking song available again: {}", song.file_path);
-            if let Err(e) = db.mark_song_available_by_path(&song.file_path).await {
-                tracing::error!("Failed to mark song available {}: {}", song.id, e);
-            } else {
-                changed_count += 1;
-            }
-        }
+    let changes = match tokio::task::spawn_blocking(move || {
+        songs
+            .into_iter()
+            .filter(|song| {
+                std::path::Path::new(&song.file_path)
+                    .try_exists()
+                    .is_ok_and(|exists| exists == song.is_missing)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    {
+        Ok(changes) => changes,
+        Err(error) => return validation_error(error),
+    };
+    match db.flip_changed_availability(&changes).await {
+        Ok(count) => Message::SongsValidated(count),
+        Err(error) => Message::DatabaseError(error.into()),
     }
-
-    if changed_count > 0 {
-        tracing::info!("Updated availability for {} songs", changed_count);
-    }
-
-    changed_count
 }
 
 /// Initialize cover cache

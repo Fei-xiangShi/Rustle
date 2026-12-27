@@ -480,11 +480,11 @@ impl App {
                 if let Some(db) = &self.core.db {
                     tasks.push(Task::perform(
                         crate::app::helpers::load_songs(db.clone()),
-                        Message::SongsLoaded,
+                        std::convert::identity,
                     ));
                     tasks.push(Task::perform(
                         crate::app::helpers::load_playlists(db.clone()),
-                        Message::PlaylistsLoaded,
+                        std::convert::identity,
                     ));
                 }
                 Some(Task::batch(tasks))

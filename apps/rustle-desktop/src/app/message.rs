@@ -221,12 +221,10 @@ pub enum Message {
     SongsLoaded(Vec<DbSong>),
     /// Playlists loaded from database
     PlaylistsLoaded(Vec<DbPlaylist>),
-    /// Playback state loaded
-    PlaybackStateLoaded(DbPlaybackState),
     /// Queue restored from database on startup (does not auto-play)
-    QueueRestored(Vec<DbSong>),
+    QueueRestored(Result<(DbPlaybackState, Vec<DbSong>), AppError>),
     /// Download history loaded from database
-    DownloadsLoaded(Vec<crate::database::DownloadRow>),
+    DownloadsLoaded(Vec<crate::download::DownloadTask>),
     /// NCM song resolved during app startup restore
     /// (queue_index, resolved_result, saved_position_secs, playback_context)
     SongResolvedForRestore(
@@ -236,7 +234,7 @@ pub enum Message {
         PlaybackContext,
     ),
     /// Songs validated - invalid entries removed
-    SongsValidated(u32),
+    SongsValidated(u64),
     /// Queue loaded from playlist (starts playing)
     QueueLoaded(u64, Vec<DbSong>),
     PlaybackSelectionLoaded(u64, Vec<Track>),
@@ -489,8 +487,15 @@ pub enum Message {
     ConfirmDownloadPlaylist,
     DownloadEnqueue(Vec<(u64, crate::metadata::SongMetadata)>),
     DownloadCancel(i64),
-    DownloadProgress(i64, u64, u64, u64, std::time::Instant),
-    DownloadCompleted(i64, u64, String, crate::api::NcmQualityLevel),
+    DownloadProgress(
+        i64,
+        u64,
+        u64,
+        u64,
+        std::time::Instant,
+        crate::api::NcmQualityLevel,
+    ),
+    DownloadCompleted(i64, u64, String, u64, crate::api::NcmQualityLevel),
     DownloadError(i64, u64, AppError),
     HistoryDeleted(i64),
     /// Delete a download history entry by song_id
@@ -511,6 +516,7 @@ pub enum Message {
     RequestClose,
     /// Confirm exit and close the application
     ConfirmExit,
+    ExitReady,
     /// Minimize to system tray
     MinimizeToTray,
     /// Toggle "remember my choice" checkbox in exit dialog
@@ -885,7 +891,7 @@ impl std::fmt::Debug for Message {
             // Large Vec data - only show count
             Self::SongsLoaded(v) => simple!("SongsLoaded", "{} songs", v.len()),
             Self::PlaylistsLoaded(v) => simple!("PlaylistsLoaded", "{} playlists", v.len()),
-            Self::QueueRestored(v) => simple!("QueueRestored", "{} songs", v.len()),
+            Self::QueueRestored(_) => simple!("QueueRestored"),
             Self::SongResolvedForRestore(idx, result, pos, context) => {
                 simple!(
                     "SongResolvedForRestore",
@@ -1021,7 +1027,6 @@ impl std::fmt::Debug for Message {
                 last,
                 generation
             ),
-            Self::PlaybackStateLoaded(_) => simple!("PlaybackStateLoaded"),
             Self::ScanProgressUpdate(_) => simple!("ScanProgressUpdate"),
             Self::WatchedFoldersLoaded(v) => {
                 simple!("WatchedFoldersLoaded", "{} folders", v.len())
@@ -1295,6 +1300,7 @@ impl std::fmt::Debug for Message {
             // Exit dialog
             Self::RequestClose => simple!("RequestClose"),
             Self::ConfirmExit => simple!("ConfirmExit"),
+            Self::ExitReady => simple!("ExitReady"),
             Self::MinimizeToTray => simple!("MinimizeToTray"),
             Self::ExitDialogRememberChanged(b) => simple!("ExitDialogRememberChanged", "{}", b),
 
@@ -1558,10 +1564,10 @@ impl std::fmt::Debug for Message {
             Self::HistoryDeleted(..) => simple!("HistoryDeleted"),
             Self::DownloadPlaylist(id) => simple!("DownloadPlaylist", "{}", id),
             Self::DownloadCancel(id) => simple!("DownloadCancel", "{}", id),
-            Self::DownloadProgress(sid, _, dl, total, _) => {
+            Self::DownloadProgress(sid, _, dl, total, ..) => {
                 simple!("DownloadProgress", "{}, {}/{}", sid, dl, total)
             }
-            Self::DownloadCompleted(sid, _, path, _) => {
+            Self::DownloadCompleted(sid, _, path, ..) => {
                 simple!("DownloadCompleted", "{}, {}", sid, path)
             }
             Self::DownloadError(sid, _, e) => simple!("DownloadError", "{}, {}", sid, e),

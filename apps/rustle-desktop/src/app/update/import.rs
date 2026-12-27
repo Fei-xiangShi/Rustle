@@ -196,13 +196,10 @@ impl App {
                         let db_for_watched = db.clone();
                         return Some(Task::batch([
                             toast,
-                            Task::perform(
-                                load_playlists(db_for_playlists),
-                                Message::PlaylistsLoaded,
-                            ),
+                            Task::perform(load_playlists(db_for_playlists), std::convert::identity),
                             Task::perform(
                                 load_watched_folders(db_for_watched),
-                                Message::WatchedFoldersLoaded,
+                                std::convert::identity,
                             ),
                         ]));
                     }
@@ -238,7 +235,7 @@ impl App {
                     let db_for_songs = db.clone();
                     let mut tasks = vec![Task::perform(
                         load_songs(db_for_songs),
-                        Message::SongsLoaded,
+                        std::convert::identity,
                     )];
 
                     if let Some(playlist_id) = playlist_id
@@ -733,7 +730,7 @@ impl App {
                             },
                             Message::ImportedPlaylistCreated,
                         ),
-                        Task::perform(load_songs(db_for_songs), Message::SongsLoaded),
+                        Task::perform(load_songs(db_for_songs), std::convert::identity),
                     ];
 
                     return Task::batch(tasks);

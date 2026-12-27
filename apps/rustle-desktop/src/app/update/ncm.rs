@@ -11,7 +11,7 @@ use crate::app::message::QrLoginStatus;
 use crate::app::state::UserInfo;
 use crate::app::{App, Message, Route};
 use crate::i18n::Key;
-use crate::ui::pages::playlist::ProfileStats;
+use crate::ui::pages::{self, playlist::ProfileStats};
 
 use super::discover::is_login_only_feature_playlist;
 
@@ -59,6 +59,24 @@ fn exact_artist_id(keyword: &str, artists: &[ArtistSummary]) -> Option<u64> {
 
 const NCM_PLAYLIST_BATCH_SIZE: usize = 120;
 
+async fn convert_playlist_batch(
+    tracks: Vec<crate::api::Track>,
+    start: usize,
+) -> Result<(Vec<crate::api::Track>, Vec<pages::PlaylistSongView>), crate::error::AppError> {
+    tokio::task::spawn_blocking(move || {
+        let views = super::page_loader::convert_ncm_tracks_to_views_with_offset(&tracks, start);
+        (tracks, views)
+    })
+    .await
+    .map_err(|error| {
+        crate::error::AppError::with_source(
+            crate::error::ErrorCode::InvariantViolation,
+            "Playlist conversion stopped",
+            error,
+        )
+    })
+}
+
 fn convert_ncm_playlist_chunks(
     playlist_id: i64,
     generation: u64,
@@ -68,8 +86,11 @@ fn convert_ncm_playlist_chunks(
     let batch_count = tracks.len().div_ceil(NCM_PLAYLIST_BATCH_SIZE);
     Task::run(
         async_stream::stream! {
-            let mut all_tracks = Vec::with_capacity(tracks.len());
             let mut cache_detail = cache_detail;
+            if let Some(detail) = &mut cache_detail {
+                detail.tracks.clear();
+                detail.tracks.reserve(tracks.len());
+            }
             if tracks.is_empty() {
                 if let Some(mut detail) = cache_detail.take() {
                     detail.tracks.clear();
@@ -83,26 +104,22 @@ fn convert_ncm_playlist_chunks(
                     true,
                 );
             } else {
+                let mut tracks = tracks.into_iter();
                 for batch_index in 0..batch_count {
                     let start = batch_index * NCM_PLAYLIST_BATCH_SIZE;
-                    let end = (start + NCM_PLAYLIST_BATCH_SIZE).min(tracks.len());
-                    let batch = tracks[start..end].to_vec();
-                    let batch_for_message = batch.clone();
-                    all_tracks.extend(batch.iter().cloned());
-                    let converted = tokio::task::spawn_blocking(move || {
-                        crate::app::update::page_loader::convert_ncm_tracks_to_views_with_offset(
-                            &batch,
-                            start,
-                        )
-                    })
-                    .await
-                    .unwrap_or_default();
-                    let is_last = batch_index + 1 == batch_count;
-                    if is_last
-                        && let Some(mut detail) = cache_detail.take() {
-                            detail.tracks = all_tracks.clone();
-                            crate::cache::save_ncm_playlist_cache(&detail).await;
+                    let batch = tracks.by_ref().take(NCM_PLAYLIST_BATCH_SIZE).collect();
+                    let (batch_for_message, converted) = match convert_playlist_batch(batch, start).await {
+                        Ok(result) => result,
+                        Err(error) => {
+                            yield Message::DetailLoadFailed(generation, playlist_id, error);
+                            return;
                         }
+                    };
+                    let is_last = batch_index + 1 == batch_count;
+                    if let Some(detail) = &mut cache_detail {
+                        detail.tracks.extend_from_slice(&batch_for_message);
+                        if is_last { crate::cache::save_ncm_playlist_cache(detail).await; }
+                    }
                     yield Message::NcmPlaylistSongsChunk(
                         generation,
                         playlist_id,
@@ -127,8 +144,11 @@ fn fetch_ncm_playlist_chunks(
     let batch_count = track_ids.len().div_ceil(NCM_PLAYLIST_BATCH_SIZE);
     Task::run(
         async_stream::stream! {
-            let mut all_tracks = Vec::new();
             let mut cache_detail = cache_detail;
+            if let Some(detail) = &mut cache_detail {
+                detail.tracks.clear();
+                detail.tracks.reserve(track_ids.len());
+            }
             if track_ids.is_empty() {
                 if let Some(mut detail) = cache_detail.take() {
                     detail.tracks.clear();
@@ -157,23 +177,18 @@ fn fetch_ncm_playlist_chunks(
                             return;
                         }
                     };
-                    let batch_for_message = tracks.clone();
-                    all_tracks.extend(tracks.iter().cloned());
-                    let batch_for_conversion = tracks.clone();
-                    let converted = tokio::task::spawn_blocking(move || {
-                        crate::app::update::page_loader::convert_ncm_tracks_to_views_with_offset(
-                            &batch_for_conversion,
-                            start,
-                        )
-                    })
-                    .await
-                    .unwrap_or_default();
-                    let is_last = batch_index + 1 == batch_count;
-                    if is_last
-                        && let Some(mut detail) = cache_detail.take() {
-                            detail.tracks = all_tracks.clone();
-                            crate::cache::save_ncm_playlist_cache(&detail).await;
+                    let (batch_for_message, converted) = match convert_playlist_batch(tracks, start).await {
+                        Ok(result) => result,
+                        Err(error) => {
+                            yield Message::DetailLoadFailed(generation, playlist_id, error);
+                            return;
                         }
+                    };
+                    let is_last = batch_index + 1 == batch_count;
+                    if let Some(detail) = &mut cache_detail {
+                        detail.tracks.extend_from_slice(&batch_for_message);
+                        if is_last { crate::cache::save_ncm_playlist_cache(detail).await; }
+                    }
                     yield Message::NcmPlaylistSongsChunk(
                         generation,
                         playlist_id,

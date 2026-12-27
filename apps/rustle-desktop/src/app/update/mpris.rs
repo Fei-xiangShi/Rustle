@@ -7,10 +7,25 @@ use std::time::Duration;
 use crate::app::message::Message;
 use crate::app::state::App;
 use crate::platform::media_controls::{
-    MediaCommand, MediaMetadata, MediaPlaybackStatus, MediaState, is_available,
+    MediaCommand, MediaMetadata, MediaPlaybackStatus, MediaState, MediaTrackId, is_available,
 };
 
 impl App {
+    fn media_track_id(&self) -> Option<MediaTrackId> {
+        let song = self.playback.current_song.as_ref()?;
+        let entry = self
+            .playback
+            .machine
+            .current
+            .as_ref()
+            .and_then(|target| target.entry)
+            .map_or(0, |entry| entry.0);
+        Some(MediaTrackId {
+            song: song.id,
+            entry,
+        })
+    }
+
     /// Handle media controls related messages
     pub fn handle_mpris(&mut self, message: &Message) -> Option<Task<Message>> {
         match message {
@@ -87,6 +102,10 @@ impl App {
                     let info = self.playback_info();
                     let current_us = info.position.as_micros() as i128;
                     let duration_us = info.duration.as_micros() as i128;
+                    #[cfg(target_os = "linux")]
+                    if duration_us > 0 && current_us + i128::from(*offset_us) > duration_us {
+                        return Some(self.update(Message::NextSong));
+                    }
                     let max_us = if duration_us > 0 {
                         duration_us
                     } else {
@@ -99,9 +118,21 @@ impl App {
                 Some(Task::none())
             }
 
-            MediaCommand::SetPosition(_track_id, position_us) => {
+            MediaCommand::SetPosition(track_id, position_us) => {
+                #[cfg(target_os = "linux")]
+                if self.media_track_id().map(MediaTrackId::mpris_path).as_ref() != Some(track_id) {
+                    return Some(Task::none());
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = track_id;
                 if self.playback_can_seek() {
                     let duration_us = self.playback_info().duration.as_micros() as i128;
+                    #[cfg(target_os = "linux")]
+                    if *position_us < 0
+                        || (duration_us > 0 && i128::from(*position_us) >= duration_us)
+                    {
+                        return Some(Task::none());
+                    }
                     let max_us = if duration_us > 0 {
                         duration_us
                     } else {
@@ -114,6 +145,15 @@ impl App {
                 Some(Task::none())
             }
 
+            #[cfg(target_os = "linux")]
+            MediaCommand::SetPlayMode(mode) => {
+                if self.is_fm_mode() || *mode == self.core.settings.play_mode {
+                    return Some(Task::none());
+                }
+                Some(self.update(Message::TrayCommand(
+                    crate::features::TrayCommand::SetPlayMode(*mode),
+                )))
+            }
             MediaCommand::SetVolume(volume) => {
                 Some(self.update(Message::SetVolume(*volume as f32)))
             }
@@ -126,7 +166,7 @@ impl App {
                 }
             }
 
-            MediaCommand::Quit => Some(iced::exit()),
+            MediaCommand::Quit => Some(self.exit_after_save()),
 
             MediaCommand::OpenUri(uri) => Some(Task::done(Message::UriReceived(uri.clone()))),
         }
@@ -144,49 +184,56 @@ impl App {
                 MediaPlaybackStatus::Paused
             };
 
+            let track_id = self.media_track_id();
+            let cached = &self.core.media_metadata;
             let metadata = if let Some(song) = &self.playback.current_song {
-                let art_url = song.cover_path.as_ref().map(|path| {
-                    if path.starts_with("http") {
-                        path.clone()
-                    } else {
-                        format!("file://{}", path)
-                    }
-                });
-
-                MediaMetadata {
-                    track_id: Some(song.id.to_string()),
-                    title: Some(song.title.clone()),
-                    artists: vec![song.artist.clone()],
-                    album: Some(song.album.clone()),
-                    album_artists: vec![],
-                    length_us: Some(song.duration_secs * 1_000_000),
-                    art_url,
+                let length_us = Some(song.duration_secs.saturating_mul(1_000_000));
+                if cached.track_id == track_id
+                    && cached.title.as_ref() == Some(&song.title)
+                    && cached.artists.first() == Some(&song.artist)
+                    && cached.album.as_ref() == Some(&song.album)
+                    && cached.length_us == length_us
+                    && cached.cover_source == song.cover_path
+                {
+                    cached.clone()
+                } else {
+                    std::sync::Arc::new(MediaMetadata {
+                        track_id,
+                        title: Some(song.title.clone()),
+                        artists: vec![song.artist.clone()],
+                        album: Some(song.album.clone()),
+                        album_artists: vec![],
+                        length_us,
+                        cover_source: song.cover_path.clone(),
+                    })
                 }
+            } else if cached.track_id.is_none() {
+                cached.clone()
             } else {
-                MediaMetadata::default()
+                Default::default()
             };
 
             let position = runtime.info.position.as_micros() as i64;
             #[cfg(target_os = "linux")]
             let volume = runtime.info.volume;
             #[cfg(target_os = "linux")]
-            let can_go_next = self
-                .playback
-                .current_index
-                .is_some_and(|i| i + 1 < self.playback.queue.len());
+            let can_go_next = self.is_fm_mode() || self.calculate_next_index().is_some();
             #[cfg(target_os = "linux")]
-            let can_go_previous = self.playback.current_index.is_some_and(|i| i > 0);
+            let can_go_previous = self.calculate_prev_index().is_some();
             #[cfg(target_os = "linux")]
             let can_play = self.playback_output_available();
             #[cfg(target_os = "linux")]
-            let can_pause = can_play;
+            let can_pause = can_play && runtime.has_loaded_audio;
             #[cfg(target_os = "linux")]
-            let can_seek = can_play;
+            let can_seek = can_play && self.playback_can_seek();
 
+            self.core.media_metadata = metadata.clone();
             let state = MediaState {
                 status,
                 metadata,
                 position_us: position,
+                #[cfg(target_os = "linux")]
+                play_mode: self.core.settings.play_mode,
                 #[cfg(target_os = "linux")]
                 volume: volume as f64,
                 #[cfg(target_os = "linux")]

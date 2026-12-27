@@ -43,6 +43,13 @@ use super::{App, Message};
 impl App {
     /// Handle messages by delegating to appropriate submodule handlers
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.playback.persistence.exiting {
+            return if matches!(message, Message::ExitReady) {
+                iced::exit()
+            } else {
+                Task::none()
+            };
+        }
         if let Message::SessionResult(generation, result) = message {
             return if generation == self.core.session_generation {
                 self.update(*result)
@@ -51,6 +58,10 @@ impl App {
             };
         }
         self.invalidate_open_files_for_message(&message);
+        if let Message::DownloadsLoaded(history) = message {
+            self.core.download_manager.merge_history(history);
+            return Task::none();
+        }
 
         macro_rules! handle {
             ($handler:ident) => {

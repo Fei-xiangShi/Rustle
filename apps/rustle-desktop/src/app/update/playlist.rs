@@ -283,7 +283,7 @@ impl App {
                     return Some(Task::batch([
                         navigation,
                         Self::toast_success(locale.get(Key::PlaylistDeleted).to_string()),
-                        Task::perform(load_watched_folders(db), Message::WatchedFoldersLoaded),
+                        Task::perform(load_watched_folders(db), std::convert::identity),
                     ]));
                 }
                 Some(Task::batch([
@@ -531,7 +531,7 @@ impl App {
                                 Err(error) => Message::WriteFailed(error.into()),
                             }
                         }),
-                        Task::perform(load_watched_folders(db3), Message::WatchedFoldersLoaded),
+                        Task::perform(load_watched_folders(db3), std::convert::identity),
                     ]));
                 }
                 Some(Task::none())

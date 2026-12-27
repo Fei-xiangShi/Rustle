@@ -1,13 +1,14 @@
 // src/app/update/database.rs
 //! Database message handlers
 
-use crate::app::playback_machine::{PlaybackOrigin, PlaybackTransaction, TransportIntent};
+use crate::app::playback_machine::{
+    PlaybackOrigin, PlaybackTransaction, QueueRestore, TransportIntent,
+};
 
 use iced::Task;
 
 use crate::app::helpers::{
-    load_download_history, load_playback_state, load_playlists, load_queue, load_songs,
-    load_watched_folders, validate_songs,
+    load_download_history, load_playlists, load_songs, load_watched_folders, validate_songs,
 };
 use crate::app::message::Message;
 use crate::app::state::App;
@@ -193,20 +194,7 @@ impl App {
             .as_deref()
             .and_then(|value| serde_json::from_str::<PlaybackOrigin>(value).ok())
             .unwrap_or(origin);
-        let origins = state
-            .queue_origins
-            .as_deref()
-            .and_then(|value| serde_json::from_str::<Vec<PlaybackOrigin>>(value).ok());
-        for index in 0..self.playback.queue.len() {
-            let entry_origin = origins
-                .as_ref()
-                .and_then(|origins| origins.get(index))
-                .copied()
-                .unwrap_or(origin);
-            self.playback.machine.observe_restored_origin(entry_origin);
-            self.playback.queue.set_origin(index, entry_origin);
-        }
-        // Legacy snapshots carry only a queue-wide FM bit.
+        self.playback.machine.observe_restored_origin(origin);
         self.playback.queue.set_origin(idx, origin);
         self.playback.machine.intent = TransportIntent::Pause;
         let background_task = Task::none();
@@ -295,27 +283,32 @@ impl App {
             Message::DatabaseReady(db) => {
                 tracing::info!("Database initialized successfully");
                 self.core.db = Some(db.clone());
+                if let Some(volume) = self.playback.startup_restore.requested_volume {
+                    self.set_output_volume(volume, true);
+                }
 
-                // First validate songs in background, then load data
+                let restore = Task::perform(
+                    {
+                        let db = db.clone();
+                        async move { db.restore_playback().await.map_err(Into::into) }
+                    },
+                    Message::QueueRestored,
+                );
+                let queue = Task::perform(validate_songs(db.clone(), true), std::convert::identity)
+                    .chain(restore);
+                let library =
+                    Task::perform(validate_songs(db.clone(), false), std::convert::identity);
                 Some(Task::batch([
-                    // Background validation - runs first to clean up invalid entries
-                    Task::perform(validate_songs(db.clone()), Message::SongsValidated),
-                    // Load data (will run in parallel, but validation is fast)
-                    Task::perform(load_songs(db.clone()), Message::SongsLoaded),
-                    Task::perform(load_playlists(db.clone()), Message::PlaylistsLoaded),
+                    Task::batch([queue, library]).chain(Task::perform(
+                        load_songs(db.clone()),
+                        std::convert::identity,
+                    )),
+                    Task::perform(load_playlists(db.clone()), std::convert::identity),
+                    Task::perform(load_watched_folders(db.clone()), std::convert::identity),
                     Task::perform(
-                        load_watched_folders(db.clone()),
-                        Message::WatchedFoldersLoaded,
+                        load_download_history(db.clone(), self.core.settings.storage.clone()),
+                        std::convert::identity,
                     ),
-                    Task::perform(load_playback_state(db.clone()), |state| match state {
-                        Some(state) => Message::PlaybackStateLoaded(state),
-                        None => Message::DatabaseError(crate::error::AppError::new(
-                            crate::error::ErrorCode::StorageNotFound,
-                            "No saved playback state was found",
-                        )),
-                    }),
-                    Task::perform(load_queue(db.clone()), Message::QueueRestored),
-                    Task::perform(load_download_history(db.clone()), Message::DownloadsLoaded),
                 ]))
             }
 
@@ -325,13 +318,9 @@ impl App {
                 Some(Task::none())
             }
 
-            Message::SongsValidated(removed_count) => {
-                if *removed_count > 0 {
-                    tracing::info!("Validated songs: {} invalid entries removed", removed_count);
-                    // Reload songs after validation to get clean list
-                    if let Some(db) = &self.core.db {
-                        return Some(Task::perform(load_songs(db.clone()), Message::SongsLoaded));
-                    }
+            Message::SongsValidated(changed_count) => {
+                if *changed_count > 0 {
+                    tracing::info!("Updated availability for {} songs", changed_count);
                 }
                 Some(Task::none())
             }
@@ -361,35 +350,61 @@ impl App {
                 Some(Task::none())
             }
 
-            Message::PlaybackStateLoaded(state) => {
+            Message::QueueRestored(Err(error)) => {
+                self.playback.startup_restore.queue_loaded = true;
+                self.finish_startup_restore();
+                Some(Task::batch([
+                    Task::done(Message::DatabaseError(error.clone())),
+                    self.flush_open_local_files(),
+                ]))
+            }
+            Message::QueueRestored(Ok((state, queue))) => {
                 tracing::info!(
                     "Loaded playback state: position={}, volume={}",
                     state.position_secs,
                     state.volume
                 );
-                self.set_output_volume(state.volume as f32, false);
-                self.playback.saved_state = Some(state.clone());
+                let volume = self
+                    .playback
+                    .startup_restore
+                    .requested_volume
+                    .take()
+                    .unwrap_or(state.volume as f32);
                 self.playback.startup_restore.playback_state_loaded = true;
-                self.refresh_playback_runtime();
-                Some(self.try_restore_startup_playback())
-            }
-
-            Message::QueueRestored(queue) => {
                 tracing::info!("Restored {} songs in queue", queue.len());
-                self.store_db_song_cover_paths(queue);
-                self.clear_shuffle_cache();
-                self.playback.queue_artists_by_song_id.clear();
-                if self.playback.machine.current.is_none()
-                    && self.playback.machine.pending.is_none()
-                {
-                    self.playback
-                        .queue
-                        .replace(queue.clone(), PlaybackOrigin::Normal);
+                let outcome = self.playback.queue.restore(
+                    &mut self.playback.machine,
+                    queue,
+                    state.queue_origins.as_deref(),
+                    state.personal_fm_mode && state.playback_origin.is_none(),
+                );
+                if outcome == QueueRestore::LoadedOrigins && state.queue_matches_storage {
+                    self.playback.persistence.saved_queue_revision.store(
+                        self.playback.queue.revision(),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
                 }
+                let restored = outcome != QueueRestore::Skipped;
+                let mut saved = state.clone();
+                saved.queue_origins = None;
+                if restored {
+                    self.store_db_song_cover_paths(queue);
+                    self.clear_shuffle_cache();
+                    self.playback.queue_artists_by_song_id.clear();
+                    self.cache_shuffle_indices();
+                } else {
+                    self.finish_startup_restore();
+                }
+                if !restored
+                    || self.open_files_requested()
+                    || self.playback.startup_restore.completed
+                {
+                    saved.position_secs = 0.0;
+                }
+                self.playback.saved_state = Some(saved);
+                self.refresh_playback_runtime();
+                self.set_output_volume(volume, false);
                 self.playback.startup_restore.queue_loaded = true;
-
-                // Initialize shuffle cache for preloading (must be done before preload)
-                self.cache_shuffle_indices();
 
                 // Restore yields to opened files first, then the flush that was
                 // waiting for the queue can run.

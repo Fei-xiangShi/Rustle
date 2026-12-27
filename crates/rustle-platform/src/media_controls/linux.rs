@@ -1,13 +1,13 @@
 //! Linux MPRIS D-Bus integration using LocalPlayerInterface trait
 
-use crate::{APP_BINARY_NAME, APP_DISPLAY_NAME, APP_ID};
+use crate::{APP_DISPLAY_NAME, APP_ID};
 use mpris_server::{
     LocalPlayerInterface, LocalRootInterface, LocalServer, LoopStatus, Metadata, PlaybackRate,
     PlaybackStatus, Property, Time, TrackId, Volume,
     zbus::{Result, fdo},
 };
-use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
+use rustle_domain::playback::PlayMode;
+use tokio::sync::{mpsc, watch};
 
 use super::{MediaCommand, MediaMetadata, MediaPlaybackStatus, MediaState};
 
@@ -15,10 +15,9 @@ use super::{MediaCommand, MediaMetadata, MediaPlaybackStatus, MediaState};
 fn to_mpris_metadata(meta: &MediaMetadata) -> Metadata {
     let mut builder = Metadata::builder();
 
-    if let Some(ref track_id) = meta.track_id {
+    if let Some(track_id) = meta.track_id {
         builder = builder.trackid(
-            TrackId::try_from(format!("/org/{}/track/{}", APP_BINARY_NAME, track_id))
-                .unwrap_or(TrackId::NO_TRACK),
+            TrackId::try_from(track_id.mpris_path().as_str()).unwrap_or(TrackId::NO_TRACK),
         );
     }
 
@@ -42,8 +41,8 @@ fn to_mpris_metadata(meta: &MediaMetadata) -> Metadata {
         builder = builder.length(Time::from_micros(length));
     }
 
-    if let Some(ref art_url) = meta.art_url {
-        builder = builder.art_url(art_url);
+    if let Some(art_url) = meta.art_url() {
+        builder = builder.art_url(art_url.as_ref());
     }
 
     builder.build()
@@ -59,38 +58,53 @@ impl From<MediaPlaybackStatus> for PlaybackStatus {
     }
 }
 
-// Shared state between the app and MPRIS
-#[derive(Debug, Clone)]
-struct MprisSharedState {
-    status: Arc<Mutex<PlaybackStatus>>,
-    metadata: Arc<Mutex<Metadata>>,
-    volume: Arc<Mutex<f64>>,
-    position: Arc<Mutex<Time>>,
-    can_go_next: Arc<Mutex<bool>>,
-    can_go_previous: Arc<Mutex<bool>>,
-    can_play: Arc<Mutex<bool>>,
-    can_pause: Arc<Mutex<bool>>,
-    can_seek: Arc<Mutex<bool>>,
-}
-
-impl Default for MprisSharedState {
-    fn default() -> Self {
-        Self {
-            status: Arc::new(Mutex::new(PlaybackStatus::Stopped)),
-            metadata: Arc::new(Mutex::new(Metadata::default())),
-            volume: Arc::new(Mutex::new(1.0)),
-            position: Arc::new(Mutex::new(Time::ZERO)),
-            can_go_next: Arc::new(Mutex::new(false)),
-            can_go_previous: Arc::new(Mutex::new(false)),
-            can_play: Arc::new(Mutex::new(false)),
-            can_pause: Arc::new(Mutex::new(false)),
-            can_seek: Arc::new(Mutex::new(false)),
-        }
+fn loop_status(mode: PlayMode) -> LoopStatus {
+    match mode {
+        PlayMode::LoopOne => LoopStatus::Track,
+        PlayMode::LoopAll => LoopStatus::Playlist,
+        _ => LoopStatus::None,
     }
 }
 
+fn changed_properties(previous: Option<&MediaState>, state: &MediaState) -> Vec<Property> {
+    let mut changes = Vec::new();
+    if previous.is_none_or(|old| old.status != state.status) {
+        changes.push(Property::PlaybackStatus(state.status.into()));
+    }
+    if previous.is_none_or(|old| old.metadata != state.metadata) {
+        changes.push(Property::Metadata(to_mpris_metadata(&state.metadata)));
+    }
+    if previous.is_none_or(|old| loop_status(old.play_mode) != loop_status(state.play_mode)) {
+        changes.push(Property::LoopStatus(loop_status(state.play_mode)));
+    }
+    if previous.is_none_or(|old| {
+        (old.play_mode == PlayMode::Shuffle) != (state.play_mode == PlayMode::Shuffle)
+    }) {
+        changes.push(Property::Shuffle(state.play_mode == PlayMode::Shuffle));
+    }
+    if previous.is_none_or(|old| old.volume != state.volume) {
+        changes.push(Property::Volume(state.volume));
+    }
+    if previous.is_none_or(|old| old.can_go_next != state.can_go_next) {
+        changes.push(Property::CanGoNext(state.can_go_next));
+    }
+    if previous.is_none_or(|old| old.can_go_previous != state.can_go_previous) {
+        changes.push(Property::CanGoPrevious(state.can_go_previous));
+    }
+    if previous.is_none_or(|old| old.can_play != state.can_play) {
+        changes.push(Property::CanPlay(state.can_play));
+    }
+    if previous.is_none_or(|old| old.can_pause != state.can_pause) {
+        changes.push(Property::CanPause(state.can_pause));
+    }
+    if previous.is_none_or(|old| old.can_seek != state.can_seek) {
+        changes.push(Property::CanSeek(state.can_seek));
+    }
+    changes
+}
+
 struct MprisPlayer {
-    state: MprisSharedState,
+    state: watch::Receiver<MediaState>,
     cmd_tx: mpsc::UnboundedSender<MediaCommand>,
 }
 
@@ -200,15 +214,22 @@ impl LocalPlayerInterface for MprisPlayer {
     }
 
     async fn playback_status(&self) -> fdo::Result<PlaybackStatus> {
-        let status = self.state.status.lock().unwrap();
-        Ok(*status)
+        Ok(self.state.borrow().status.into())
     }
 
     async fn loop_status(&self) -> fdo::Result<LoopStatus> {
-        Ok(LoopStatus::None)
+        Ok(loop_status(self.state.borrow().play_mode))
     }
 
-    async fn set_loop_status(&self, _loop_status: LoopStatus) -> Result<()> {
+    async fn set_loop_status(&self, status: LoopStatus) -> Result<()> {
+        if status != loop_status(self.state.borrow().play_mode) {
+            let mode = match status {
+                LoopStatus::None => PlayMode::Sequential,
+                LoopStatus::Track => PlayMode::LoopOne,
+                LoopStatus::Playlist => PlayMode::LoopAll,
+            };
+            let _ = self.cmd_tx.send(MediaCommand::SetPlayMode(mode));
+        }
         Ok(())
     }
 
@@ -221,21 +242,27 @@ impl LocalPlayerInterface for MprisPlayer {
     }
 
     async fn shuffle(&self) -> fdo::Result<bool> {
-        Ok(false)
+        Ok(self.state.borrow().play_mode == PlayMode::Shuffle)
     }
 
-    async fn set_shuffle(&self, _shuffle: bool) -> Result<()> {
+    async fn set_shuffle(&self, shuffle: bool) -> Result<()> {
+        if shuffle != (self.state.borrow().play_mode == PlayMode::Shuffle) {
+            let mode = if shuffle {
+                PlayMode::Shuffle
+            } else {
+                PlayMode::Sequential
+            };
+            let _ = self.cmd_tx.send(MediaCommand::SetPlayMode(mode));
+        }
         Ok(())
     }
 
     async fn metadata(&self) -> fdo::Result<Metadata> {
-        let metadata = self.state.metadata.lock().unwrap();
-        Ok(metadata.clone())
+        Ok(to_mpris_metadata(&self.state.borrow().metadata))
     }
 
     async fn volume(&self) -> fdo::Result<Volume> {
-        let volume = self.state.volume.lock().unwrap();
-        Ok(*volume)
+        Ok(self.state.borrow().volume)
     }
 
     async fn set_volume(&self, volume: Volume) -> Result<()> {
@@ -244,8 +271,7 @@ impl LocalPlayerInterface for MprisPlayer {
     }
 
     async fn position(&self) -> fdo::Result<Time> {
-        let position = self.state.position.lock().unwrap();
-        Ok(*position)
+        Ok(Time::from_micros(self.state.borrow().position_us))
     }
 
     async fn minimum_rate(&self) -> fdo::Result<PlaybackRate> {
@@ -257,28 +283,23 @@ impl LocalPlayerInterface for MprisPlayer {
     }
 
     async fn can_go_next(&self) -> fdo::Result<bool> {
-        let can_go_next = self.state.can_go_next.lock().unwrap();
-        Ok(*can_go_next)
+        Ok(self.state.borrow().can_go_next)
     }
 
     async fn can_go_previous(&self) -> fdo::Result<bool> {
-        let can_go_previous = self.state.can_go_previous.lock().unwrap();
-        Ok(*can_go_previous)
+        Ok(self.state.borrow().can_go_previous)
     }
 
     async fn can_play(&self) -> fdo::Result<bool> {
-        let can_play = self.state.can_play.lock().unwrap();
-        Ok(*can_play)
+        Ok(self.state.borrow().can_play)
     }
 
     async fn can_pause(&self) -> fdo::Result<bool> {
-        let can_pause = self.state.can_pause.lock().unwrap();
-        Ok(*can_pause)
+        Ok(self.state.borrow().can_pause)
     }
 
     async fn can_seek(&self) -> fdo::Result<bool> {
-        let can_seek = self.state.can_seek.lock().unwrap();
-        Ok(*can_seek)
+        Ok(self.state.borrow().can_seek)
     }
 
     async fn can_control(&self) -> fdo::Result<bool> {
@@ -289,26 +310,17 @@ impl LocalPlayerInterface for MprisPlayer {
 /// Handle to control media controls from the application (Linux implementation)
 #[derive(Debug, Clone)]
 pub struct LinuxMediaHandle {
-    state: MprisSharedState,
-    state_tx: mpsc::UnboundedSender<MediaState>,
+    state_tx: watch::Sender<MediaState>,
+    seek_tx: mpsc::UnboundedSender<i64>,
 }
 
 impl LinuxMediaHandle {
-    /// Update MPRIS state and notify D-Bus clients
     pub fn update(&self, state: MediaState) {
-        // Update shared state for on-demand queries
-        *self.state.status.lock().unwrap() = state.status.into();
-        *self.state.metadata.lock().unwrap() = to_mpris_metadata(&state.metadata);
-        *self.state.volume.lock().unwrap() = state.volume;
-        *self.state.position.lock().unwrap() = Time::from_micros(state.position_us);
-        *self.state.can_go_next.lock().unwrap() = state.can_go_next;
-        *self.state.can_go_previous.lock().unwrap() = state.can_go_previous;
-        *self.state.can_play.lock().unwrap() = state.can_play;
-        *self.state.can_pause.lock().unwrap() = state.can_pause;
-        *self.state.can_seek.lock().unwrap() = state.can_seek;
+        self.state_tx.send_replace(state);
+    }
 
-        // Send state to MPRIS thread for PropertiesChanged signal
-        let _ = self.state_tx.send(state);
+    pub fn seeked(&self, position_us: i64) {
+        let _ = self.seek_tx.send(position_us);
     }
 }
 
@@ -317,10 +329,13 @@ pub fn start(
     spawn_worker: crate::runtime::WorkerSpawner,
 ) -> (LinuxMediaHandle, mpsc::UnboundedReceiver<MediaCommand>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (state_tx, mut state_rx) = mpsc::unbounded_channel::<MediaState>();
-    let state = MprisSharedState::default();
+    let (state_tx, mut state_rx) = watch::channel(MediaState {
+        volume: 1.0,
+        ..Default::default()
+    });
+    let (seek_tx, mut seek_rx) = mpsc::unbounded_channel();
     let player = MprisPlayer {
-        state: state.clone(),
+        state: state_rx.clone(),
         cmd_tx: cmd_tx.clone(),
     };
 
@@ -355,17 +370,22 @@ pub fn start(
                 tokio::select! {
                     _ = server.run() => {}
                     _ = async {
-                        while let Some(state) = state_rx.recv().await {
-                            // Send PropertiesChanged signal to notify clients like Waybar
-                            let _ = server.properties_changed([
-                                Property::PlaybackStatus(state.status.into()),
-                                Property::Metadata(to_mpris_metadata(&state.metadata)),
-                                Property::CanGoNext(state.can_go_next),
-                                Property::CanGoPrevious(state.can_go_previous),
-                                Property::CanPlay(state.can_play),
-                                Property::CanPause(state.can_pause),
-                                Property::CanSeek(state.can_seek),
-                            ]).await;
+                        let mut published = None;
+                        while state_rx.changed().await.is_ok() {
+                            let state = state_rx.borrow_and_update().clone();
+                            let changes = changed_properties(published.as_ref(), &state);
+                            if !changes.is_empty() && let Err(error) = server.properties_changed(changes).await {
+                                tracing::warn!(%error, "MPRIS update failed");
+                                continue;
+                            }
+                            published = Some(state);
+                        }
+                    } => {}
+                    _ = async {
+                        while let Some(position) = seek_rx.recv().await {
+                            if let Err(error) = server.emit(mpris_server::Signal::Seeked { position: Time::from_micros(position) }).await {
+                                tracing::warn!(%error, "MPRIS seek notification failed");
+                            }
                         }
                     } => {}
                 }
@@ -379,5 +399,42 @@ pub fn start(
         );
     }
 
-    (LinuxMediaHandle { state, state_tx }, cmd_rx)
+    (LinuxMediaHandle { state_tx, seek_tx }, cmd_rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_negative_song_ids_have_distinct_valid_object_paths() {
+        let first = super::super::MediaTrackId {
+            song: -42,
+            entry: 1,
+        };
+        let next = super::super::MediaTrackId { entry: 2, ..first };
+        assert_ne!(first.mpris_path(), next.mpris_path());
+        assert!(TrackId::try_from(first.mpris_path().as_str()).is_ok());
+        assert!(TrackId::try_from(next.mpris_path().as_str()).is_ok());
+    }
+
+    #[test]
+    fn position_only_updates_do_not_republish_properties() {
+        let previous = MediaState::default();
+        let mut current = MediaState {
+            position_us: 2_000_000,
+            ..previous.clone()
+        };
+        assert!(changed_properties(Some(&previous), &current).is_empty());
+        current.volume = 0.75;
+        assert_eq!(
+            changed_properties(Some(&previous), &current),
+            [Property::Volume(0.75)]
+        );
+        current.play_mode = PlayMode::LoopOne;
+        assert!(
+            changed_properties(Some(&previous), &current)
+                .contains(&Property::LoopStatus(LoopStatus::Track))
+        );
+    }
 }

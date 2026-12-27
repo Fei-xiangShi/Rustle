@@ -140,7 +140,10 @@ impl App {
                     }
                     // Opened files are now library songs; refresh the library view.
                     if let Some(db) = &self.core.db {
-                        tasks.push(Task::perform(load_songs(db.clone()), Message::SongsLoaded));
+                        tasks.push(Task::perform(
+                            load_songs(db.clone()),
+                            std::convert::identity,
+                        ));
                     }
                 }
                 // Requests that completed their debounce while this import ran

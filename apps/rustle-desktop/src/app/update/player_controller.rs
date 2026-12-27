@@ -943,6 +943,9 @@ impl App {
             }
         }
         self.playback.retry_entry = None;
+        if pending.kind != PendingPlaybackKind::RestartCurrent {
+            self.cache_shuffle_indices();
+        }
         let task = self.commit_current_song_playback_state(queue_index, song.clone(), playing);
         if pending.kind == PendingPlaybackKind::RestartCurrent {
             return task;
@@ -957,7 +960,6 @@ impl App {
                 let _ = db.record_play(song_id, 0, false).await;
             });
         }
-        self.cache_shuffle_indices();
         self.refresh_preload_window();
         // Natural FM progression activates the next track through a scheduled
         // transition and never passes through `play_next_song`; refill here so
@@ -1677,7 +1679,7 @@ impl App {
         self.playback.current_index
     }
 
-    fn calculate_next_index(&self) -> Option<usize> {
+    pub(super) fn calculate_next_index(&self) -> Option<usize> {
         let nav = QueueNavigator::new(
             self.playback.queue.len(),
             self.navigation_index(),
@@ -1687,7 +1689,7 @@ impl App {
         nav.next_index()
     }
 
-    fn calculate_prev_index(&self) -> Option<usize> {
+    pub(super) fn calculate_prev_index(&self) -> Option<usize> {
         let nav = QueueNavigator::new(
             self.playback.queue.len(),
             self.navigation_index(),

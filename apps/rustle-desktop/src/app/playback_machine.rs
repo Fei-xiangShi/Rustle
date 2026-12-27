@@ -32,7 +32,7 @@ impl PlaybackOrigin {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QueueEntryId(u64);
+pub struct QueueEntryId(pub(crate) u64);
 
 /// The only structural mutation surface for the queue. Metadata updates may
 /// mutate songs, but cannot reorder entries without moving their identities.
@@ -51,7 +51,44 @@ impl std::ops::Deref for PlaybackQueue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueRestore {
+    Skipped,
+    RebuiltOrigins,
+    LoadedOrigins,
+}
+
 impl PlaybackQueue {
+    pub fn restore(
+        &mut self,
+        machine: &mut PlaybackMachine,
+        songs: &[DbSong],
+        encoded_origins: Option<&str>,
+        legacy_fm: bool,
+    ) -> QueueRestore {
+        if self.revision != 0 || machine.current.is_some() || machine.pending.is_some() {
+            return QueueRestore::Skipped;
+        }
+        let fallback = if legacy_fm {
+            PlaybackOrigin::PersonalFm { session: 0 }
+        } else {
+            PlaybackOrigin::Normal
+        };
+        let origins = encoded_origins
+            .and_then(|value| serde_json::from_str::<Vec<PlaybackOrigin>>(value).ok())
+            .filter(|origins| origins.len() == songs.len());
+        self.replace(songs.to_vec(), fallback);
+        if let Some(origins) = origins {
+            for (entry, origin) in self.entries.iter_mut().zip(origins) {
+                machine.observe_restored_origin(origin);
+                entry.1 = origin;
+            }
+            QueueRestore::LoadedOrigins
+        } else {
+            QueueRestore::RebuiltOrigins
+        }
+    }
+
     pub fn replace(&mut self, songs: Vec<DbSong>, origin: PlaybackOrigin) {
         self.clear();
         self.extend_with_origin(songs, origin);
@@ -102,8 +139,10 @@ impl PlaybackQueue {
         self.entries.iter().position(|entry| entry.0 == id)
     }
     pub fn set_origin(&mut self, idx: usize, origin: PlaybackOrigin) {
-        self.revision += 1;
-        self.entries[idx].1 = origin;
+        if self.entries[idx].1 != origin {
+            self.revision += 1;
+            self.entries[idx].1 = origin;
+        }
     }
     pub fn has_origin(&self, origin: PlaybackOrigin) -> bool {
         self.entries.iter().any(|entry| entry.1 == origin)
@@ -113,15 +152,15 @@ impl PlaybackQueue {
     /// rest. Returns how many entries were removed.
     pub fn remove_personal_fm_entries(&mut self) -> usize {
         let before = self.entries.len();
-        let mut index = 0;
-        while index < self.entries.len() {
-            if self.entries[index].1.is_fm() {
-                self.entries.remove(index);
-                self.songs.remove(index);
-            } else {
-                index += 1;
-            }
-        }
+        let mut entries = self.entries.iter();
+        self.songs.retain(|_| {
+            !entries
+                .next()
+                .expect("queue identities match songs")
+                .1
+                .is_fm()
+        });
+        self.entries.retain(|(_, origin)| !origin.is_fm());
         let removed = before - self.entries.len();
         if removed > 0 {
             self.revision += 1;
@@ -365,6 +404,10 @@ impl PlaybackMachine {
 
 /// Serialize/coalesce snapshots so an older async write cannot overwrite a newer commit.
 pub struct PlaybackPersistence {
+    pub exiting: bool,
+    pub latest_snapshot: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub latest_volume: Option<tokio::task::JoinHandle<()>>,
+    pub volume_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub writer: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub saved_queue_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -373,6 +416,10 @@ pub struct PlaybackPersistence {
 impl Default for PlaybackPersistence {
     fn default() -> Self {
         Self {
+            exiting: false,
+            latest_snapshot: Default::default(),
+            latest_volume: None,
+            volume_revision: Default::default(),
             revision: Default::default(),
             writer: Default::default(),
             saved_queue_revision: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
@@ -404,6 +451,47 @@ mod tests {
             id,
             ..Track::default()
         })
+    }
+
+    #[test]
+    fn queue_origins_survive_without_a_current_track_and_reserve_fm_sessions() {
+        let mut machine = PlaybackMachine::default();
+        let mut queue = PlaybackQueue::default();
+        let origins = [
+            PlaybackOrigin::Ncm { source_id: 8 },
+            PlaybackOrigin::PersonalFm { session: 42 },
+        ];
+        let encoded = serde_json::to_string(&origins).unwrap();
+        assert_eq!(
+            queue.restore(&mut machine, &[song(1), song(1)], Some(&encoded), false),
+            QueueRestore::LoadedOrigins
+        );
+        let revision = queue.revision();
+        queue.set_origin(0, origins[0]);
+        assert_eq!(queue.revision(), revision);
+        assert_eq!(queue.entry(0).unwrap().1, origins[0]);
+        assert_eq!(queue.entry(1).unwrap().1, origins[1]);
+        assert_eq!(machine.select(true).0, 43);
+        queue.set_origin(0, PlaybackOrigin::Normal);
+        assert_ne!(queue.revision(), revision);
+    }
+
+    #[test]
+    fn late_restore_does_not_replace_an_edited_or_cleared_queue() {
+        let mut machine = PlaybackMachine::default();
+        let mut queue = PlaybackQueue::default();
+        queue.push(song(9));
+        assert_eq!(
+            queue.restore(&mut machine, &[song(1)], None, true),
+            QueueRestore::Skipped
+        );
+        assert_eq!(queue[0].id, -9);
+        queue.clear();
+        assert_eq!(
+            queue.restore(&mut machine, &[song(1)], None, true),
+            QueueRestore::Skipped
+        );
+        assert!(queue.is_empty());
     }
 
     fn target(queue: &PlaybackQueue, idx: usize) -> PlaybackTarget {

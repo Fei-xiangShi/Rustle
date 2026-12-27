@@ -33,6 +33,7 @@ pub struct DownloadTask {
     pub eta: Option<u64>,
     sample: Option<(std::time::Instant, u64)>,
     pub quality: MusicQuality,
+    pub actual_quality: Option<crate::api::NcmQualityLevel>,
     pub download_dir: PathBuf,
     pub file_size: u64,
     pub status: DownloadStatus,
@@ -113,6 +114,7 @@ impl DownloadManager {
             eta: None,
             sample: None,
             quality,
+            actual_quality: None,
             download_dir,
             file_size: 0,
             status: DownloadStatus::Pending,
@@ -199,24 +201,24 @@ impl DownloadManager {
         }
     }
 
-    pub fn restore_from_rows(
-        &mut self,
+    pub fn prepare_history(
         rows: Vec<crate::database::DownloadRow>,
         dir: &std::path::Path,
-    ) {
-        let mut seen: std::collections::HashSet<_> =
-            self.completed.iter().map(|task| task.song_id).collect();
+    ) -> Vec<DownloadTask> {
+        let mut history = Vec::with_capacity(rows.len());
+        let mut seen = std::collections::HashSet::with_capacity(rows.len());
         for row in rows {
+            if !seen.insert(row.song_id) {
+                continue;
+            }
             let mut path = std::path::PathBuf::from(&row.file_path);
             // Older download records could contain a relative path. Resolve those
             // against the current download directory so they remain visible locally.
             if !path.is_absolute() {
                 path = dir.join(path);
             }
-            if !seen.insert(row.song_id) {
-                continue;
-            }
-            self.completed.push(DownloadTask {
+            let quality = MusicQuality::from_display_name(&row.quality);
+            history.push(DownloadTask {
                 song_id: row.song_id,
                 ncm_id: row.ncm_id.max(0) as u64,
                 attempt: 0,
@@ -224,7 +226,10 @@ impl DownloadManager {
                 missing: !path.is_file(),
                 eta: None,
                 sample: None,
-                quality: parse_quality(&row.quality),
+                quality: quality.unwrap_or(MusicQuality::High),
+                actual_quality: quality.and_then(|level| {
+                    crate::api::NcmQualityLevel::from_api_rate(level.to_api_rate())
+                }),
                 download_dir: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
                 file_size: row.file_size.max(0) as u64,
                 status: DownloadStatus::Completed(path),
@@ -236,6 +241,21 @@ impl DownloadManager {
                 },
             });
         }
+        history
+    }
+
+    pub fn merge_history(&mut self, history: Vec<DownloadTask>) {
+        if self.completed.is_empty() {
+            self.completed = history;
+            return;
+        }
+        let recent: std::collections::HashSet<_> =
+            self.completed.iter().map(|task| task.song_id).collect();
+        self.completed.extend(
+            history
+                .into_iter()
+                .filter(|task| !recent.contains(&task.song_id)),
+        );
     }
 }
 
@@ -244,10 +264,6 @@ fn current_timestamp() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn parse_quality(value: &str) -> MusicQuality {
-    MusicQuality::from_display_name(value).unwrap_or(MusicQuality::High)
 }
 
 impl DownloadTask {
@@ -301,11 +317,26 @@ mod tests {
             quality: "High".into(),
             downloaded_at: 1,
         };
-        manager.restore_from_rows(
-            vec![record(1, &path), record(2, &path.with_extension("missing"))],
-            std::path::Path::new(""),
+        let missing = path.with_extension("missing");
+        let history = DownloadManager::prepare_history(
+            vec![
+                record(1, path.file_name().unwrap().as_ref()),
+                record(1, &missing),
+                record(2, &missing),
+            ],
+            path.parent().unwrap(),
         );
+        manager.merge_history(history);
         assert_eq!(manager.completed.len(), 2);
+        manager.merge_history(DownloadManager::prepare_history(
+            vec![record(1, &missing)],
+            path.parent().unwrap(),
+        ));
+        assert_eq!(manager.completed.len(), 2);
+        assert_eq!(
+            manager.completed[0].actual_quality,
+            Some(crate::api::NcmQualityLevel::ExHigh)
+        );
         assert_eq!(
             manager.local_song(-1).unwrap().file_path,
             path.to_string_lossy()

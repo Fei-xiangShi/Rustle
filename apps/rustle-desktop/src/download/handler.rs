@@ -122,7 +122,7 @@ impl App {
                 self.core.download_manager.cancel(*song_id);
                 Some(self.fill_download_slots())
             }
-            Message::DownloadProgress(id, attempt, downloaded, total, now) => {
+            Message::DownloadProgress(id, attempt, downloaded, total, now, level) => {
                 if let Some(task) = self
                     .core
                     .download_manager
@@ -130,11 +130,12 @@ impl App {
                     .iter_mut()
                     .find(|task| task.song_id == *id && task.attempt == *attempt)
                 {
+                    task.actual_quality = Some(*level);
                     task.progress(*downloaded, *total, *now);
                 }
                 Some(Task::none())
             }
-            Message::DownloadCompleted(id, attempt, path, level) => {
+            Message::DownloadCompleted(id, attempt, path, file_size, level) => {
                 let song_id = *id;
                 let Some(task) = self
                     .core
@@ -146,8 +147,9 @@ impl App {
                     return Some(Task::none());
                 };
                 let file = PathBuf::from(path);
-                let file_size = file.metadata().map_or(task.downloaded, |meta| meta.len());
+                let file_size = *file_size;
                 task.file_size = file_size;
+                task.actual_quality = Some(*level);
                 task.quality = MusicQuality::all()
                     .into_iter()
                     .find(|quality| {
@@ -225,13 +227,6 @@ impl App {
                     .completed
                     .retain(|task| task.song_id != *id);
                 Some(Self::toast_info(locale.get(Key::DownloadRemoved)))
-            }
-            Message::DownloadsLoaded(rows) => {
-                self.core.download_manager.restore_from_rows(
-                    rows.clone(),
-                    &self.core.settings.storage.effective_download_dir(),
-                );
-                Some(Task::none())
             }
             _ => None,
         }
@@ -319,7 +314,10 @@ impl App {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let (download_task, handle) = Task::perform(
                 async move {
-                    let _ = pause.wait_for(|paused| !*paused).await;
+                    pause
+                        .wait_for(|paused| !*paused)
+                        .await
+                        .map_err(|_| crate::download::DownloadError::Cancelled)?;
                     let prefetched = if shared && quality != crate::api::NcmQualityLevel::Dolby {
                         batch
                             .get_or_init(|| async {
@@ -369,7 +367,7 @@ impl App {
                             })
                     };
                     let mut sample = None;
-                    let path = task::download_controlled(
+                    let (path, file_size) = task::download_controlled(
                         ncm_id,
                         &resolved.url,
                         &download_dir,
@@ -383,20 +381,26 @@ impl App {
                             {
                                 sample = Some(now);
                                 let _ = tx.send(Message::DownloadProgress(
-                                    song_id, attempt, downloaded, total, now,
+                                    song_id,
+                                    attempt,
+                                    downloaded,
+                                    total,
+                                    now,
+                                    resolved.level,
                                 ));
                             }
                         },
                     )
                     .await
                     .map_err(AppError::from)?;
-                    Ok((path, resolved.level))
+                    Ok((path, file_size, resolved.level))
                 },
                 move |result| match result {
-                    Ok((path, level)) => Message::DownloadCompleted(
+                    Ok((path, file_size, level)) => Message::DownloadCompleted(
                         song_id,
                         attempt,
                         path.to_string_lossy().into_owned(),
+                        file_size,
                         level,
                     ),
                     Err(error) => Message::DownloadError(song_id, attempt, error),

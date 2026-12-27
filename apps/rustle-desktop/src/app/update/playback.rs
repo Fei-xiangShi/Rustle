@@ -11,6 +11,14 @@ use crate::app::message::Message;
 use crate::app::state::App;
 use crate::audio::AudioEvent;
 
+fn checkpoint_due(last: &mut Option<iced::time::Instant>, now: iced::time::Instant) -> bool {
+    if now.duration_since(*last.get_or_insert(now)) < Duration::from_secs(5) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 fn resolve_online_track<'a>(
     current_page_tracks: Option<&'a [crate::api::Track]>,
     legacy_tracks: &'a [crate::api::Track],
@@ -312,13 +320,12 @@ impl App {
         self.check_lyrics_page_close();
         let lyrics_viewport_task = self.flush_pending_lyrics_viewport_after_animation();
 
-        // Auto-save position every 5 seconds
-        self.ui.save_position_counter += 1;
-        if self.ui.save_position_counter >= 50 {
-            self.ui.save_position_counter = 0;
-            if self.playback_is_playing() && self.playback.current_song.is_some() {
-                self.persist_committed_playback(self.playback_info().position.as_secs_f64());
-            }
+        if self.playback_is_playing()
+            && self.playback.current_song.is_some()
+            && self.playback.machine.pending.is_none()
+            && checkpoint_due(&mut self.ui.last_position_save, now)
+        {
+            self.persist_committed_playback(self.playback_info().position.as_secs_f64());
         }
 
         Task::batch([lyrics_viewport_task, crossfade_task])
@@ -396,6 +403,10 @@ impl App {
             AudioEvent::Resumed { .. } => return self.handle_audio_resumed_event(),
             AudioEvent::Stopped { .. } => return self.handle_audio_stopped_event(),
             AudioEvent::SeekComplete { position, .. } => {
+                #[cfg(target_os = "linux")]
+                if let Some(handle) = &self.core.mpris_handle {
+                    handle.seeked(position.as_micros() as i64);
+                }
                 tracing::debug!("AudioEvent::SeekComplete at {:?}", position);
             }
             AudioEvent::SeekFailed { error, .. } => {
@@ -694,6 +705,21 @@ mod playlist_track_resolution_tests {
 #[cfg(test)]
 mod output_device_tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_period_is_independent_of_tick_rate() {
+        let start = iced::time::Instant::now();
+        for interval in [100, 500, 1000] {
+            let mut last = None;
+            for tick in 0..=10_000 / interval {
+                let elapsed = tick * interval;
+                assert_eq!(
+                    checkpoint_due(&mut last, start + Duration::from_millis(elapsed)),
+                    matches!(elapsed, 5000 | 10000)
+                );
+            }
+        }
+    }
 
     #[test]
     fn settings_commit_only_for_matching_manual_recovery() {

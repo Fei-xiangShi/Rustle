@@ -21,7 +21,6 @@ pub use state::{
     SearchPageState, SearchSuggestionsState, SearchTab, SongEditDialogState, UiState, UserInfo,
 };
 pub(crate) use state::{ImageEntry, ProxyDraft};
-pub use update::song_resolver::ResolvedAudioQuality;
 
 mod subscription_logic {
     pub(super) fn mouse_button_release_message(
@@ -107,9 +106,7 @@ impl App {
         // 1. Load settings first to initialize locale correctly
         let settings = crate::features::Settings::load();
 
-        // Clean up orphan temp files from interrupted downloads in the
-        // configured (not default) download directory.
-        crate::cache::cleanup_temp_files(&settings);
+        let cleanup = crate::cache::cleanup_temp_files(&settings);
         let locale = {
             let lang = Language::from_code(&settings.display.language).unwrap_or_default();
             Locale::new(lang)
@@ -153,6 +150,7 @@ impl App {
             .chain(Task::done(Message::InitializeGlobalHotkeys));
 
         let init_task = Task::batch([
+            Task::perform(cleanup, |_| Message::Noop),
             open_window_and_init_services,
             // Protocol IPC listener and URI stream
             {
