@@ -10,6 +10,19 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone, Debug, Default)]
 pub struct LocalQuality(Arc<OnceLock<Option<String>>>);
 
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct QualityResult {
+    target: LocalQuality,
+    label: Option<String>,
+}
+
+impl QualityResult {
+    pub fn publish(self) {
+        let _ = self.target.0.set(self.label);
+    }
+}
+
 pub fn is_audio_path(source: &str) -> bool {
     !source.is_empty() && (Path::new(source).is_absolute() || !source.contains("://"))
 }
@@ -23,16 +36,18 @@ impl LocalQuality {
         self.0.get().is_none()
     }
 
-    pub fn read(&self, path: &Path) {
-        self.0.get_or_init(|| {
-            probe(path).or_else(|| {
-                let extension = path.extension()?.to_str()?;
-                (!extension.is_empty()
-                    && extension.len() <= 6
-                    && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-                .then(|| extension.to_ascii_uppercase())
-            })
+    pub fn read(self, path: &Path) -> QualityResult {
+        let label = probe(path).or_else(|| {
+            let extension = path.extension()?.to_str()?;
+            (!extension.is_empty()
+                && extension.len() <= 6
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            .then(|| extension.to_ascii_uppercase())
         });
+        QualityResult {
+            target: self,
+            label,
+        }
     }
 }
 
@@ -163,6 +178,32 @@ mod tests {
     }
 
     #[test]
+    fn background_probe_cannot_change_a_laid_out_row() {
+        let row = LocalQuality::default();
+        let worker = row.clone();
+        let before = row.label().map(str::to_owned);
+        let result = std::thread::spawn(move || worker.read(Path::new("missing.flac")))
+            .join()
+            .unwrap();
+        assert_eq!(row.label(), before.as_deref());
+        assert!(row.pending());
+        result.publish();
+        assert_eq!(row.label(), Some("FLAC"));
+    }
+
+    #[test]
+    fn stale_results_cannot_replace_a_new_slot_or_overwrite_a_completed_probe() {
+        let old = LocalQuality::default();
+        let late = old.clone().read(Path::new("missing.mp3"));
+        let current = LocalQuality::default();
+        old.clone().read(Path::new("missing")).publish();
+        late.publish();
+        assert!(!old.pending());
+        assert_eq!(old.label(), None);
+        assert!(current.pending());
+    }
+
+    #[test]
     fn reads_pcm_without_tags_and_reuses_the_result() {
         let path = crate::cache::unique_temp_path(&std::env::temp_dir().join("quality"))
             .with_extension("wav");
@@ -170,7 +211,7 @@ mod tests {
         bytes.resize(176444, 0);
         std::fs::write(&path, bytes).unwrap();
         let slot = LocalQuality::default();
-        slot.clone().read(&path);
+        slot.clone().read(&path).publish();
         std::fs::remove_file(&path).unwrap();
         assert!(!slot.pending());
         assert_eq!(slot.label(), Some("16bit · 44.1kHz"));

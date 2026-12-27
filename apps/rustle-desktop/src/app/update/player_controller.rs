@@ -928,10 +928,12 @@ impl App {
         let slot = crate::metadata::quality::LocalQuality::default();
         self.playback.local_quality = Some(slot.clone());
         Task::perform(
-            tokio::task::spawn_blocking(move || {
-                slot.read(std::path::Path::new(&song.file_path));
-            }),
-            |_| Message::Noop,
+            tokio::task::spawn_blocking(move || slot.read(std::path::Path::new(&song.file_path))),
+            |result| {
+                result.map_or(Message::Noop, |quality| {
+                    Message::LocalQualitiesReady(vec![quality])
+                })
+            },
         )
     }
 

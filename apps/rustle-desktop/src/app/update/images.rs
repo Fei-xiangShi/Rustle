@@ -137,14 +137,18 @@ impl App {
                 let probes = probes.clone();
                 Some(Task::perform(
                     tokio::task::spawn_blocking(move || {
+                        let mut results = Vec::with_capacity(probes.len());
                         for (path, slot) in probes {
                             if viewport.upgrade().is_none() {
                                 break;
                             }
-                            slot.read(std::path::Path::new(&path));
+                            if slot.pending() {
+                                results.push(slot.read(std::path::Path::new(&path)));
+                            }
                         }
+                        results
                     }),
-                    |_| Message::Noop,
+                    |result| result.map_or(Message::Noop, Message::LocalQualitiesReady),
                 ))
             }
 

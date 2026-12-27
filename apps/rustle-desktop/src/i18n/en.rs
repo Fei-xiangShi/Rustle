@@ -519,7 +519,7 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::Free => "Free",
         Key::Purchase => "Purchase",
         Key::HighQualityVip => "VIP HD",
-        Key::Unavailable => "Unavailable",
+        Key::Unavailable => "No audio source available",
         Key::LoginFailed => "Sign-in failed",
         Key::RateLimited => "Too many requests. Please try again later.",
         Key::NoPlaybackUrl => "No playable audio URL is available.",

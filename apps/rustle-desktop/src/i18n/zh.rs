@@ -507,7 +507,7 @@ pub(super) const fn translate(key: Key) -> &'static str {
         Key::Free => "免费",
         Key::Purchase => "EP/购买",
         Key::HighQualityVip => "高音质 VIP",
-        Key::Unavailable => "不可用",
+        Key::Unavailable => "无可用音源",
         Key::LoginFailed => "登录失败",
         Key::RateLimited => "音乐服务请求过于频繁，请稍后重试",
         Key::NoPlaybackUrl => "未获取到可用的音频播放地址",

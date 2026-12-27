@@ -16,6 +16,7 @@ use std::sync::LazyLock;
 use iced::widget::text::{Ellipsis, Wrapping};
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Color, Element, Fill, Length, Padding};
+use rustle_ui::theme::decoration::{self, Tone};
 
 use crate::app::{ImageState, Message};
 use crate::i18n::{Key, Locale};
@@ -498,6 +499,7 @@ struct SongRowStyle {
 #[derive(Debug, PartialEq)]
 enum AccessMark {
     Vip,
+    NoSource,
     Label(&'static str),
     Hidden,
 }
@@ -509,6 +511,7 @@ fn access_mark(
 ) -> AccessMark {
     use crate::api::TrackAvailability;
     match availability {
+        TrackAvailability::Unavailable => AccessMark::NoSource,
         TrackAvailability::VipOnly if playlist => AccessMark::Vip,
         TrackAvailability::Free | TrackAvailability::VipOnlyHighRate if playlist => {
             AccessMark::Hidden
@@ -519,28 +522,26 @@ fn access_mark(
     }
 }
 
-fn vip_badge(tokens: UiTokens) -> Element<'static, Message> {
-    use rustle_ui::theme::decoration::{self, Tone};
-
+fn access_badge(label: &'static str, tone: Tone, tokens: UiTokens) -> Element<'static, Message> {
     container(
-        text("VIP")
+        text(label)
             .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT))
             .size(tokens.text(TextRole::Micro))
             .line_height(text::LineHeight::Relative(1.15))
             .wrapping(Wrapping::None)
-            .style(|theme| text::Style {
-                color: Some(decoration::ink(Tone::Gold, theme)),
+            .style(move |theme| text::Style {
+                color: Some(decoration::ink(tone, theme)),
             }),
     )
     .padding([tokens.size(2.0), tokens.size(5.0)])
     .style(move |theme| {
-        let gold = decoration::ink(Tone::Gold, theme);
+        let ink = decoration::ink(tone, theme);
         container::Style {
-            background: Some(gold.scale_alpha(0.13).into()),
+            background: Some(ink.scale_alpha(0.13).into()),
             border: iced::Border {
                 width: tokens.size(1.0).max(1.0),
                 radius: tokens.size(4.0).into(),
-                color: gold.scale_alpha(0.55),
+                color: ink.scale_alpha(0.55),
             },
             ..Default::default()
         }
@@ -660,9 +661,15 @@ fn build_song_row(
         ));
     }
     let access = access_mark(columns.playlist_access, &song.availability, locale);
-    if access == AccessMark::Vip {
-        secondary_line = secondary_line.push(vip_badge(tokens));
-    }
+    secondary_line = match access {
+        AccessMark::Vip => secondary_line.push(access_badge("VIP", Tone::Gold, tokens)),
+        AccessMark::NoSource => secondary_line.push(access_badge(
+            locale.get(Key::Unavailable),
+            Tone::Orange,
+            tokens,
+        )),
+        _ => secondary_line,
+    };
     let quality = match playing {
         Some(track) => track.quality,
         None => song.quality.map(|level| locale.quality_badge(level)),
@@ -921,6 +928,23 @@ mod access_tests {
     use crate::i18n::{Language, Locale};
 
     #[test]
+    fn unavailable_tracks_use_a_localized_badge_in_all_lists() {
+        for (language, expected) in [
+            (Language::Chinese, "无可用音源"),
+            (Language::English, "No audio source available"),
+        ] {
+            let locale = Locale::new(language);
+            assert_eq!(locale.availability(&Unavailable), Some(expected));
+            for playlist in [true, false] {
+                assert_eq!(
+                    access_mark(playlist, &Unavailable, locale),
+                    AccessMark::NoSource
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_playlists_hide_free_and_high_rate_notices_and_badge_vip() {
         for language in [Language::Chinese, Language::English] {
             let locale = Locale::new(language);
@@ -928,12 +952,10 @@ mod access_tests {
             for availability in [Free, VipOnlyHighRate, Unknown] {
                 assert_eq!(access_mark(true, &availability, locale), AccessMark::Hidden);
             }
-            for availability in [Payment, Unavailable] {
-                assert_eq!(
-                    access_mark(true, &availability, locale),
-                    AccessMark::Label(locale.availability(&availability).unwrap())
-                );
-            }
+            assert_eq!(
+                access_mark(true, &Payment, locale),
+                AccessMark::Label(locale.availability(&Payment).unwrap())
+            );
             for availability in [Free, VipOnly, VipOnlyHighRate] {
                 assert_eq!(
                     access_mark(

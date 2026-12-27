@@ -57,6 +57,12 @@ impl App {
                 Task::none()
             };
         }
+        if let Message::LocalQualitiesReady(results) = message {
+            for result in results {
+                result.publish();
+            }
+            return Task::none();
+        }
         self.invalidate_open_files_for_message(&message);
         if let Message::DownloadsLoaded(history) = message {
             self.core.download_manager.merge_history(history);

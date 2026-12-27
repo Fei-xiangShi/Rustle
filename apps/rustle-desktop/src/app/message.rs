@@ -664,6 +664,7 @@ pub enum Message {
         Vec<(crate::image::ImageKind, u64, String)>,
         Vec<(String, crate::metadata::quality::LocalQuality)>,
     ),
+    LocalQualitiesReady(Vec<crate::metadata::quality::QualityResult>),
     DownloadCoverVisible(u64, String),
 
     /// Toggle playlist subscription (subscribe/unsubscribe)
@@ -1374,6 +1375,9 @@ impl std::fmt::Debug for Message {
                 url.is_some()
             ),
             Self::DownloadCoverVisible(..) => simple!("DownloadCoverVisible"),
+            Self::LocalQualitiesReady(results) => {
+                simple!("LocalQualitiesReady", "{} results", results.len())
+            }
             Self::ImageViewportChanged(generation, images, _) => {
                 simple!(
                     "ImageViewportChanged",
