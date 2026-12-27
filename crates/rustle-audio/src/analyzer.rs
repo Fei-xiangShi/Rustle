@@ -157,6 +157,10 @@ impl AudioAnalysisData {
         }
     }
 
+    pub fn visualization_snapshot(&self) -> ([f32; 2], [f32; SPECTRUM_BARS]) {
+        self.refreshed(|reader| ([reader.left_rms, reader.right_rms], reader.spectrum_db))
+    }
+
     /// Get left channel RMS level (0.0 to 1.0)
     pub fn left_rms(&self) -> f32 {
         self.refreshed(|reader| reader.left_rms)
@@ -494,9 +498,10 @@ mod tests {
         let samples: Vec<f32> = source.collect();
         assert_eq!(samples.len(), FFT_SIZE * 4);
 
-        assert!(analysis.left_rms() > 0.05);
-        assert!(analysis.right_rms() > 0.05);
-        let spectrum = analysis.spectrum_db();
+        let ([left, right], spectrum) = analysis.visualization_snapshot();
+        assert!(left > 0.05);
+        assert!(right > 0.05);
+        assert_eq!(spectrum, analysis.spectrum_db());
         let peak = spectrum
             .iter()
             .enumerate()

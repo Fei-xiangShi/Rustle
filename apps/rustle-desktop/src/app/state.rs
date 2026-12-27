@@ -2067,10 +2067,6 @@ impl App {
         self.ui.lyrics.font_families.clone()
     }
 
-    pub(crate) fn audio_effects(&self) -> crate::audio::chain::EffectSnapshot {
-        self.core.audio_chain.effects()
-    }
-
     pub(crate) fn audio_policy_revision(&self) -> u32 {
         self.core.audio_chain.automix_revision()
     }
