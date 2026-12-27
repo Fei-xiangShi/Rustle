@@ -236,34 +236,44 @@ pub fn primary_button(
     }
 }
 
-/// Secondary button - transparent with border
+pub fn pill_track(theme: &Theme) -> Color {
+    surface(theme)
+}
+
+pub fn pill_button(
+    theme: &Theme,
+    status: button::Status,
+    selected: bool,
+    metrics: ThemeMetrics,
+) -> button::Style {
+    let background = match status {
+        button::Status::Disabled => surface(theme),
+        button::Status::Pressed => lerp_color(accent_subtle(theme), accent(theme), 0.18),
+        button::Status::Hovered if selected => {
+            lerp_color(accent_subtle(theme), accent(theme), 0.08)
+        }
+        button::Status::Hovered => surface_hover(theme),
+        button::Status::Active if selected => accent_subtle(theme),
+        button::Status::Active => Color::TRANSPARENT,
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: match status {
+            button::Status::Disabled => disabled(theme),
+            button::Status::Active if !selected => text_secondary(theme),
+            _ => accent(theme),
+        },
+        border: iced::border::rounded(metrics.pill_radius),
+        ..Default::default()
+    }
+}
+
 pub fn secondary_button(
     theme: &Theme,
     status: button::Status,
     metrics: ThemeMetrics,
 ) -> button::Style {
-    let base = button::Style {
-        background: Some(Background::Color(Color::TRANSPARENT)),
-        text_color: text_primary(theme),
-        border: Border {
-            radius: metrics.pill_radius.into(),
-            width: metrics.border_width,
-            color: border_color(theme),
-        },
-        ..Default::default()
-    };
-
-    match status {
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(surface(theme))),
-            border: Border {
-                color: text_muted(theme),
-                ..base.border
-            },
-            ..base
-        },
-        _ => base,
-    }
+    pill_button(theme, status, true, metrics)
 }
 
 /// Text button (no background, just text color change on hover)
@@ -414,20 +424,7 @@ pub fn button_danger(
     status: button::Status,
     metrics: ThemeMetrics,
 ) -> button::Style {
-    let base = match status {
-        button::Status::Hovered => danger_hover(theme),
-        _ => danger(theme),
-    };
-
-    button::Style {
-        background: Some(Background::Color(base)),
-        text_color: palette::on_color(danger(theme)),
-        border: Border {
-            radius: metrics.small_radius.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+    danger_button(theme, status, metrics)
 }
 
 // ============================================================================
@@ -442,66 +439,72 @@ pub fn button_danger(
 // Pick List (Dropdown) Styles
 // ============================================================================
 
-/// Unified dropdown style - semi-transparent background with rounded corners
 pub fn settings_pick_list(
     theme: &Theme,
     status: pick_list::Status,
     metrics: ThemeMetrics,
 ) -> pick_list::Style {
-    let bg = if is_dark(theme) {
-        match status {
-            pick_list::Status::Active => white(0.08),
-            pick_list::Status::Hovered => white(0.12),
-            pick_list::Status::Opened { .. } => white(0.15),
-            pick_list::Status::Disabled => white(0.04),
-        }
-    } else {
-        match status {
-            pick_list::Status::Active => black(0.05),
-            pick_list::Status::Hovered => black(0.08),
-            pick_list::Status::Opened { .. } => black(0.1),
-            pick_list::Status::Disabled => black(0.03),
-        }
+    let (background, foreground, outline) = match status {
+        pick_list::Status::Active => (surface(theme), text_primary(theme), Color::TRANSPARENT),
+        pick_list::Status::Hovered => (
+            surface_hover(theme),
+            text_primary(theme),
+            border_color(theme),
+        ),
+        pick_list::Status::Opened { .. } => (accent_subtle(theme), accent(theme), accent(theme)),
+        pick_list::Status::Disabled => (surface(theme), disabled(theme), Color::TRANSPARENT),
     };
-
-    let border_color = if is_dark(theme) {
-        white(0.1)
-    } else {
-        black(0.15)
-    };
-
     pick_list::Style {
-        text_color: text_primary(theme),
+        text_color: foreground,
         placeholder_color: text_muted(theme),
-        handle_color: text_secondary(theme),
-        background: Background::Color(bg),
+        handle_color: foreground,
+        background: background.into(),
         border: Border {
-            radius: metrics.medium_radius.into(),
+            radius: metrics.pill_radius.into(),
             width: metrics.border_width,
-            color: border_color,
+            color: outline,
         },
     }
 }
 
-/// Unified dropdown menu style - dark background with rounded corners
 pub fn settings_pick_list_menu(theme: &Theme, metrics: ThemeMetrics) -> iced::overlay::menu::Style {
-    let (bg, selected_bg, border_color) = if is_dark(theme) {
-        (surface(theme), white(0.1), white(0.1))
-    } else {
-        (surface(theme), black(0.08), black(0.1))
-    };
-
     iced::overlay::menu::Style {
         text_color: text_primary(theme),
-        background: Background::Color(bg),
+        background: Background::Color(surface_elevated(theme)),
         border: Border {
-            radius: metrics.medium_radius.into(),
+            radius: metrics.large_radius.into(),
             width: metrics.border_width,
-            color: border_color,
+            color: border_color(theme),
         },
-        selected_text_color: text_primary(theme),
-        selected_background: Background::Color(selected_bg),
-        shadow: Shadow::default(),
+        selected_text_color: accent(theme),
+        selected_background: Background::Color(accent_subtle(theme)),
+        shadow: Shadow {
+            color: shadow_color(theme),
+            offset: Vector::new(0.0, metrics.popup_shadow_offset_y),
+            blur_radius: metrics.popup_shadow_blur,
+        },
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn pills_and_open_menus_follow_the_application_palette() {
+        let metrics = crate::responsive::UiTokens::default().theme_metrics();
+        for dark in [false, true] {
+            let theme = application(dark);
+            let selected = pill_button(&theme, button::Status::Active, true, metrics);
+            let menu = settings_pick_list_menu(&theme, metrics);
+            let trigger = settings_pick_list(&theme, pick_list::Status::Active, metrics);
+            assert_eq!(selected.text_color, accent(&theme));
+            assert_eq!(menu.selected_text_color, selected.text_color);
+            assert_eq!(Some(menu.selected_background), selected.background);
+            assert_eq!(menu.background, Background::Color(surface_elevated(&theme)));
+            assert_eq!(trigger.border.radius, selected.border.radius);
+            assert_ne!(menu.background, menu.selected_background);
+        }
     }
 }
 

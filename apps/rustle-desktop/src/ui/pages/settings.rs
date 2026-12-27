@@ -1092,7 +1092,6 @@ fn storage_section(
                     .style(move |theme, status| {
                         theme::secondary_button(theme, status, tokens.theme_metrics())
                     })
-                    .height(tokens.target(crate::ui::responsive::TargetRole::Control))
                     .padding([tokens.space(8.0), tokens.space(16.0)])
                     .on_press(Message::UpdateDownloadDirDialog),
                 ]

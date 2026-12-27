@@ -43,14 +43,18 @@ pub fn download_panel(
                 }))
                 .size(tokens.text(TextRole::Label)),
             )
-            .style(button::secondary)
+            .style(move |theme, status| {
+                theme::secondary_button(theme, status, tokens.theme_metrics())
+            })
             .on_press(Message::ToggleDownloads),
         );
     }
     if failed_count > 0 {
         controls = controls.push(
             button(text(locale.get(Key::RetryAll)).size(tokens.text(TextRole::Label)))
-                .style(button::secondary)
+                .style(move |theme, status| {
+                    theme::secondary_button(theme, status, tokens.theme_metrics())
+                })
                 .on_press(Message::RetryDownloads),
         );
     }
@@ -368,7 +372,9 @@ fn download_card(
             actions = actions
                 .push(
                     button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
-                        .style(button::secondary)
+                        .style(move |theme, status| {
+                            theme::secondary_button(theme, status, tokens.theme_metrics())
+                        })
                         .on_press(Message::DownloadSong(task.song_id)),
                 )
                 .push(icon_danger_btn(task.song_id, tokens));
@@ -450,7 +456,9 @@ fn completed_actions(
     let actions = if task.missing {
         row![
             button(text(locale.get(Key::DownloadRetry)).size(tokens.text(TextRole::Label)))
-                .style(button::secondary)
+                .style(move |theme, status| {
+                    theme::secondary_button(theme, status, tokens.theme_metrics())
+                })
                 .on_press_maybe((task.ncm_id > 0).then_some(Message::DownloadSong(song_id)))
         ]
     } else {
