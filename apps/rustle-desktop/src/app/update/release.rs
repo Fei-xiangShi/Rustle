@@ -33,7 +33,17 @@ fn newer_release(current: &str, latest: &str) -> anyhow::Result<Option<String>> 
         .then(|| latest.to_string()))
 }
 
-async fn fetch_release() -> anyhow::Result<Option<String>> {
+fn update_user_agent(manual: bool) -> String {
+    let kind = if manual { "manual" } else { "daily" };
+    format!(
+        "Rustle/{} ({}; {}; {kind})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+async fn fetch_release(manual: bool) -> anyhow::Result<Option<String>> {
     #[derive(serde::Deserialize)]
     struct Release {
         version: String,
@@ -43,6 +53,7 @@ async fn fetch_release() -> anyhow::Result<Option<String>> {
         .timeout(Duration::from_secs(12))
         .build()?
         .get("https://rustle.fxs.life/api/release")
+        .header("User-Agent", update_user_agent(manual))
         .send()
         .await?
         .error_for_status()?
@@ -71,7 +82,7 @@ impl App {
                         tracing::warn!(%error, "Cannot save update check date");
                     }
                 }
-                fetch_release().await.map_err(|error| {
+                fetch_release(manual).await.map_err(|error| {
                     tracing::warn!(%error, "Release check failed");
                 })
             },
@@ -96,7 +107,20 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::newer_release;
+    use super::{newer_release, update_user_agent};
+
+    #[test]
+    fn identifies_update_checks_by_build_and_trigger() {
+        let version = env!("CARGO_PKG_VERSION");
+        let platform = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        for (manual, kind) in [(false, "daily"), (true, "manual")] {
+            assert_eq!(
+                update_user_agent(manual),
+                format!("Rustle/{version} ({platform}; {arch}; {kind})")
+            );
+        }
+    }
 
     #[test]
     fn compares_release_precedence() {

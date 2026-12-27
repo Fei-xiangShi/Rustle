@@ -67,6 +67,8 @@ yay -S rustle
 
 </details>
 
+Rustle checks for updates on startup once per local calendar day. You can also check manually in Settings → About. The website counts requests by trigger, OS, build architecture, and app version without including IP addresses, device IDs, or listening history in these metrics.
+
 ## Local files and lyrics
 
 Drag audio files into Rustle, open them from your file manager, or pass their paths on the command line. **Opening files adds them to your library and replaces the current queue.**
