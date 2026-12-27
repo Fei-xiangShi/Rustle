@@ -1,13 +1,13 @@
 //! Right-click context menu — glass-morphism floating panel
 //! Theme-aware: adapts to dark/light via theme functions in style closures
 
-use iced::widget::{button, column, container, row, svg, text};
+use iced::widget::{button, column, container, float, row, scrollable, svg, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::{ContextMenuAction, ContextMenuState, Message};
 use crate::i18n::{Key, Locale};
 use crate::ui::responsive::{
-    IconRole, RadiusRole, ResponsiveContext, TargetRole, TextRole, bounded_height, bounded_width,
+    IconRole, RadiusRole, ResponsiveContext, TargetRole, TextRole, bounded_width,
 };
 use crate::ui::{icons, overlay, theme, widgets};
 use crate::utils::Source;
@@ -17,7 +17,6 @@ const MENU_WIDTH: f32 = 240.0;
 const PANEL_PADDING: f32 = 8.0;
 const ITEM_HORIZONTAL_PADDING: f32 = 12.0;
 const DIVIDER_VERTICAL_PADDING: f32 = 4.0;
-const DIVIDER_COUNT: f32 = 4.0;
 
 /// Render the menu using the same logical viewport and root rem as the shell.
 pub fn view(
@@ -32,43 +31,8 @@ pub fn view(
     let can_download = source != Source::Local;
     let can_edit = source == Source::Local;
 
-    let always_items: usize = 7;
-    let mut item_count = always_items;
-    if can_show_folder {
-        item_count += 1;
-    }
-    if can_download {
-        item_count += 1;
-    }
-    if can_edit {
-        item_count += 1;
-    }
-
-    let menu_width = bounded_width(
-        tokens.size(MENU_WIDTH),
-        context.width(),
-        tokens.space(PANEL_PADDING),
-    );
-    let item_height = tokens.target(TargetRole::Icon);
-    let divider_height = tokens.space(1.0 + DIVIDER_VERTICAL_PADDING * 2.0);
-    let menu_height = item_count as f32 * item_height
-        + DIVIDER_COUNT * divider_height
-        + tokens.space(PANEL_PADDING * 2.0);
-    let menu_height = bounded_height(menu_height, context.height(), tokens.space(PANEL_PADDING));
-    let edge_gap = tokens.space(4.0);
-
-    let x = if menu.x + menu_width > context.width() {
-        (menu.x - menu_width - edge_gap).max(0.0)
-    } else {
-        menu.x.max(0.0)
-    }
-    .min((context.width() - menu_width).max(0.0));
-    let y = if menu.y + menu_height > context.height() {
-        (menu.y - menu_height - edge_gap).max(0.0)
-    } else {
-        menu.y.max(0.0)
-    }
-    .min((context.height() - menu_height).max(0.0));
+    let gutter = tokens.space(PANEL_PADDING);
+    let menu_width = bounded_width(tokens.size(MENU_WIDTH), context.width(), gutter);
 
     let backdrop = iced::widget::mouse_area(
         container(iced::widget::Space::new())
@@ -183,15 +147,11 @@ pub fn view(
     ));
 
     let panel = container(
-        iced::widget::scrollable(
-            column(items)
-                .spacing(0)
-                .padding(tokens.space(PANEL_PADDING)),
-        )
-        .height(Length::Shrink)
-        .width(Length::Fill),
+        scrollable(column(items).padding(gutter))
+            .direction(widgets::vertical_scrollbar(tokens))
+            .height(Length::Shrink.max((context.height() - 2.0 * gutter).max(0.0)))
+            .width(Length::Fill),
     )
-    .height(Length::Shrink.max(menu_height))
     .width(menu_width)
     .style(move |t| container::Style {
         background: Some(Background::Color(glass(t))),
@@ -203,13 +163,28 @@ pub fn view(
         ..Default::default()
     });
 
-    let positioned = container(panel).padding(Padding::new(0.0).top(y).left(x));
+    let panel = overlay::block_mouse_events(panel.into());
+    let positioned = float(panel).translate(move |bounds, viewport| {
+        iced::Vector::new(
+            menu_offset(menu.x, bounds.width, viewport.width, gutter) - bounds.x,
+            menu_offset(menu.y, bounds.height, viewport.height, gutter) - bounds.y,
+        )
+    });
     overlay::block_mouse_events(
         container(iced::widget::stack([backdrop.into(), positioned.into()]))
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
     )
+}
+
+fn menu_offset(cursor: f32, extent: f32, available: f32, gutter: f32) -> f32 {
+    let end = (available - extent - gutter).max(gutter);
+    if cursor <= end {
+        cursor.max(gutter)
+    } else {
+        (cursor - extent - gutter).clamp(gutter, end)
+    }
 }
 
 fn msg(a: ContextMenuAction, id: i64) -> Message {
@@ -272,12 +247,11 @@ fn item<'a>(
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(Length::Fit.min(tokens.target(TargetRole::Icon)))
         .align_y(Alignment::Center)
         .padding(item_content_padding(tokens)),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(tokens.target(TargetRole::Icon)))
     .padding(0)
     .style(|_theme, _status| button::Style {
         background: Some(Background::Color(Color::TRANSPARENT)),
@@ -357,8 +331,21 @@ fn glass_border(t: &iced::Theme) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{divider_padding, item_content_padding};
+    use super::{divider_padding, item_content_padding, menu_offset};
     use crate::ui::responsive::UiTokens;
+
+    #[test]
+    fn menu_uses_measured_extent_to_flip_at_the_edge() {
+        assert_eq!(menu_offset(400.0, 192.0, 600.0, 8.0), 400.0);
+        assert_eq!(menu_offset(400.0, 224.5, 600.0, 8.0), 167.5);
+    }
+
+    #[test]
+    fn menu_stays_inside_gutters_when_neither_side_fits() {
+        assert_eq!(menu_offset(150.0, 284.0, 300.0, 8.0), 8.0);
+        assert_eq!(menu_offset(0.0, 240.0, 600.0, 8.0), 8.0);
+        assert_eq!(menu_offset(900.0, 240.0, 600.0, 8.0), 352.0);
+    }
 
     #[test]
     fn options_own_horizontal_padding_while_dividers_keep_full_width() {

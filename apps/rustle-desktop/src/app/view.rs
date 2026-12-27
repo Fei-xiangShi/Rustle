@@ -775,6 +775,7 @@ impl App {
                                     .get(crate::i18n::Key::PlaylistPickerTitle)
                                     .to_string();
 
+                                let list_height = Length::Shrink.max(context.tokens.size(300.0));
                                 let list: Element<'_, Message> = match ncm_playlists {
                                     // NCM: show online playlists with music icon
                                     Some(pls) if !pls.is_empty() => {
@@ -837,7 +838,7 @@ impl App {
                                         }
                                         widgets::smooth_scroll(
                                             scrollable(container(col).width(Fill))
-                                                .height(Length::Fixed(context.tokens.size(300.0)))
+                                                .height(list_height)
                                                 .direction(widgets::vertical_scrollbar(
                                                     context.tokens,
                                                 ))
@@ -928,9 +929,7 @@ impl App {
                                             }
                                             widgets::smooth_scroll(
                                                 scrollable(container(col).width(Fill))
-                                                    .height(Length::Fixed(
-                                                        context.tokens.size(300.0),
-                                                    ))
+                                                    .height(list_height)
                                                     .direction(widgets::vertical_scrollbar(
                                                         context.tokens,
                                                     ))

@@ -343,15 +343,15 @@ pub fn modal_view<'a>(
         context.width(),
         tokens.space(16.0),
     );
-    let compact_height = bounded_height(tokens.size(720.0), context.height(), tokens.space(56.0));
     let border_radius = tokens.size(config.border_radius);
 
     let content = if context.profile.is_compact() {
+        let max_height = bounded_height(tokens.size(720.0), context.height(), tokens.space(56.0));
         crate::ui::widgets::scaled_scroll(
             scrollable(container(content).width(Length::Fill))
                 .direction(crate::ui::widgets::vertical_scrollbar(tokens))
                 .id(iced::widget::Id::new("modal_body_scroll"))
-                .height(Length::Fixed(compact_height)),
+                .height(Length::Shrink.max(max_height)),
             tokens,
         )
         .into()
