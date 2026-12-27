@@ -18,7 +18,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::border::Radius;
 use iced::mouse::{self, Cursor, Interaction};
-use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, text};
+use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, svg, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Vector,
 };
@@ -409,9 +409,10 @@ pub fn modal_header(
     let close_size = tokens.target(TargetRole::WindowControl);
     let close_button = button(
         container(
-            text("✕")
-                .size(tokens.text(TextRole::Subtitle))
-                .style(|theme| text::Style {
+            svg(svg::Handle::from_memory(crate::ui::icons::CLOSE.as_bytes()))
+                .width(tokens.size(18.0))
+                .height(tokens.size(18.0))
+                .style(|theme, _| svg::Style {
                     color: Some(theme::text_muted(theme)),
                 }),
         )

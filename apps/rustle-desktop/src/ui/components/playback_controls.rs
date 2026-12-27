@@ -24,7 +24,7 @@ pub fn play_mode_button(
 ) -> Element<'static, Message> {
     let (icon, label, action) = if is_fm_mode {
         (
-            icons::RADIO,
+            icons::RADIO_ACTIVE,
             locale.get(Key::DiscoverPersonalFm),
             Message::ShowWarningToast(locale.get(Key::FmModeLocked).to_string()),
         )

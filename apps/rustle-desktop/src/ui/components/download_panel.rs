@@ -293,19 +293,16 @@ fn download_card(
         .style(|theme| text::Style {
             color: Some(theme::text_secondary(theme)),
         });
-    let quality = quality_badge_el(
-        task.quality.display_name(locale),
-        quality_tone(task.quality),
-        tokens,
-    );
-    let mut info = column![
-        title,
-        row![quality, artist]
-            .align_y(Alignment::Center)
-            .spacing(tokens.space(8.0))
-    ]
-    .spacing(tokens.space(5.0))
-    .width(Length::Fill);
+    let mut metadata = row![].align_y(Alignment::Center).spacing(tokens.space(8.0));
+    if let Some(level) = task.actual_quality {
+        metadata = metadata.push(super::quality_badge::view(
+            locale.quality_badge(level),
+            tokens,
+        ));
+    }
+    let mut info = column![title, metadata.push(artist)]
+        .spacing(tokens.space(5.0))
+        .width(Length::Fill);
     let mut progress = 0.0;
     let mut actions = row![].spacing(tokens.space(6.0)).align_y(Alignment::Center);
     let mut details = Vec::new();
@@ -485,22 +482,6 @@ fn completed_actions(
         .align_y(Alignment::Center)
 }
 
-fn quality_tone(
-    quality: crate::features::settings::MusicQuality,
-) -> rustle_ui::theme::decoration::Tone {
-    use crate::features::settings::MusicQuality;
-    use rustle_ui::theme::decoration::Tone;
-    match quality {
-        MusicQuality::Standard => Tone::Slate,
-        MusicQuality::Higher | MusicQuality::Dolby => Tone::Cyan,
-        MusicQuality::High => Tone::Green,
-        MusicQuality::Lossless | MusicQuality::JvEffect => Tone::Violet,
-        MusicQuality::HiRes => Tone::Gold,
-        MusicQuality::Sky => Tone::Blue,
-        MusicQuality::JyMaster => Tone::Orange,
-    }
-}
-
 fn download_cover(
     task: &DownloadTask,
     image_state: &ImageState,
@@ -535,37 +516,6 @@ fn download_cover(
         .key((generation, id))
         .on_show(move |_| Message::DownloadCoverVisible(generation, path.clone()))
         .into()
-}
-
-fn quality_badge_el(
-    label: &'static str,
-    tone: rustle_ui::theme::decoration::Tone,
-    tokens: UiTokens,
-) -> Element<'static, Message> {
-    container(
-        text(label)
-            .size(tokens.text(TextRole::Micro))
-            .style(move |theme| text::Style {
-                color: Some(rustle_ui::theme::decoration::ink(tone, theme)),
-            }),
-    )
-    .padding(
-        Padding::new(tokens.space(1.0))
-            .left(tokens.space(6.0))
-            .right(tokens.space(6.0)),
-    )
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(
-            rustle_ui::theme::decoration::ink(tone, _theme).scale_alpha(0.15),
-        )),
-        border: iced::Border {
-            radius: tokens.radius(RadiusRole::Small).into(),
-            width: tokens.size(1.0),
-            color: rustle_ui::theme::decoration::ink(tone, _theme).scale_alpha(0.25),
-        },
-        ..Default::default()
-    })
-    .into()
 }
 
 fn format_size(bytes: u64) -> String {

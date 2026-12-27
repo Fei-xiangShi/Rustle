@@ -163,7 +163,7 @@ pub struct DetailPageView<'a> {
     pub locale: Locale,
     pub scroll_state: Rc<RefCell<VirtualListState>>,
     pub current_user_id: Option<u64>,
-    pub current_playing_id: Option<i64>,
+    pub playing_track: Option<playlist_view::PlayingTrack<'a>>,
     pub description_expanded: bool,
     pub gradient_source: Option<DetailGradientSnapshot>,
     pub gradient_progress: f32,
@@ -190,7 +190,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         locale,
         scroll_state,
         current_user_id,
-        current_playing_id,
+        playing_track,
         description_expanded,
         gradient_source,
         gradient_progress,
@@ -232,6 +232,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         PlaylistColumns::online()
     }
     .for_context(context);
+    columns.playlist_access = playlist.kind == DetailPageKind::Playlist;
     if playlist.kind == DetailPageKind::Podcast {
         columns.show_like = false;
     }
@@ -257,7 +258,8 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
             ));
         }
         tools = tools.push(action(Key::Cancel, Message::ClearSelection));
-    } else if current_playing_id.is_some_and(|id| playlist.songs.iter().any(|song| song.id == id))
+    } else if playing_track
+        .is_some_and(|track| playlist.songs.iter().any(|song| song.id == track.id))
         && search_query.is_empty()
     {
         tools = tools.push(action(Key::LocatePlaying, Message::LocatePlaying));
@@ -294,7 +296,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         liked_songs,
         columns,
         scroll_state,
-        current_playing_id,
+        playing_track,
         context,
     });
 

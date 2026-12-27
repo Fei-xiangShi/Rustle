@@ -47,7 +47,6 @@ enum VolumeLayout {
 struct PlayerBarLayout {
     left_width: f32,
     right_width: f32,
-    show_quality: bool,
     show_time: bool,
     volume: VolumeLayout,
 }
@@ -98,7 +97,6 @@ impl PlayerBarLayout {
         Self {
             left_width,
             right_width,
-            show_quality: left_width >= left_max_width,
             show_time,
             volume,
         }
@@ -124,7 +122,8 @@ pub struct PlayerBarView<'a> {
     pub is_fm_mode: bool,
     pub is_first_song: bool,
     pub current_song_cover: Option<&'a iced::widget::image::Handle>,
-    pub current_quality: Option<&'a crate::app::ResolvedAudioQuality>,
+    pub current_quality: Option<&'a str>,
+    pub queue_visible: bool,
 }
 
 /// Build the player bar
@@ -149,6 +148,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
         is_first_song,
         current_song_cover,
         current_quality,
+        queue_visible,
     } = props;
     let current_time = utils::format_time(position * duration_secs);
     let total_time = utils::format_time(duration_secs);
@@ -156,20 +156,7 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
     let current_song = current_song.cloned();
     let current_artists = current_artists.to_vec();
     let current_song_cover = current_song_cover.cloned();
-    // Resolved quality is also retained for cached playback, but the player
-    // bar only exposes it for online songs.
-    let current_quality = current_quality
-        .filter(|_| {
-            current_song.as_ref().is_some_and(|song| {
-                utils::compute_source(
-                    &song.file_path,
-                    song.id,
-                    Some(&song.artist),
-                    Some(&song.title),
-                ) == utils::Source::Online
-            })
-        })
-        .cloned();
+    let current_quality = current_quality.map(str::to_owned);
     let tokens = context.tokens;
     let bar_height = tokens.chrome(ChromeRole::PlayerBar);
     let prefer_vertical_volume = context.profile.is_compact();
@@ -187,7 +174,8 @@ pub fn view(props: PlayerBarView<'_>) -> Element<'static, Message> {
             is_fm_mode,
             is_first_song,
             current_song_cover.as_ref(),
-            current_quality.as_ref(),
+            current_quality.as_deref(),
+            queue_visible,
             retry,
             &current_time,
             &total_time,
@@ -275,7 +263,8 @@ fn build_body(
     is_fm_mode: bool,
     is_first_song: bool,
     current_song_cover: Option<&iced::widget::image::Handle>,
-    current_quality: Option<&crate::app::ResolvedAudioQuality>,
+    current_quality: Option<&str>,
+    queue_visible: bool,
     retry: bool,
     current_time: &str,
     total_time: &str,
@@ -288,7 +277,6 @@ fn build_body(
         current_artists,
         current_song_cover,
         current_quality,
-        layout.show_quality,
         tokens,
     );
 
@@ -349,9 +337,8 @@ fn build_body(
         current_time,
         total_time,
         volume,
-        layout.right_width,
-        layout.show_time,
-        layout.volume,
+        layout,
+        queue_visible,
         tokens,
     );
 
@@ -385,8 +372,7 @@ fn build_song_info(
     current_song: Option<&DbSong>,
     current_artists: &[ArtistSummary],
     current_song_cover: Option<&iced::widget::image::Handle>,
-    current_quality: Option<&crate::app::ResolvedAudioQuality>,
-    show_quality: bool,
+    current_quality: Option<&str>,
     tokens: UiTokens,
 ) -> Element<'static, Message> {
     let Some(song) = current_song else {
@@ -492,46 +478,28 @@ fn build_song_info(
         .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT));
 
     let metadata_height = tokens.size(20.0);
-    let mut artist_items = super::artist_links::items(
+    let artist_items = super::artist_links::items(
         locale.track_artist(&song.artist),
         current_artists,
         tokens.text(TextRole::Body),
         Some(metadata_height),
     );
 
-    // Keep quality in the same inline flow as the artists. A separate `Fill`
-    // artist widget would push a short name and the quality label to opposite
-    // ends of the metadata lane.
-    if show_quality && let Some(quality) = current_quality {
-        artist_items.push(Space::new().width(tokens.space(8.0)).into());
-        artist_items.push(
-            text(if quality.actual == quality.requested {
-                locale.quality_badge(quality.actual).to_owned()
-            } else {
-                format!(
-                    "{} → {}",
-                    locale.quality_badge(quality.requested),
-                    locale.quality_badge(quality.actual)
-                )
-            })
-            .size(tokens.text(TextRole::Body))
-            .line_height(iced::widget::text::LineHeight::Relative(1.0))
-            .height(metadata_height)
-            .align_y(iced::alignment::Vertical::Center)
-            .wrapping(Wrapping::None)
-            .style(|_theme| text::Style {
-                color: Some(theme::accent(_theme)),
-            })
-            .into(),
-        );
+    let mut metadata = row![].align_y(Alignment::Center).spacing(tokens.space(7.0));
+    if let Some(quality) = current_quality {
+        metadata = metadata.push(super::quality_badge::view(quality, tokens));
     }
-
-    let artist_line: Element<'static, Message> =
-        container(row(artist_items).align_y(Alignment::Center))
-            .width(Fill)
-            .height(metadata_height)
-            .clip(true)
-            .into();
+    let artist_line: Element<'static, Message> = container(
+        metadata.push(
+            container(row(artist_items).align_y(Alignment::Center))
+                .width(Fill)
+                .clip(true),
+        ),
+    )
+    .width(Fill)
+    .height(metadata_height)
+    .clip(true)
+    .into();
 
     let song_details = column![title, artist_line]
         .spacing(tokens.space(2.0))
@@ -553,11 +521,16 @@ fn build_right_section(
     current_time: &str,
     total_time: &str,
     volume: f32,
-    right_width: f32,
-    show_time: bool,
-    volume_layout: VolumeLayout,
+    layout: PlayerBarLayout,
+    queue_visible: bool,
     tokens: UiTokens,
 ) -> Element<'static, Message> {
+    let PlayerBarLayout {
+        right_width,
+        show_time,
+        volume: volume_layout,
+        ..
+    } = layout;
     let volume_area: Element<'static, Message> = match volume_layout {
         VolumeLayout::Horizontal { width } => {
             let volume_icon = iced::widget::tooltip(
@@ -651,12 +624,21 @@ fn build_right_section(
         }
     };
 
+    let queue_icon = if queue_visible {
+        icons::QUEUE_ACTIVE
+    } else {
+        icons::QUEUE
+    };
     let queue_btn = button(
-        svg(svg::Handle::from_memory(icons::QUEUE.as_bytes()))
+        svg(svg::Handle::from_memory(queue_icon.as_bytes()))
             .width(tokens.icon(IconRole::Large))
             .height(tokens.icon(IconRole::Large))
-            .style(|theme, _status| svg::Style {
-                color: Some(theme::text_secondary(theme)),
+            .style(move |theme, _status| svg::Style {
+                color: Some(if queue_visible {
+                    theme::accent(theme)
+                } else {
+                    theme::text_secondary(theme)
+                }),
             }),
     )
     .padding(tokens.space(9.0))
@@ -725,6 +707,8 @@ fn build_right_section(
 fn volume_icon(tokens: UiTokens, volume: f32) -> iced::widget::Svg<'static, iced::Theme> {
     let icon = if volume <= 0.0 {
         icons::VOLUME_MUTED
+    } else if volume < 0.5 {
+        icons::VOLUME_LOW
     } else {
         icons::VOLUME
     };
@@ -760,7 +744,6 @@ mod tests {
 
         assert_eq!(wide.right_width, RIGHT_PREFERRED_WIDTH);
         assert_eq!(narrower.right_width, RIGHT_PREFERRED_WIDTH);
-        assert!(wide.show_quality);
         assert!(narrower.left_width < wide.left_width);
         assert!(matches!(
             narrower.volume,
@@ -790,10 +773,10 @@ mod tests {
     }
 
     #[test]
-    fn player_bar_hides_quality_before_compressing_right_controls() {
+    fn player_bar_keeps_room_for_quality_with_compact_metadata() {
         let layout = PlayerBarLayout::for_width(820.0, UiTokens::default(), false);
 
-        assert!(!layout.show_quality);
+        assert!(layout.left_width >= 76.0 + 96.0);
         assert_eq!(layout.right_width, RIGHT_PREFERRED_WIDTH);
     }
 

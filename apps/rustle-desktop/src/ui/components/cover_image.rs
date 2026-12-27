@@ -61,7 +61,10 @@ fn shaped(
     let placeholder = container(
         svg(svg::Handle::from_memory(svg_data.as_bytes()))
             .width(icon)
-            .height(icon),
+            .height(icon)
+            .style(|theme, _| svg::Style {
+                color: Some(crate::ui::theme::icon_muted(theme)),
+            }),
     )
     .width(px)
     .height(px)

@@ -195,6 +195,14 @@ pub fn song_cover_key_for_source(song_id: i64, file_path: &str) -> Option<(Image
     }
 }
 
+pub fn song_row_source(song_id: i64, file_path: &str, cover: Option<&str>) -> Option<String> {
+    if ncm_song_id(song_id, file_path).is_some() {
+        cover.filter(|path| is_remote_url(path)).map(str::to_owned)
+    } else {
+        Some(file_path.to_owned())
+    }
+}
+
 pub fn download_cover_id(path: &str) -> Option<u64> {
     if path.is_empty() || is_remote_url(path) || path.starts_with("ncm://") {
         return None;
@@ -277,6 +285,21 @@ pub fn is_valid_local_path(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_art_does_not_replace_local_audio_for_quality_probes() {
+        let cover = Some("https://example.invalid/cover.jpg");
+        let path = std::env::temp_dir().join("本地歌曲.flac");
+        let path = path.to_str().unwrap();
+        assert_eq!(
+            super::song_row_source(42, path, cover).as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            super::song_row_source(42, "ncm://23", cover).as_deref(),
+            cover
+        );
+    }
+
     #[test]
     fn download_covers_are_local_and_disjoint_from_library_ids() {
         for source in [

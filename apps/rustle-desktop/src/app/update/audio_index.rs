@@ -128,9 +128,7 @@ impl App {
             .failures
             .retain(|(kind, id, _), _| !newly_available.contains(&(*kind, *id)));
         let retry_failed = failures_before != self.ui.image_state.failures.len();
-        if !changed_covers.is_empty() || retry_failed {
-            self.ui.image_state.artwork_epoch = self.ui.image_state.artwork_epoch.wrapping_add(1);
-        }
+        let mut refresh_viewport = !changed_covers.is_empty() || retry_failed;
         audio_index::publish(index.clone());
         let sources: std::collections::HashMap<_, _> = self
             .library
@@ -145,6 +143,10 @@ impl App {
                     previous.locate(source, song.id, Some(&song.artist), Some(&song.title));
                 let after = index.locate(source, song.id, Some(&song.artist), Some(&song.title));
                 if before != after {
+                    if before.is_some() && song.local_quality.is_some() {
+                        song.local_quality = Some(Default::default());
+                        refresh_viewport = true;
+                    }
                     song.source = match after {
                         Some(file) if file.path.starts_with(&index.cache_dir) => {
                             crate::utils::Source::Cached
@@ -154,6 +156,9 @@ impl App {
                     };
                 }
             }
+        }
+        if refresh_viewport {
+            self.ui.image_state.artwork_epoch = self.ui.image_state.artwork_epoch.wrapping_add(1);
         }
         Some(Task::none())
     }

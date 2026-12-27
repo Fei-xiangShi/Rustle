@@ -659,7 +659,11 @@ pub enum Message {
     /// Remote artwork source recovered for the current persisted NCM song.
     CurrentSongImageSourceResolved(i64, u64, Option<String>),
     /// Image references entering a virtual list's visible/overscan range.
-    ImageViewportChanged(u64, Vec<(crate::image::ImageKind, u64, String)>),
+    ImageViewportChanged(
+        u64,
+        Vec<(crate::image::ImageKind, u64, String)>,
+        Vec<(String, crate::metadata::quality::LocalQuality)>,
+    ),
     DownloadCoverVisible(u64, String),
 
     /// Toggle playlist subscription (subscribe/unsubscribe)
@@ -1370,7 +1374,7 @@ impl std::fmt::Debug for Message {
                 url.is_some()
             ),
             Self::DownloadCoverVisible(..) => simple!("DownloadCoverVisible"),
-            Self::ImageViewportChanged(generation, images) => {
+            Self::ImageViewportChanged(generation, images, _) => {
                 simple!(
                     "ImageViewportChanged",
                     "generation={}, {} images",

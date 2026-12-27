@@ -61,17 +61,19 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
 
     // Navigation buttons (left side)
     let back_button = button(widgets::centered_button_content(
-        svg(svg::Handle::from_memory(BACK_ICON.as_bytes()))
-            .width(nav_icon_size)
-            .height(nav_icon_size)
-            .style(move |theme, _status| svg::Style {
-                color: Some(if can_go_back {
-                    theme::text_secondary(theme)
-                } else {
-                    theme::opaque_color(theme::disabled(theme))
-                }),
-            })
-            .opacity(back_icon_opacity),
+        svg(svg::Handle::from_memory(
+            crate::ui::icons::CHEVRON_LEFT.as_bytes(),
+        ))
+        .width(nav_icon_size)
+        .height(nav_icon_size)
+        .style(move |theme, _status| svg::Style {
+            color: Some(if can_go_back {
+                theme::text_secondary(theme)
+            } else {
+                theme::opaque_color(theme::disabled(theme))
+            }),
+        })
+        .opacity(back_icon_opacity),
         button_size,
     ))
     .width(button_size)
@@ -86,17 +88,19 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     let back_btn = animated_nav_button(back_button.into(), can_go_back, control_radius);
 
     let forward_button = button(widgets::centered_button_content(
-        svg(svg::Handle::from_memory(FORWARD_ICON.as_bytes()))
-            .width(nav_icon_size)
-            .height(nav_icon_size)
-            .style(move |theme, _status| svg::Style {
-                color: Some(if can_go_forward {
-                    theme::text_secondary(theme)
-                } else {
-                    theme::opaque_color(theme::disabled(theme))
-                }),
-            })
-            .opacity(forward_icon_opacity),
+        svg(svg::Handle::from_memory(
+            crate::ui::icons::CHEVRON_RIGHT.as_bytes(),
+        ))
+        .width(nav_icon_size)
+        .height(nav_icon_size)
+        .style(move |theme, _status| svg::Style {
+            color: Some(if can_go_forward {
+                theme::text_secondary(theme)
+            } else {
+                theme::opaque_color(theme::disabled(theme))
+            }),
+        })
+        .opacity(forward_icon_opacity),
         button_size,
     ))
     .width(button_size)
@@ -248,12 +252,14 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     let settings_btn = animated_window_button(settings_button.into(), control_radius);
 
     let minimize_button = button(widgets::centered_button_content(
-        svg(svg::Handle::from_memory(MINIMIZE_ICON.as_bytes()))
-            .width(icon_size)
-            .height(icon_size)
-            .style(|theme, _status| svg::Style {
-                color: Some(theme::text_secondary(theme)),
-            }),
+        svg(svg::Handle::from_memory(
+            crate::ui::icons::MINIMIZE.as_bytes(),
+        ))
+        .width(icon_size)
+        .height(icon_size)
+        .style(|theme, _status| svg::Style {
+            color: Some(theme::text_secondary(theme)),
+        }),
         button_size,
     ))
     .width(button_size)
@@ -282,7 +288,7 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     let maximize_btn = animated_window_button(maximize_button.into(), control_radius);
 
     let close_button = button(widgets::centered_button_content(
-        svg(svg::Handle::from_memory(CLOSE_ICON.as_bytes()))
+        svg(svg::Handle::from_memory(crate::ui::icons::CLOSE.as_bytes()))
             .width(icon_size)
             .height(icon_size)
             .style(|theme, _status| svg::Style {
@@ -546,25 +552,6 @@ fn animated_close_button<'a>(content: Element<'a, Message>, radius: f32) -> Elem
         })
         .into()
 }
-
-// Navigation icons - clean chevron style
-const BACK_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="15 18 9 12 15 6"/>
-</svg>"#;
-
-const FORWARD_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="9 18 15 12 9 6"/>
-</svg>"#;
-
-// Window control icons
-const MINIMIZE_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-    <line x1="5" y1="12" x2="19" y2="12"/>
-</svg>"#;
-
-const CLOSE_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="6" y1="6" x2="18" y2="18"/>
-    <line x1="6" y1="18" x2="18" y2="6"/>
-</svg>"#;
 
 #[cfg(test)]
 mod tests {

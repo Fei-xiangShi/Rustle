@@ -919,7 +919,20 @@ impl App {
         self.update_tray_and_mpris_current(
             is_playing && self.playback.machine.intent == TransportIntent::Play,
         );
-        Task::none()
+        self.playback.local_quality = None;
+        if self.playback.current_quality.is_some()
+            || !crate::metadata::quality::is_audio_path(&song.file_path)
+        {
+            return Task::none();
+        }
+        let slot = crate::metadata::quality::LocalQuality::default();
+        self.playback.local_quality = Some(slot.clone());
+        Task::perform(
+            tokio::task::spawn_blocking(move || {
+                slot.read(std::path::Path::new(&song.file_path));
+            }),
+            |_| Message::Noop,
+        )
     }
 
     fn commit_playback_activation(
@@ -1179,6 +1192,7 @@ impl App {
         self.playback.current_artist_id = None;
         self.playback.current_artists.clear();
         self.playback.current_quality = None;
+        self.playback.local_quality = None;
         self.persist_committed_playback(0.0);
         self.playback.preload_coordinator.clear_window();
         let released = self.playback.audio_preload_manager.reset();

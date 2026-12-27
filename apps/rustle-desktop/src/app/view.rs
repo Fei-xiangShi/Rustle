@@ -155,7 +155,17 @@ impl App {
 
         let current_user_id = self.core.user_info.as_ref().map(|u| u.user_id);
 
-        let current_playing_id = self.playback.current_song.as_ref().map(|s| s.id);
+        let playing_track = self.playback.current_song.as_ref().map(|song| {
+            components::playlist_view::PlayingTrack {
+                id: song.id,
+                quality: self
+                    .playback
+                    .current_quality
+                    .as_ref()
+                    .map(|quality| self.core.locale.quality_badge(quality.actual))
+                    .or_else(|| self.playback.local_quality.as_ref()?.label()),
+            }
+        });
 
         let active_personal_fm_cover = if self.is_fm_mode() {
             self.playback
@@ -191,7 +201,7 @@ impl App {
                         locale: self.core.locale,
                         scroll_state: self.ui.playlist_page.scroll_state.clone(),
                         current_user_id,
-                        current_playing_id,
+                        playing_track,
                         description_expanded: self.ui.playlist_page.description_expanded,
                         gradient_source: self.ui.playlist_page.gradient_source(),
                         gradient_progress: self.ui.playlist_page.gradient_animation.progress(),
@@ -235,7 +245,7 @@ impl App {
                         locale: self.core.locale,
                         scroll_state: self.ui.playlist_page.scroll_state.clone(),
                         current_user_id,
-                        current_playing_id,
+                        playing_track,
                         description_expanded: self.ui.playlist_page.description_expanded,
                         gradient_source: self.ui.playlist_page.gradient_source(),
                         gradient_progress: self.ui.playlist_page.gradient_animation.progress(),
@@ -251,7 +261,7 @@ impl App {
                 self.core.locale,
                 context,
                 liked_songs,
-                current_playing_id,
+                playing_track,
             ),
             Route::Discover(mode) => {
                 let _ = mode;
@@ -427,7 +437,8 @@ impl App {
             is_fm_mode,
             is_first_song,
             current_song_cover,
-            current_quality: self.playback.current_quality.as_ref(),
+            current_quality: playing_track.and_then(|track| track.quality),
+            queue_visible: self.ui.queue_visible,
         });
 
         // Queue overlay - full width, positioned above player bar

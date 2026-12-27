@@ -95,8 +95,11 @@ impl NavItem {
         }
     }
 
-    pub fn icon_svg(&self) -> &'static str {
+    pub fn icon_svg(&self, active: bool) -> &'static str {
         match self {
+            NavItem::Home if active => crate::ui::icons::HOME_ACTIVE,
+            NavItem::Radio if active => crate::ui::icons::RADIO_ACTIVE,
+            NavItem::Downloads if active => crate::ui::icons::DOWNLOAD_ACTIVE,
             NavItem::Home => crate::ui::icons::HOME,
             NavItem::Radio => crate::ui::icons::RADIO,
             NavItem::Downloads => crate::ui::icons::DOWNLOAD,
@@ -119,8 +122,9 @@ impl LibraryItem {
         }
     }
 
-    pub fn icon_svg(&self) -> &'static str {
+    pub fn icon_svg(&self, active: bool) -> &'static str {
         match self {
+            LibraryItem::RecentlyPlayed if active => crate::ui::icons::CLOCK_ACTIVE,
             LibraryItem::RecentlyPlayed => crate::ui::icons::CLOCK,
         }
     }
@@ -266,7 +270,7 @@ fn full_view(props: &SidebarView<'_>, rendered_width: f32) -> Element<'static, M
         let is_active = matches!(current_route.nav_item(), Some(active) if active == item);
         let hover_progress = sidebar_animations.get_progress(&SidebarId::Nav(idx));
         sidebar_button_animated(
-            item.icon_svg(),
+            item.icon_svg(is_active),
             locale.get(item.i18n_key()).to_string(),
             is_active,
             hover_progress,
@@ -290,7 +294,7 @@ fn full_view(props: &SidebarView<'_>, rendered_width: f32) -> Element<'static, M
     let recently_played_item = LibraryItem::RecentlyPlayed;
     let recently_played_progress = sidebar_animations.get_progress(&SidebarId::Library(0));
     let recently_played = sidebar_button_animated(
-        recently_played_item.icon_svg(),
+        recently_played_item.icon_svg(matches!(current_route, Route::RecentlyPlayed)),
         locale.get(recently_played_item.i18n_key()).to_string(),
         matches!(current_route, Route::RecentlyPlayed),
         recently_played_progress,
@@ -565,7 +569,7 @@ fn rail_view(props: &SidebarView<'_>) -> Element<'static, Message> {
         .map(|(idx, item)| {
             let active = current_route.nav_item() == Some(item);
             rail_button(
-                item.icon_svg(),
+                item.icon_svg(active),
                 locale.get(item.i18n_key()).to_string(),
                 active,
                 sidebar_animations.get_progress(&SidebarId::Nav(idx)),
@@ -577,7 +581,7 @@ fn rail_view(props: &SidebarView<'_>) -> Element<'static, Message> {
         .collect();
 
     let recently_played = rail_button(
-        LibraryItem::RecentlyPlayed.icon_svg(),
+        LibraryItem::RecentlyPlayed.icon_svg(matches!(current_route, Route::RecentlyPlayed)),
         locale.get(Key::LibraryRecentlyPlayed).to_string(),
         matches!(current_route, Route::RecentlyPlayed),
         sidebar_animations.get_progress(&SidebarId::Library(0)),

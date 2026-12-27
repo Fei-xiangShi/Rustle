@@ -514,16 +514,11 @@ impl App {
                                 // Recently played rows may be online NCM entries. Keep
                                 // the persisted remote cover URL on the virtual-list
                                 // item so its viewport loader can populate the cache.
-                                cover_url: song
-                                    .cover_path
-                                    .as_deref()
-                                    .filter(|path| crate::image::is_remote_url(path))
-                                    .map(str::to_owned)
-                                    .or_else(|| {
-                                        std::path::Path::new(&song.file_path)
-                                            .is_absolute()
-                                            .then(|| song.file_path.clone())
-                                    }),
+                                cover_url: crate::image::song_row_source(
+                                    song.id,
+                                    &song.file_path,
+                                    song.cover_path.as_deref(),
+                                ),
                                 index: i + 1,
                                 title: meta.title.clone(),
                                 artist: meta.artist.clone(),

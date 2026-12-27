@@ -737,7 +737,7 @@ fn build_artwork_panel<'a>(view: ArtworkPanelView<'a>) -> Element<'a, Message> {
     } else {
         // Local songs - show disabled like button
         let disabled_button = button(
-            svg(svg::Handle::from_memory(icons::HEART.as_bytes()))
+            svg(svg::Handle::from_memory(icons::HEART_OUTLINE.as_bytes()))
                 .width(tokens.icon(IconRole::Large))
                 .height(tokens.icon(IconRole::Large))
                 .style(|_theme, _status| svg::Style {

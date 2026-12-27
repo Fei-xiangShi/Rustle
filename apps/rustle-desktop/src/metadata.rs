@@ -11,6 +11,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub mod quality;
+
 /// Source of cover art
 #[derive(Debug, Clone)]
 pub enum CoverSource {

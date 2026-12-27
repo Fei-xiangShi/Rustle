@@ -36,7 +36,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
         locale,
         scroll_state,
         current_user_id,
-        current_playing_id,
+        playing_track,
         description_expanded,
         gradient_source,
         gradient_progress,
@@ -92,7 +92,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
                 liked_songs,
                 columns,
                 scroll_state,
-                current_playing_id,
+                playing_track,
                 context,
             });
 

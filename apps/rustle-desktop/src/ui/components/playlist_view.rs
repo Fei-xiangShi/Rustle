@@ -54,6 +54,8 @@ fn favorite_crossfade(progress: f32) -> (f32, f32) {
 /// Pre-cached SVG handles to avoid repeated parsing in render loop
 static PLAY_ICON_HANDLE: LazyLock<svg::Handle> =
     LazyLock::new(|| svg::Handle::from_memory(icons::PLAY.as_bytes()));
+static PLAYING_ICON_HANDLE: LazyLock<svg::Handle> =
+    LazyLock::new(|| svg::Handle::from_memory(icons::PLAYING.as_bytes()));
 static HEART_ICON_HANDLE: LazyLock<svg::Handle> =
     LazyLock::new(|| svg::Handle::from_memory(icons::HEART.as_bytes()));
 static HEART_OUTLINE_ICON_HANDLE: LazyLock<svg::Handle> =
@@ -84,6 +86,7 @@ pub struct SongItem {
     pub duration: String,
     pub added_date: Option<i64>,
     pub quality: Option<crate::api::NcmQualityLevel>,
+    pub(crate) local_quality: Option<crate::metadata::quality::LocalQuality>,
     pub availability: crate::api::TrackAvailability,
     /// Song source for display badge
     pub source: Source,
@@ -140,9 +143,20 @@ impl SongItem {
             added_date,
             source,
             quality: None,
+            local_quality: matches!(
+                cover_key,
+                Some((crate::image::ImageKind::LocalSongCover, _))
+            )
+            .then(Default::default),
             availability: crate::api::TrackAvailability::Unknown,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct PlayingTrack<'a> {
+    pub id: i64,
+    pub quality: Option<&'a str>,
 }
 
 pub struct SongListView<'a> {
@@ -155,13 +169,14 @@ pub struct SongListView<'a> {
     pub liked_songs: Option<&'a HashSet<u64>>,
     pub columns: PlaylistColumns,
     pub scroll_state: Rc<RefCell<VirtualListState>>,
-    pub current_playing_id: Option<i64>,
+    pub playing_track: Option<PlayingTrack<'a>>,
     pub context: ResponsiveContext,
 }
 
 /// Configuration for playlist view columns
 #[derive(Debug, Clone, Copy)]
 pub struct PlaylistColumns {
+    pub playlist_access: bool,
     /// Search results already have a single known source.
     pub show_source: bool,
     /// Show the like button column (for online playlists)
@@ -177,6 +192,7 @@ pub struct PlaylistColumns {
 impl Default for PlaylistColumns {
     fn default() -> Self {
         Self {
+            playlist_access: false,
             show_source: true,
             show_like: true,
             show_added_date: false,
@@ -190,23 +206,15 @@ impl PlaylistColumns {
     /// Configuration for local playlists (with added date, no like button)
     pub fn local() -> Self {
         Self {
-            show_source: true,
             show_like: false,
             show_added_date: true,
-            show_album: true,
-            compact: false,
+            ..Self::default()
         }
     }
 
     /// Configuration for online/cloud playlists (with like button, no added date)
     pub fn online() -> Self {
-        Self {
-            show_source: true,
-            show_like: true,
-            show_added_date: false,
-            show_album: true,
-            compact: false,
-        }
+        Self::default()
     }
 
     /// Adapt the table columns to the available composition profile.
@@ -352,7 +360,7 @@ fn build_list_for_target<'a>(
         liked_songs,
         columns,
         scroll_state,
-        current_playing_id,
+        playing_track,
         context,
     } = view;
     let tokens = context.tokens;
@@ -388,7 +396,7 @@ fn build_list_for_target<'a>(
             return Space::new().height(row_height).into();
         };
 
-        let is_playing = current_playing_id == Some(song.id);
+        let playing = playing_track.filter(|track| track.id == song.id);
         let animation_progress = song_animations.get_progress(&song.id);
         container(build_song_row(
             SongRowStyle {
@@ -399,7 +407,7 @@ fn build_list_for_target<'a>(
             },
             song,
             image_state,
-            is_playing,
+            playing,
             animation_progress,
             liked_songs,
         ))
@@ -450,6 +458,7 @@ fn build_list_for_target<'a>(
         }))
         .on_visible_range(move |(start, end)| {
             let mut images = Vec::new();
+            let mut probes = Vec::new();
             for index in start..end {
                 let song_index = indices_for_visible
                     .as_ref()
@@ -465,9 +474,15 @@ fn build_list_for_target<'a>(
                     .cover_url
                     .clone()
                     .unwrap_or_else(|| format!("ncm://{id}"));
+                if let Some(slot) = &song.local_quality
+                    && slot.pending()
+                    && crate::metadata::quality::is_audio_path(&url)
+                {
+                    probes.push((url.clone(), slot.clone()));
+                }
                 images.push((kind, id, url));
             }
-            Message::ImageViewportChanged(image_generation, images)
+            Message::ImageViewportChanged(image_generation, images, probes)
         })
         .visible_range_token(image_token)
         .into()
@@ -480,12 +495,65 @@ struct SongRowStyle {
     tokens: UiTokens,
 }
 
+#[derive(Debug, PartialEq)]
+enum AccessMark {
+    Vip,
+    Label(&'static str),
+    Hidden,
+}
+
+fn access_mark(
+    playlist: bool,
+    availability: &crate::api::TrackAvailability,
+    locale: Locale,
+) -> AccessMark {
+    use crate::api::TrackAvailability;
+    match availability {
+        TrackAvailability::VipOnly if playlist => AccessMark::Vip,
+        TrackAvailability::Free | TrackAvailability::VipOnlyHighRate if playlist => {
+            AccessMark::Hidden
+        }
+        _ => locale
+            .availability(availability)
+            .map_or(AccessMark::Hidden, AccessMark::Label),
+    }
+}
+
+fn vip_badge(tokens: UiTokens) -> Element<'static, Message> {
+    use rustle_ui::theme::decoration::{self, Tone};
+
+    container(
+        text("VIP")
+            .font(iced::Font::DEFAULT.weight(BOLD_WEIGHT))
+            .size(tokens.text(TextRole::Micro))
+            .line_height(text::LineHeight::Relative(1.15))
+            .wrapping(Wrapping::None)
+            .style(|theme| text::Style {
+                color: Some(decoration::ink(Tone::Gold, theme)),
+            }),
+    )
+    .padding([tokens.size(2.0), tokens.size(5.0)])
+    .style(move |theme| {
+        let gold = decoration::ink(Tone::Gold, theme);
+        container::Style {
+            background: Some(gold.scale_alpha(0.13).into()),
+            border: iced::Border {
+                width: tokens.size(1.0).max(1.0),
+                radius: tokens.size(4.0).into(),
+                color: gold.scale_alpha(0.55),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}
+
 /// Build a single song row with hover effect
 fn build_song_row(
     style: SongRowStyle,
     song: &SongItem,
     image_state: &ImageState,
-    is_playing: bool,
+    playing: Option<PlayingTrack<'_>>,
     animation_progress: f32,
     liked_songs: Option<&HashSet<u64>>,
 ) -> Element<'static, Message> {
@@ -496,6 +564,7 @@ fn build_song_row(
         tokens,
     } = style;
     let song_id = song.id;
+    let is_playing = playing.is_some();
 
     // Clone strings for 'static lifetime (these are pre-computed, so cheap)
     let index_str = song.index_str.clone();
@@ -525,7 +594,7 @@ fn build_song_row(
         })
         .opacity(hover_progress);
     let index_content: Element<'static, Message> = if is_playing {
-        let playing_icon = svg(PLAY_ICON_HANDLE.clone())
+        let playing_icon = svg(PLAYING_ICON_HANDLE.clone())
             .width(tokens.icon(crate::ui::responsive::IconRole::Small))
             .height(tokens.icon(crate::ui::responsive::IconRole::Small))
             .style(|_theme, _status| svg::Style {
@@ -590,6 +659,18 @@ fn build_song_row(
             tokens,
         ));
     }
+    let access = access_mark(columns.playlist_access, &song.availability, locale);
+    if access == AccessMark::Vip {
+        secondary_line = secondary_line.push(vip_badge(tokens));
+    }
+    let quality = match playing {
+        Some(track) => track.quality,
+        None => song.quality.map(|level| locale.quality_badge(level)),
+    }
+    .or_else(|| song.local_quality.as_ref()?.label());
+    if let Some(quality) = quality {
+        secondary_line = secondary_line.push(super::quality_badge::view(quality, tokens));
+    }
     secondary_line = secondary_line.push(
         text(display_artist)
             .size(tokens.text(TextRole::Label))
@@ -600,17 +681,7 @@ fn build_song_row(
                 color: Some(theme::animated_text(theme, animation_progress)),
             }),
     );
-    if let Some(quality) = song.quality {
-        secondary_line = secondary_line.push(
-            text(locale.quality_badge(quality))
-                .size(tokens.text(TextRole::Caption))
-                .wrapping(Wrapping::None)
-                .style(|theme| text::Style {
-                    color: Some(theme::accent(theme)),
-                }),
-        );
-    }
-    if let Some(label) = locale.availability(&song.availability) {
+    if let AccessMark::Label(label) = access {
         secondary_line = secondary_line.push(
             text(label)
                 .size(tokens.text(TextRole::Caption))
@@ -841,6 +912,40 @@ pub fn filter_song_indices(songs: &[SongItem], query: &str) -> Option<Vec<usize>
             .filter_map(|(index, song)| song.search_text.contains(&query_lower).then_some(index))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::{AccessMark, PlaylistColumns, access_mark};
+    use crate::api::TrackAvailability::*;
+    use crate::i18n::{Language, Locale};
+
+    #[test]
+    fn only_playlists_hide_free_and_high_rate_notices_and_badge_vip() {
+        for language in [Language::Chinese, Language::English] {
+            let locale = Locale::new(language);
+            assert_eq!(access_mark(true, &VipOnly, locale), AccessMark::Vip);
+            for availability in [Free, VipOnlyHighRate, Unknown] {
+                assert_eq!(access_mark(true, &availability, locale), AccessMark::Hidden);
+            }
+            for availability in [Payment, Unavailable] {
+                assert_eq!(
+                    access_mark(true, &availability, locale),
+                    AccessMark::Label(locale.availability(&availability).unwrap())
+                );
+            }
+            for availability in [Free, VipOnly, VipOnlyHighRate] {
+                assert_eq!(
+                    access_mark(
+                        PlaylistColumns::online().playlist_access,
+                        &availability,
+                        locale
+                    ),
+                    AccessMark::Label(locale.availability(&availability).unwrap())
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

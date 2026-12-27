@@ -432,17 +432,11 @@ pub async fn load_playlist_view(
                     song.song.id,
                     &song.song.file_path,
                 ),
-                cover_url: if crate::image::ncm_song_id(song.song.id, &song.song.file_path)
-                    .is_some()
-                {
-                    song.song
-                        .cover_path
-                        .as_deref()
-                        .filter(|p| crate::image::is_remote_url(p))
-                        .map(str::to_owned)
-                } else {
-                    Some(song.song.file_path.clone())
-                },
+                cover_url: crate::image::song_row_source(
+                    song.song.id,
+                    &song.song.file_path,
+                    song.song.cover_path.as_deref(),
+                ),
                 index: i + 1,
                 title: meta.title.clone(),
                 artist: meta.artist.clone(),

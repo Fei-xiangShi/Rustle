@@ -120,7 +120,7 @@ impl App {
                 }
                 Some(Task::none())
             }
-            Message::ImageViewportChanged(generation, images) => {
+            Message::ImageViewportChanged(generation, images, probes) => {
                 if *generation != self.ui.image_state.generation {
                     return Some(Task::none());
                 }
@@ -129,7 +129,23 @@ impl App {
                     .map(|(kind, id, _)| (*kind, *id))
                     .collect::<std::collections::HashSet<_>>();
                 self.ui.image_state.reconcile_viewport_requests(&desired);
-                Some(Task::none())
+                self.library.quality_viewport = std::sync::Arc::new(());
+                if probes.is_empty() {
+                    return Some(Task::none());
+                }
+                let viewport = std::sync::Arc::downgrade(&self.library.quality_viewport);
+                let probes = probes.clone();
+                Some(Task::perform(
+                    tokio::task::spawn_blocking(move || {
+                        for (path, slot) in probes {
+                            if viewport.upgrade().is_none() {
+                                break;
+                            }
+                            slot.read(std::path::Path::new(&path));
+                        }
+                    }),
+                    |_| Message::Noop,
+                ))
             }
 
             _ => None,
@@ -428,7 +444,7 @@ impl App {
                     }
                 }));
             }
-            Message::ImageViewportChanged(generation, images)
+            Message::ImageViewportChanged(generation, images, _)
                 if *generation == self.ui.image_state.generation =>
             {
                 refs.extend(

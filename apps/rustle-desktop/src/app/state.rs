@@ -2128,6 +2128,7 @@ impl UserInfo {
 /// Business Logic Data
 #[derive(Default)]
 pub struct LibraryState {
+    pub quality_viewport: Arc<()>,
     pub audio_index: crate::utils::audio_index::AudioIndexState,
     pub db_songs: Vec<DbSong>,
     pub playlists: Vec<DbPlaylist>,
@@ -2158,6 +2159,7 @@ pub struct PlaybackSessionState {
     pub queue_artists_by_song_id: StateMap<u64, Vec<ArtistSummary>>,
     /// Requested and actual NCM quality for the current playback generation.
     pub current_quality: Option<crate::app::update::song_resolver::ResolvedAudioQuality>,
+    pub local_quality: Option<crate::metadata::quality::LocalQuality>,
     /// Last saved playback snapshot loaded from the database.
     pub saved_state: Option<DbPlaybackState>,
     /// Active playback queue.

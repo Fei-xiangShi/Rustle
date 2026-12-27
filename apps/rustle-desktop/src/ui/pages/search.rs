@@ -4,7 +4,7 @@
 //! with tabbed navigation and pagination.
 
 use iced::widget::text::{Ellipsis, Wrapping};
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, row, scrollable, svg, text, text_input};
 use iced::{Alignment, Background, Border, Element, Fill, Length, Padding};
 
 use crate::app::SEARCH_PAGE_SIZE as PAGE_SIZE;
@@ -24,7 +24,7 @@ pub fn view<'a>(
     locale: Locale,
     context: ResponsiveContext,
     liked_songs: Option<&'a std::collections::HashSet<u64>>,
-    current_playing_id: Option<i64>,
+    playing_track: Option<playlist_view::PlayingTrack<'a>>,
 ) -> Element<'a, Message> {
     view_for_context(
         state,
@@ -32,7 +32,7 @@ pub fn view<'a>(
         locale,
         context,
         liked_songs,
-        current_playing_id,
+        playing_track,
     )
 }
 
@@ -42,7 +42,7 @@ fn view_for_context<'a>(
     locale: Locale,
     context: ResponsiveContext,
     liked_songs: Option<&'a std::collections::HashSet<u64>>,
-    current_playing_id: Option<i64>,
+    playing_track: Option<playlist_view::PlayingTrack<'a>>,
 ) -> Element<'a, Message> {
     let tokens = context.tokens;
     if state.keyword.is_empty() {
@@ -151,7 +151,7 @@ fn view_for_context<'a>(
                         liked_songs,
                         columns,
                         scroll_state: state.scroll_state.clone(),
-                        current_playing_id,
+                        playing_track,
                         context,
                     });
 
@@ -649,12 +649,24 @@ fn loading_state<'a>(locale: Locale, context: ResponsiveContext) -> Element<'a, 
     .into()
 }
 
+fn search_icon(size: f32) -> Element<'static, Message> {
+    svg(svg::Handle::from_memory(
+        crate::ui::icons::SEARCH.as_bytes(),
+    ))
+    .width(size)
+    .height(size)
+    .style(|theme, _| svg::Style {
+        color: Some(theme::text_muted(theme)),
+    })
+    .into()
+}
+
 /// Empty search state (no keyword entered)
 fn empty_search_state<'a>(locale: Locale, context: ResponsiveContext) -> Element<'a, Message> {
     let tokens = context.tokens;
     container(
         column![
-            text("🔍").size(tokens.text(TextRole::Display)),
+            search_icon(tokens.text(TextRole::Display)),
             Space::new().height(tokens.space(16.0)),
             text(locale.get(Key::SearchPrompt))
                 .size(tokens.text(TextRole::BodyLarge))
@@ -681,7 +693,7 @@ fn empty_results_state<'a>(
     let tokens = context.tokens;
     container(
         column![
-            text("🔍").size(tokens.text(TextRole::Display)),
+            search_icon(tokens.text(TextRole::Display)),
             Space::new().height(tokens.space(16.0)),
             text(locale.no_results(keyword))
                 .size(tokens.text(TextRole::BodyLarge))

@@ -30,6 +30,7 @@ pub mod playback_controls;
 pub mod player_bar;
 pub mod playlist_grid;
 pub mod playlist_view;
+pub mod quality_badge;
 pub mod queue_panel;
 pub mod search_bar;
 pub mod sidebar;

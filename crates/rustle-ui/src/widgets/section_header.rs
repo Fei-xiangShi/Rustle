@@ -7,7 +7,7 @@
 //!
 //! Uses generic Message type to allow reuse across different contexts.
 
-use iced::widget::{Space, row, text};
+use iced::widget::{Space, row, svg, text};
 use iced::{Alignment, Element, Fill, Padding, mouse};
 
 use crate::responsive::{RadiusRole, TextRole, UiTokens};
@@ -39,7 +39,14 @@ pub fn view<'a, Message: Clone + 'a>(
                 row![
                     text(see_all_text).size(tokens.text(TextRole::Body)),
                     Space::new().width(tokens.space(4.0)),
-                    text("›").size(tokens.text(TextRole::Subtitle)),
+                    svg(svg::Handle::from_memory(
+                        crate::icons::CHEVRON_RIGHT.as_bytes()
+                    ))
+                    .width(tokens.size(16.0))
+                    .height(tokens.size(16.0))
+                    .style(|theme, _| svg::Style {
+                        color: Some(theme::text_secondary(theme))
+                    }),
                 ]
                 .align_y(Alignment::Center),
             )
