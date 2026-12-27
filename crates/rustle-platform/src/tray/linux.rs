@@ -78,6 +78,7 @@ pub async fn start_linux_tray(
     command_capacity: usize,
 ) -> Result<(TrayHandle, mpsc::Receiver<TrayCommand>), TrayError> {
     let (tx, rx) = mpsc::channel(command_capacity);
+    let (updates, mut receiver) = tokio::sync::watch::channel(presentation.clone());
     let tray = LinuxTray::new(tx, presentation);
 
     let handle = tray
@@ -85,7 +86,21 @@ pub async fn start_linux_tray(
         .await
         .map_err(|error| TrayError::backend("start Linux system tray", error))?;
 
-    Ok((TrayHandle { handle }, rx))
+    let service = handle.clone();
+    tokio::spawn(async move {
+        while receiver.changed().await.is_ok() {
+            let latest = receiver.borrow_and_update().clone();
+            if service
+                .update(move |tray| tray.update_state(latest))
+                .await
+                .is_none()
+            {
+                tracing::warn!("Linux system tray service stopped before state update");
+                break;
+            }
+        }
+    });
+    Ok((TrayHandle { handle, updates }, rx))
 }
 
 fn create_icon() -> Vec<Icon> {

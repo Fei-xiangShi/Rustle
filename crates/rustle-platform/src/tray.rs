@@ -144,6 +144,8 @@ where
 pub struct TrayHandle {
     #[cfg(target_os = "linux")]
     handle: ksni::Handle<linux::LinuxTray>,
+    #[cfg(target_os = "linux")]
+    updates: tokio::sync::watch::Sender<TrayPresentation>,
     #[cfg(not(target_os = "linux"))]
     _private: (),
 }
@@ -152,15 +154,12 @@ pub struct TrayHandle {
 impl TrayHandle {
     /// Submit the newest state to the asynchronous StatusNotifierItem service.
     pub fn update(&self, presentation: TrayPresentation) {
-        let handle = self.handle.clone();
-        tokio::spawn(async move {
-            if handle
-                .update(|tray| tray.update_state(presentation))
-                .await
-                .is_none()
-            {
-                tracing::warn!("Linux system tray service stopped before state update");
+        self.updates.send_if_modified(|current| {
+            if *current == presentation {
+                return false;
             }
+            *current = presentation;
+            true
         });
     }
 }

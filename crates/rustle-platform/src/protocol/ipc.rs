@@ -25,7 +25,7 @@ use super::launch::LaunchRequest;
 const IPC_SOCKET_NAME: &str = "rustle_instance";
 
 /// Upper bound for a single IPC message (file lists can be long).
-const MAX_MESSAGE_BYTES: u64 = 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 /// How long a starting process keeps trying to reach a primary instance that
 /// is concurrently claiming the socket name.
@@ -284,37 +284,63 @@ fn claim_primary_listener(
         .map_err(IpcError::listen)
 }
 
+fn read_message(mut stream: impl std::io::Read, timeout: Duration) -> std::io::Result<Vec<u8>> {
+    use std::io::ErrorKind;
+    let started = std::time::Instant::now();
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    while started.elapsed() < timeout {
+        match stream.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) if count + bytes.len() <= MAX_MESSAGE_BYTES => {
+                bytes.extend_from_slice(&chunk[..count])
+            }
+            Ok(_) => return Err(ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    || (cfg!(windows) && error.raw_os_error() == Some(232)) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            #[cfg(windows)]
+            Err(error) if error.kind() == ErrorKind::BrokenPipe && !bytes.is_empty() => {
+                return Ok(bytes);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(ErrorKind::TimedOut.into())
+}
+
 fn serve_listener(
     listener: interprocess::local_socket::Listener,
     tx: IpcSender,
 ) -> Result<(), IpcError> {
-    use interprocess::local_socket::traits::Listener as _;
+    use interprocess::local_socket::traits::{Listener as _, Stream as _};
 
     std::thread::Builder::new()
         .name("rustle-ipc".to_string())
         .spawn(move || {
             tracing::info!("IPC listener started on '{}'", IPC_SOCKET_NAME);
             loop {
-                let mut stream = match listener.accept() {
+                let stream = match listener.accept() {
                     Ok(stream) => stream,
                     Err(error) => {
                         tracing::warn!("IPC accept error: {}", error);
                         continue;
                     }
                 };
-                let mut buf = Vec::new();
-                let read = std::io::Read::read_to_end(
-                    &mut std::io::Read::take(&mut stream, MAX_MESSAGE_BYTES),
-                    &mut buf,
-                );
-                // Some named-pipe peers disconnect right after writing; keep
-                // whatever arrived before the error.
-                if let Err(error) = read
-                    && buf.is_empty()
+                let buf = match stream
+                    .set_nonblocking(true)
+                    .and_then(|()| read_message(stream, Duration::from_secs(2)))
                 {
-                    tracing::warn!("IPC read error: {}", error);
-                    continue;
-                }
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        tracing::warn!("IPC read error: {}", error);
+                        continue;
+                    }
+                };
                 if !dispatch_received(&buf, &tx) {
                     break;
                 }
@@ -428,6 +454,11 @@ fn forward_to_primary(message: &IpcMessage) -> Result<(), IpcError> {
         .map_err(IpcError::connect)?;
 
     let payload = encode_message(message);
+    if payload.len() > MAX_MESSAGE_BYTES {
+        return Err(IpcError::write(std::io::Error::from(
+            std::io::ErrorKind::InvalidInput,
+        )));
+    }
     stream.write_all(&payload).map_err(IpcError::write)?;
     stream.flush().map_err(IpcError::write)?;
 
@@ -442,6 +473,28 @@ fn forward_to_primary(message: &IpcMessage) -> Result<(), IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_complete_bounded_messages() {
+        let limit = Duration::from_secs(2);
+        let bytes = vec![42; MAX_MESSAGE_BYTES + 1];
+        assert_eq!(
+            read_message(&bytes[..MAX_MESSAGE_BYTES], limit)
+                .unwrap()
+                .len(),
+            MAX_MESSAGE_BYTES
+        );
+        assert_eq!(
+            read_message(bytes.as_slice(), limit).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_message(bytes.as_slice(), Duration::ZERO)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    }
 
     #[test]
     fn ipc_errors_expose_stable_platform_policy_without_source_text() {

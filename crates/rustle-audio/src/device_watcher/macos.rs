@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem;
 use std::ptr::{NonNull, null};
@@ -9,16 +9,15 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use objc2_core_audio::{
-    AudioDeviceID, AudioObjectAddPropertyListener, AudioObjectGetPropertyData,
-    AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectRemovePropertyListener, kAudioDevicePropertyDataSource,
-    kAudioDevicePropertyDataSources, kAudioDevicePropertyDeviceIsAlive,
-    kAudioDevicePropertyJackIsConnected, kAudioDevicePropertyNominalSampleRate,
-    kAudioDevicePropertyPreferredChannelLayout, kAudioDevicePropertyPreferredChannelsForStereo,
-    kAudioDevicePropertyScopeOutput, kAudioDevicePropertyStreamConfiguration,
+    AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
+    AudioObjectID, AudioObjectPropertyAddress, AudioObjectRemovePropertyListener,
+    kAudioDevicePropertyDataSource, kAudioDevicePropertyDataSources,
+    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyJackIsConnected,
+    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyPreferredChannelLayout,
+    kAudioDevicePropertyPreferredChannelsForStereo, kAudioDevicePropertyStreamConfiguration,
     kAudioDevicePropertyStreams, kAudioHardwareNoError, kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 
 use crate::player::{PlaybackError, PlaybackResult};
@@ -33,6 +32,7 @@ enum WatchCommand {
 #[derive(Clone)]
 struct CallbackRegistration {
     commands: SyncSender<WatchCommand>,
+    devices_changed: Arc<AtomicBool>,
     default_changed: Arc<AtomicBool>,
 }
 
@@ -108,6 +108,12 @@ unsafe fn property_changed_inner(
         if default_changed {
             registration.default_changed.store(true, Ordering::Release);
         }
+        if addresses.iter().any(|address| {
+            address.mSelector == kAudioHardwarePropertyDevices
+                || address.mSelector == kAudioDevicePropertyStreamConfiguration
+        }) {
+            registration.devices_changed.store(true, Ordering::Release);
+        }
         let _ = registration.commands.try_send(WatchCommand::Changed);
     }
     kAudioHardwareNoError
@@ -156,7 +162,7 @@ fn unregister_property(registration: PropertyRegistration, context_id: usize) {
     }
 }
 
-fn audio_device_ids() -> PlaybackResult<Vec<AudioDeviceID>> {
+fn audio_device_ids() -> PlaybackResult<Vec<AudioObjectID>> {
     let address = AudioObjectPropertyAddress {
         mSelector: kAudioHardwarePropertyDevices,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -180,7 +186,10 @@ fn audio_device_ids() -> PlaybackResult<Vec<AudioDeviceID>> {
         )));
     }
 
-    let device_count = data_size as usize / mem::size_of::<AudioDeviceID>();
+    if data_size == 0 {
+        return Ok(Vec::new());
+    }
+    let device_count = (data_size as usize).div_ceil(mem::size_of::<AudioObjectID>());
     let mut devices = vec![0; device_count];
     let Some(data) = NonNull::new(devices.as_mut_ptr().cast()) else {
         return Ok(Vec::new());
@@ -202,14 +211,14 @@ fn audio_device_ids() -> PlaybackResult<Vec<AudioDeviceID>> {
             "failed to read CoreAudio device list: {status}"
         )));
     }
-    devices.truncate(data_size as usize / mem::size_of::<AudioDeviceID>());
+    devices.truncate(data_size as usize / mem::size_of::<AudioObjectID>());
     Ok(devices)
 }
 
-fn supports_output(device_id: AudioDeviceID) -> bool {
+fn supports_output(device_id: AudioObjectID) -> Option<bool> {
     let address = AudioObjectPropertyAddress {
         mSelector: kAudioDevicePropertyStreams,
-        mScope: kAudioDevicePropertyScopeOutput,
+        mScope: kAudioObjectPropertyScopeOutput,
         mElement: kAudioObjectPropertyElementMain,
     };
     let mut data_size = 0;
@@ -224,13 +233,35 @@ fn supports_output(device_id: AudioDeviceID) -> bool {
             NonNull::from(&mut data_size),
         )
     };
-    status == kAudioHardwareNoError && data_size >= mem::size_of::<AudioObjectID>() as u32
+    (status == kAudioHardwareNoError).then_some(data_size >= mem::size_of::<AudioObjectID>() as u32)
 }
 
-fn register_device_properties(context_id: usize) -> Vec<PropertyRegistration> {
-    let Ok(devices) = audio_device_ids() else {
-        return Vec::new();
+fn refresh_device_properties(registrations: &mut Vec<PropertyRegistration>, context_id: usize) {
+    let devices = match audio_device_ids() {
+        Ok(devices) => devices,
+        Err(error) => {
+            tracing::warn!(%error, "Failed to refresh CoreAudio device list");
+            return;
+        }
     };
+    let outputs: HashMap<_, _> = devices
+        .into_iter()
+        .map(|device| (device, supports_output(device)))
+        .collect();
+    let mut active = HashSet::with_capacity(registrations.len());
+    registrations.retain(|registration| {
+        let device = registration.object_id;
+        if matches!(outputs.get(&device), None | Some(Some(false))) {
+            unregister_property(*registration, context_id);
+            return false;
+        }
+        active.insert((
+            device,
+            registration.address.mSelector,
+            registration.address.mScope,
+        ));
+        true
+    });
     let properties = [
         (
             kAudioDevicePropertyDeviceIsAlive,
@@ -242,55 +273,48 @@ fn register_device_properties(context_id: usize) -> Vec<PropertyRegistration> {
         ),
         (
             kAudioDevicePropertyStreamConfiguration,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
         (
             kAudioDevicePropertyDataSource,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
         (
             kAudioDevicePropertyDataSources,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
         (
             kAudioDevicePropertyJackIsConnected,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
         (
             kAudioDevicePropertyPreferredChannelsForStereo,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
         (
             kAudioDevicePropertyPreferredChannelLayout,
-            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyScopeOutput,
         ),
     ];
 
-    devices
-        .into_iter()
-        .filter(|device_id| supports_output(*device_id))
-        .flat_map(|device_id| {
-            properties.iter().filter_map(move |(selector, scope)| {
-                register_property(
-                    device_id,
-                    AudioObjectPropertyAddress {
-                        mSelector: *selector,
-                        mScope: *scope,
-                        mElement: kAudioObjectPropertyElementMain,
-                    },
-                    context_id,
-                )
-                .ok()
-            })
-        })
-        .collect()
-}
-
-fn refresh_device_properties(registrations: &mut Vec<PropertyRegistration>, context_id: usize) {
-    for registration in registrations.drain(..) {
-        unregister_property(registration, context_id);
+    for (device, output) in outputs {
+        if output != Some(true) {
+            continue;
+        }
+        for (selector, scope) in properties {
+            if active.contains(&(device, selector, scope)) {
+                continue;
+            }
+            let address = AudioObjectPropertyAddress {
+                mSelector: selector,
+                mScope: scope,
+                mElement: kAudioObjectPropertyElementMain,
+            };
+            if let Ok(registration) = register_property(device, address, context_id) {
+                registrations.push(registration);
+            }
+        }
     }
-    *registrations = register_device_properties(context_id);
 }
 
 pub(super) struct Backend {
@@ -305,6 +329,7 @@ impl PlatformBackend for Backend {
         let (command_tx, command_rx) = mpsc::sync_channel(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let default_changed = Arc::new(AtomicBool::new(false));
+        let devices_changed = Arc::new(AtomicBool::new(false));
         let context = Box::new(0_u8);
         let context_id = std::ptr::from_ref(context.as_ref()) as usize;
         callbacks()
@@ -318,6 +343,7 @@ impl PlatformBackend for Backend {
                 context_id,
                 CallbackRegistration {
                     commands: command_tx.clone(),
+                    devices_changed: Arc::clone(&devices_changed),
                     default_changed: Arc::clone(&default_changed),
                 },
             );
@@ -356,7 +382,8 @@ impl PlatformBackend for Backend {
                         }
                     }
                 }
-                let mut device_registrations = register_device_properties(context_id);
+                let mut device_registrations = Vec::new();
+                refresh_device_properties(&mut device_registrations, context_id);
                 if ready_tx.send(Ok(())).is_err() {
                     for registration in device_registrations.drain(..) {
                         unregister_property(registration, context_id);
@@ -371,7 +398,9 @@ impl PlatformBackend for Backend {
                 while let Ok(command) = command_rx.recv() {
                     match command {
                         WatchCommand::Changed => {
-                            refresh_device_properties(&mut device_registrations, context_id);
+                            if devices_changed.swap(false, Ordering::AcqRel) {
+                                refresh_device_properties(&mut device_registrations, context_id);
+                            }
                             callback(DeviceTopologyChange {
                                 default_changed: default_changed.swap(false, Ordering::AcqRel),
                             });

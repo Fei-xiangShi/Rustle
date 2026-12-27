@@ -70,8 +70,13 @@ impl DeviceWatcher {
             .name("audio-device-debounce".to_string())
             .spawn(move || {
                 while signal_rx.recv().is_ok() {
+                    let started = std::time::Instant::now();
                     loop {
-                        match signal_rx.recv_timeout(Duration::from_millis(200)) {
+                        let remaining = Duration::from_secs(1).saturating_sub(started.elapsed());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        match signal_rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
                             Ok(()) => {}
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,

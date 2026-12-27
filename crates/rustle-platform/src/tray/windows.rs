@@ -302,6 +302,9 @@ impl WindowsTray {
     }
 
     fn update_state(&mut self, presentation: TrayPresentation) -> Result<(), TrayError> {
+        if self.state.presentation == presentation && self.state.availability.is_available() {
+            return Ok(());
+        }
         let new_menu = build_menu(&presentation)?;
         self.state.install_menu(new_menu);
         self.state.presentation = presentation;

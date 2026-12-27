@@ -93,6 +93,14 @@ struct MacosTray {
 
 impl MacosTray {
     fn apply_state(&mut self, presentation: TrayPresentation) -> Result<(), TrayError> {
+        if self.presentation == presentation {
+            return Ok(());
+        }
+        if self.presentation.tooltip != presentation.tooltip {
+            self.tray
+                .set_tooltip(Some(&presentation.tooltip))
+                .tray_context("update macOS status item tooltip")?;
+        }
         self.items.now_playing.set_text(&presentation.now_playing);
         self.items.play_pause.set_text(presentation.play_pause);
         self.items.previous.set_text(presentation.previous);
@@ -124,9 +132,6 @@ impl MacosTray {
         self.items
             .shuffle
             .set_checked(presentation.play_mode == PlayMode::Shuffle);
-        self.tray
-            .set_tooltip(Some(&presentation.tooltip))
-            .tray_context("update macOS status item tooltip")?;
         self.presentation = presentation;
         Ok(())
     }
