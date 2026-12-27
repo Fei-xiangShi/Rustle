@@ -1062,8 +1062,8 @@ impl NcmClient {
         let mut last_protocol_error = None;
 
         for image_url in candidates {
-            for attempt in 0..IMAGE_DOWNLOAD_ATTEMPTS {
-                let response = match client.get(&image_url).send().await {
+            'attempt: for attempt in 0..IMAGE_DOWNLOAD_ATTEMPTS {
+                let mut response = match client.get(&image_url).send().await {
                     Ok(response) => response,
                     Err(error) => {
                         last_http_error = Some(error);
@@ -1079,26 +1079,35 @@ impl NcmClient {
                     break;
                 }
 
-                let bytes = match response.bytes().await {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        last_http_error = Some(error);
-                        continue;
+                let mut bytes = Vec::new();
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) if bytes.len() + chunk.len() <= 16 * 1024 * 1024 => {
+                            bytes.extend_from_slice(&chunk)
+                        }
+                        Ok(Some(_)) => {
+                            last_protocol_error = Some("Artwork exceeds 16 MiB".to_owned());
+                            break 'attempt;
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            last_http_error = Some(error);
+                            continue 'attempt;
+                        }
                     }
-                };
+                }
                 if !has_supported_image_signature(&bytes) {
-                    last_protocol_error = Some(format!(
-                        "image endpoint returned non-image bytes for `{image_url}`"
-                    ));
+                    last_protocol_error =
+                        Some("image endpoint returned non-image bytes".to_owned());
                     break;
                 }
 
-                return Ok(bytes.to_vec());
+                return Ok(bytes);
             }
         }
 
         if let Some(error) = last_http_error {
-            Err(error.into())
+            Err(error.without_url().into())
         } else {
             Err(NcmError::protocol(last_protocol_error.unwrap_or_else(
                 || "image endpoint returned no usable response".to_string(),

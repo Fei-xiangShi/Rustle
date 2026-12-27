@@ -169,67 +169,6 @@ impl VipTier {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        NcmQualityLevel, SongQualityDetail, SongQualityOption, VipInfo, VipTier,
-        quality_from_api_level,
-    };
-
-    #[test]
-    fn quality_level_parser_accepts_only_canonical_api_values() {
-        assert_eq!(
-            quality_from_api_level("exhigh"),
-            Some(NcmQualityLevel::ExHigh)
-        );
-        assert_eq!(quality_from_api_level("hi-res"), None);
-        assert_eq!(quality_from_api_level(" HIGH "), None);
-        assert_eq!(quality_from_api_level("master"), None);
-    }
-
-    #[test]
-    fn quality_detail_selection_is_exact_for_dolby_negotiation() {
-        let detail = SongQualityDetail {
-            song_id: 1,
-            options: vec![SongQualityOption {
-                level: NcmQualityLevel::ExHigh,
-                ..Default::default()
-            }],
-            highest_available: Some(NcmQualityLevel::ExHigh),
-        };
-        assert!(detail.best_for(NcmQualityLevel::Lossless).is_none());
-        assert_eq!(
-            detail.best_for(NcmQualityLevel::ExHigh).unwrap().level,
-            NcmQualityLevel::ExHigh
-        );
-    }
-
-    #[test]
-    fn vip_tiers_distinguish_black_vinyl_and_svip() {
-        assert_eq!(
-            VipInfo {
-                vip_type: 10,
-                ..Default::default()
-            }
-            .tier(),
-            VipTier::BlackVinylVip
-        );
-        assert_eq!(
-            VipInfo {
-                vip_type: 11,
-                ..Default::default()
-            }
-            .tier(),
-            VipTier::Svip
-        );
-        assert_eq!(VipInfo::default().tier(), VipTier::None);
-        assert_ne!(
-            VipTier::BlackVinylVip.cache_discriminant(),
-            VipTier::Svip.cache_discriminant()
-        );
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AlbumSummary {
     pub id: u64,
@@ -600,5 +539,66 @@ fn joined_artist_names(artists: &[ArtistSummary]) -> String {
         "unknown".to_string()
     } else {
         names.join(" / ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        NcmQualityLevel, SongQualityDetail, SongQualityOption, VipInfo, VipTier,
+        quality_from_api_level,
+    };
+
+    #[test]
+    fn quality_level_parser_accepts_only_canonical_api_values() {
+        assert_eq!(
+            quality_from_api_level("exhigh"),
+            Some(NcmQualityLevel::ExHigh)
+        );
+        assert_eq!(quality_from_api_level("hi-res"), None);
+        assert_eq!(quality_from_api_level(" HIGH "), None);
+        assert_eq!(quality_from_api_level("master"), None);
+    }
+
+    #[test]
+    fn quality_detail_selection_is_exact_for_dolby_negotiation() {
+        let detail = SongQualityDetail {
+            song_id: 1,
+            options: vec![SongQualityOption {
+                level: NcmQualityLevel::ExHigh,
+                ..Default::default()
+            }],
+            highest_available: Some(NcmQualityLevel::ExHigh),
+        };
+        assert!(detail.best_for(NcmQualityLevel::Lossless).is_none());
+        assert_eq!(
+            detail.best_for(NcmQualityLevel::ExHigh).unwrap().level,
+            NcmQualityLevel::ExHigh
+        );
+    }
+
+    #[test]
+    fn vip_tiers_distinguish_black_vinyl_and_svip() {
+        assert_eq!(
+            VipInfo {
+                vip_type: 10,
+                ..Default::default()
+            }
+            .tier(),
+            VipTier::BlackVinylVip
+        );
+        assert_eq!(
+            VipInfo {
+                vip_type: 11,
+                ..Default::default()
+            }
+            .tier(),
+            VipTier::Svip
+        );
+        assert_eq!(VipInfo::default().tier(), VipTier::None);
+        assert_ne!(
+            VipTier::BlackVinylVip.cache_discriminant(),
+            VipTier::Svip.cache_discriminant()
+        );
     }
 }

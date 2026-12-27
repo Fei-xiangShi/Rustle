@@ -73,10 +73,10 @@ impl SessionState {
         let bytes = serde_json::to_vec(self)?;
         let temp_path = session_temp_path(path);
         let write_result = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temp_path)?;
+            let mut options = OpenOptions::new();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.create_new(true).write(true).open(&temp_path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
@@ -407,6 +407,12 @@ mod tests {
 
         state.save(&path).unwrap();
 
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions())
+                & 0o077,
+            0
+        );
         let saved = SessionState::load(&path).unwrap().unwrap();
         assert_eq!(saved.anonymous_token(), Some("anonymous"));
         let prefix = format!(".{}.", path.file_name().unwrap().to_string_lossy());

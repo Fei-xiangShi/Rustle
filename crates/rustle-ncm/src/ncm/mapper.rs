@@ -470,14 +470,49 @@ pub fn song_quality_detail(value: &Value, song_id: u64) -> Result<SongQualityDet
     })
 }
 
+fn detail_tracks<'a>(
+    tracks: Option<&'a Vec<Value>>,
+    response: &'a Value,
+) -> impl Iterator<Item = Result<Track>> + 'a {
+    let privileges = response.get("privileges").and_then(Value::as_array);
+    let by_id: std::collections::HashMap<_, _> = privileges
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((as_u64(entry.get("id")?)?, entry)))
+        .collect();
+    tracks
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(move |(index, track)| {
+            let mut mapped = track_from_value(track, None)?;
+            let privilege = by_id.get(&mapped.id).copied().or_else(|| {
+                privileges?
+                    .get(index)
+                    .filter(|entry| entry.get("id").is_none())
+            });
+            let field = |key: &str| {
+                privilege
+                    .and_then(|entry| entry.get(key))
+                    .and_then(as_i32)
+                    .or_else(|| track.get("privilege")?.get(key).and_then(as_i32))
+            };
+            let status = field("st").unwrap_or_default();
+            let fee = field("fee").or_else(|| track.get("fee").and_then(as_i32));
+            mapped.availability = TrackAvailability::from_privilege(status, fee.unwrap_or(-1));
+            Ok(mapped)
+        })
+}
+
 pub fn track_detail(value: &Value) -> Result<Vec<Track>> {
     if !code_ok(value) {
         return Err(NcmError::business("track detail request failed"));
     }
-    Ok(tracks_from_array(
-        value.get("songs").and_then(Value::as_array),
-        None,
-    ))
+    Ok(
+        detail_tracks(value.get("songs").and_then(Value::as_array), value)
+            .filter_map(Result::ok)
+            .collect(),
+    )
 }
 
 pub fn lyrics(value: &Value) -> Result<Lyrics> {
@@ -822,18 +857,7 @@ pub fn playlist_detail(value: &Value) -> Result<PlaylistDetail> {
         .get("playlist")
         .ok_or_else(|| NcmError::protocol("playlist missing"))?;
     let tracks = playlist.get("tracks").and_then(Value::as_array);
-    let privileges = value.get("privileges").and_then(Value::as_array);
-
-    let mut mapped_tracks = Vec::new();
-    for (idx, track) in tracks.into_iter().flatten().enumerate() {
-        let mut mapped = track_from_value(track, None)?;
-        if let Some(privilege) = privileges.and_then(|items| items.get(idx)) {
-            let st = privilege.get("st").and_then(as_i32).unwrap_or_default();
-            let fee = privilege.get("fee").and_then(as_i32).unwrap_or_default();
-            mapped.availability = TrackAvailability::from_privilege(st, fee);
-        }
-        mapped_tracks.push(mapped);
-    }
+    let mapped_tracks = detail_tracks(tracks, value).collect::<Result<Vec<_>>>()?;
 
     Ok(PlaylistDetail {
         id: playlist.get("id").and_then(as_u64).unwrap_or_default(),
@@ -1003,6 +1027,41 @@ mod playlist_summary_tests {
     use serde_json::json;
 
     use super::{PlaylistSource, playlist_summaries};
+
+    #[test]
+    fn playlist_and_paged_tracks_match_access_by_song_id() {
+        use super::TrackAvailability::*;
+        let songs = json!([
+            {"id": 11, "fee": 0}, {"id": 12, "fee": 1},
+            {"id": 13, "privilege": {"fee": 8}}, {"id": 14, "fee": 1},
+            {"id": 15, "fee": 1}, {"id": 16}, {"id": 17, "fee": 4}
+        ]);
+        let response = json!({
+            "playlist": {"tracks": songs}, "songs": songs,
+            "privileges": [{"id": 12, "fee": 0}, {"id": 11, "fee": 1},
+                           {"st": 0}, {"id": 14, "st": -1}]
+        });
+        for tracks in [
+            super::playlist_detail(&response).unwrap().tracks,
+            super::track_detail(&response).unwrap(),
+        ] {
+            assert_eq!(
+                tracks
+                    .into_iter()
+                    .map(|track| track.availability)
+                    .collect::<Vec<_>>(),
+                [
+                    VipOnly,
+                    Free,
+                    VipOnlyHighRate,
+                    Unavailable,
+                    VipOnly,
+                    Unknown,
+                    Payment
+                ]
+            );
+        }
+    }
 
     #[test]
     fn liked_playlist_uses_service_identity_not_position_or_name() {
