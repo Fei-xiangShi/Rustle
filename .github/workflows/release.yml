@@ -258,21 +258,76 @@ jobs:
         run: |
           echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
 
-  macos:
-    name: macOS ${{ matrix.arch }} DMG
+  macos-icons:
+    name: Compile macOS icons
     needs: release-preflight
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release-preflight.outputs.commit }}
+
+      - name: Prepare icon resources
+        run: mkdir -p Rustle.app/Contents/Resources
+
+      - name: Compile macOS icons with Xcode on ARM Linux
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          enable-network: 'false'
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+          timeout: '300'
+          command: |
+            set -eu
+            cd /work/workspace
+            /bin/bash .github/scripts/build-macos-icons.sh
+
+      - name: Unmount workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+      - name: Verify icon catalog, ICNS and plist
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+
+          resources = Path('Rustle.app/Contents/Resources')
+          for name, magic in [('Assets.car', b'BOMStore'), ('AppIcon.icns', b'icns')]:
+              data = (resources / name).read_bytes()
+              assert data.startswith(magic), name
+              print(name, len(data))
+          info = plistlib.loads(Path('build/macos/appicon-partial.plist').read_bytes())
+          assert info['CFBundleIconName'] == 'AppIcon', info
+          PY
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: macos-icons
+          path: Rustle.app/Contents/Resources/
+          if-no-files-found: error
+          retention-days: 3
+
+  macos-build:
+    name: Cross-compile macOS ${{ matrix.arch }}
+    needs: release-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-apple-darwin
-            os: macos-26-intel
-            arch: x86_64
           - target: aarch64-apple-darwin
-            os: macos-26
             arch: arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+            deployment: '11.0'
+          - target: x86_64-apple-darwin
+            arch: x86_64
+            deployment: '10.13'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -280,26 +335,66 @@ jobs:
           ref: ${{ needs.release-preflight.outputs.commit }}
 
       - name: Set up Rust
-        run: |
-          rustup show
-          rustup target add ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          accept-apple-sdk-license: 'true'
+          deployment-target: ${{ matrix.deployment }}
 
       - name: Cache Cargo dependencies
         id: cargo-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: rust-macos-${{ matrix.arch }}
+          shared-key: rust-macos-cross-${{ matrix.arch }}
           cache-on-failure: false
           save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_cache }}
 
       - name: Build release
-        run: cargo build --locked --release --package rustle --bin rustle --target ${{ matrix.target }}
+        run: cargo rustc --locked --release --package rustle --bin rustle --target ${{ matrix.target }} -- -l framework=MediaPlayer
 
-      - name: Create app bundle directories
+      - name: Check Mach-O architecture and dependencies
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          path: target/${{ matrix.target }}/release/rustle
+          arches: ${{ matrix.arch }}
+          check-linkage: 'true'
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: macos-executable-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/rustle
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Report release cache
+        if: always()
+        shell: bash
         run: |
-          mkdir -p "${{ env.APP_DISPLAY_NAME }}.app/Contents/MacOS"
-          mkdir -p "${{ env.APP_DISPLAY_NAME }}.app/Contents/Resources"
-          cp target/${{ matrix.target }}/release/${{ env.APP_NAME }} "${{ env.APP_DISPLAY_NAME }}.app/Contents/MacOS/"
+          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: macOS ${{ matrix.arch }} DMG
+    needs: [release-preflight, macos-icons, macos-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-icons
+          path: ${{ env.APP_DISPLAY_NAME }}.app/Contents/Resources
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-executable-${{ matrix.arch }}
+          path: ${{ env.APP_DISPLAY_NAME }}.app/Contents/MacOS
+
+      - name: Restore executable permissions
+        run: chmod 755 "${{ env.APP_DISPLAY_NAME }}.app/Contents/MacOS/${{ env.APP_NAME }}"
 
       - name: Create Info.plist
         env:
@@ -367,57 +462,19 @@ jobs:
           </plist>
           PLIST
 
-      - name: Compile app icon assets
-        run: |
-          mkdir -p build/macos/AppIcon.icon/Assets
-          cp assets/icons/icon.png build/macos/AppIcon.icon/Assets/icon.png
-          cat > build/macos/AppIcon.icon/icon.json <<'JSON'
-          {
-            "fill" : {
-              "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
-            },
-            "groups" : [
-              {
-                "layers" : [
-                  {
-                    "blend-mode" : "normal",
-                    "fill" : "automatic",
-                    "glass" : false,
-                    "hidden" : false,
-                    "image-name" : "icon.png",
-                    "name" : "icon",
-                    "position" : {
-                      "scale" : 0.725,
-                      "translation-in-points" : [
-                        0,
-                        0
-                      ]
-                    }
-                  }
-                ],
-                "shadow" : {
-                  "kind" : "neutral",
-                  "opacity" : 0.5
-                },
-                "translucency" : {
-                  "enabled" : true,
-                  "value" : 0.5
-                }
-              }
-            ],
-            "supported-platforms" : {
-              "circles" : [
-                "watchOS"
-              ],
-              "squares" : "shared"
-            }
-          }
-          JSON
-          xcrun actool build/macos/AppIcon.icon --compile "${{ env.APP_DISPLAY_NAME }}.app/Contents/Resources" --output-format human-readable-text --notices --warnings --errors --output-partial-info-plist build/macos/appicon-partial.plist --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target 26.0 --platform macosx
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          skip-sdk: 'true'
 
       - name: Create DMG
-        run: |
-          hdiutil create -volname "${{ env.APP_DISPLAY_NAME }}" -srcfolder "${{ env.APP_DISPLAY_NAME }}.app" -ov -format UDZO "${{ env.APP_NAME }}-macos-${{ matrix.arch }}.dmg"
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          app-name: ${{ env.APP_DISPLAY_NAME }}
+          bundle-id: ${{ env.APP_ID }}
+          app-bundle: ${{ env.APP_DISPLAY_NAME }}.app
+          strip-symbols: 'false'
+          build-dmg: 'true'
+          dmg-out: ${{ env.APP_NAME }}-macos-${{ matrix.arch }}.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -426,12 +483,6 @@ jobs:
           path: ${{ env.APP_NAME }}-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
-
-      - name: Report release cache
-        if: always()
-        shell: bash
-        run: |
-          echo "Exact Cargo cache hit: ${{ steps.cargo-cache.outputs.cache-hit || 'unknown' }} (false includes partial restores)." >> "$GITHUB_STEP_SUMMARY"
 
   windows:
     name: Windows x86_64 EXE and MSI
