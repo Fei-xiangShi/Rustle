@@ -360,9 +360,7 @@ fn section_body<'a>(
             text(locale.get(Key::ClickToLogin)).size(tokens.text(TextRole::Label)),
         )
         .on_press(Message::ToggleLoginPopup)
-        .style(move |theme, status| {
-            theme::secondary_button(theme, status, tokens.theme_metrics())
-        })
+        .style(move |theme, status| theme::secondary_button(theme, status, tokens.theme_metrics()))
         .into();
     }
     if let Some((_, code)) = state

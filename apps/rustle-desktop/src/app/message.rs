@@ -158,7 +158,9 @@ pub enum Message {
     UpdateEqualizerPreamp(f32),
     /// Update spectrum analyzer settings
     UpdateSpectrumDecay(f32),
-    CheckForUpdates { manual: bool },
+    CheckForUpdates {
+        manual: bool,
+    },
     UpdateChecked(Result<Option<String>, ()>),
     UpdateSpectrumBarsMode(bool),
     /// Update display settings
