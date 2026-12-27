@@ -163,6 +163,12 @@ fn create_menu(
         "media-playback-start-symbolic"
     };
 
+    let play_mode_icon = |mode| match mode {
+        PlayMode::Sequential => "media-playlist-normal-symbolic",
+        PlayMode::LoopAll => "media-playlist-repeat-symbolic",
+        PlayMode::LoopOne => "media-playlist-repeat-song-symbolic",
+        PlayMode::Shuffle => "media-playlist-shuffle-symbolic",
+    };
     let play_mode_index = match presentation.play_mode {
         PlayMode::Sequential => 0,
         PlayMode::LoopAll => 1,
@@ -236,7 +242,7 @@ fn create_menu(
         // Play mode submenu
         Submenu {
             label: presentation.play_mode_label.to_string(),
-            icon_name: "media-playlist-consecutive-symbolic".to_string(),
+            icon_name: play_mode_icon(presentation.play_mode).to_string(),
             submenu: vec![
                 RadioGroup {
                     selected: play_mode_index,
@@ -253,22 +259,22 @@ fn create_menu(
                     options: vec![
                         RadioItem {
                             label: presentation.sequential.to_string(),
-                            icon_name: "media-playlist-consecutive-symbolic".to_string(),
+                            icon_name: play_mode_icon(PlayMode::Sequential).to_string(),
                             ..Default::default()
                         },
                         RadioItem {
                             label: presentation.loop_all.to_string(),
-                            icon_name: "media-playlist-repeat-symbolic".to_string(),
+                            icon_name: play_mode_icon(PlayMode::LoopAll).to_string(),
                             ..Default::default()
                         },
                         RadioItem {
                             label: presentation.loop_one.to_string(),
-                            icon_name: "media-playlist-repeat-song-symbolic".to_string(),
+                            icon_name: play_mode_icon(PlayMode::LoopOne).to_string(),
                             ..Default::default()
                         },
                         RadioItem {
                             label: presentation.shuffle.to_string(),
-                            icon_name: "media-playlist-shuffle-symbolic".to_string(),
+                            icon_name: play_mode_icon(PlayMode::Shuffle).to_string(),
                             ..Default::default()
                         },
                     ],

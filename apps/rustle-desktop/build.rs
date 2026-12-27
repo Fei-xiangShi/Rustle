@@ -8,6 +8,7 @@ fn main() {
             std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory is missing"),
         )
         .join("../../assets/icons/icon.png");
+        println!("cargo:rerun-if-changed=Cargo.toml");
         println!("cargo:rerun-if-changed={}", source.display());
         let icon_path = std::path::PathBuf::from(
             std::env::var_os("OUT_DIR").expect("Cargo output directory is missing"),

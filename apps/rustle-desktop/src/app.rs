@@ -99,6 +99,17 @@ mod subscription_logic {
     }
 }
 
+fn window_title(locale: Locale, track: Option<(&str, &str)>) -> String {
+    let Some((title, artist)) = track else {
+        return "Rustle".to_owned();
+    };
+    let title = locale.track_title(title.trim());
+    match artist.trim() {
+        "" | "Unknown Artist" => format!("{title} | Rustle"),
+        artist => format!("{title} - {artist} | Rustle"),
+    }
+}
+
 impl App {
     /// Create new application instance
     pub fn new() -> (Self, Task<Message>) {
@@ -226,12 +237,12 @@ impl App {
 
     /// Dynamic window title based on current playback state
     pub fn title(&self, _window_id: iced::window::Id) -> String {
-        // Access current song via library state
-        if let Some(song) = &self.playback.current_song {
-            format!("Rustle - {}", song.title)
-        } else {
-            "Rustle - Music".to_string()
-        }
+        let track = self
+            .playback
+            .current_song
+            .as_ref()
+            .map(|song| (song.title.as_str(), song.artist.as_str()));
+        window_title(self.core.locale, track)
     }
 
     /// Subscriptions for animations, playback, keyboard events, and window close
@@ -392,8 +403,25 @@ impl Default for App {
 #[cfg(test)]
 mod tests {
     use super::subscription_logic::*;
+    use super::{Language, Locale, window_title};
     use crate::app::Message;
     use iced::mouse::Button;
+
+    #[test]
+    fn window_title_prioritizes_track_and_omits_missing_artists() {
+        let locale = Locale::new(Language::Chinese);
+        assert_eq!(window_title(locale, None), "Rustle");
+        assert_eq!(
+            window_title(locale, Some((" 晴天 ", " 周杰伦 "))),
+            "晴天 - 周杰伦 | Rustle"
+        );
+        for artist in [" ", "Unknown Artist"] {
+            assert_eq!(
+                window_title(locale, Some(("晴天", artist))),
+                "晴天 | Rustle"
+            );
+        }
+    }
 
     #[test]
     fn side_mouse_buttons_map_to_navigation_history() {

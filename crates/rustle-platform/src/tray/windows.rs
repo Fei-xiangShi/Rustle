@@ -373,10 +373,7 @@ struct WindowState {
 
 impl WindowState {
     fn register_icon(&mut self) -> Result<(), TrayError> {
-        let data = self.notify_data(
-            NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
-            &self.presentation.tooltip,
-        );
+        let data = self.notify_data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, "Rustle");
         repair_icon(data, notify_icon)?;
         self.icon_registered = true;
         Ok(())
