@@ -109,7 +109,7 @@ jobs:
           apt-get install --no-install-recommends -y \
             build-essential bzip2 ca-certificates clang cmake curl file git meson pkg-config python3 \
             imagemagick libasound2-dev libclang-dev libudev-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev patchelf
+            libxkbcommon-dev libxkbcommon-x11-dev patchelf zsync
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -216,7 +216,12 @@ jobs:
       - name: Build AppImage
         run: |
           install -Dm755 target/release/rustle-pipewire AppDir/usr/libexec/rustle-pipewire
-          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir ${{ env.APP_NAME }}-x86_64.AppImage
+          image="${APP_NAME}-x86_64.AppImage"
+          update_info="gh-releases-zsync|${GITHUB_REPOSITORY/\//|}|latest|${image}.zsync"
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            --runtime-file runtime-x86_64 -u "$update_info" AppDir "$image"
+          test "$(./"$image" --appimage-updateinformation)" = "$update_info"
+          test -s "$image.zsync"
 
       - name: Verify packaged glibc requirements
         run: |
@@ -241,7 +246,9 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-product-linux-x86_64
-          path: ${{ env.APP_NAME }}-x86_64.AppImage
+          path: |
+            ${{ env.APP_NAME }}-x86_64.AppImage
+            ${{ env.APP_NAME }}-x86_64.AppImage.zsync
           if-no-files-found: error
           retention-days: 7
 
@@ -541,7 +548,8 @@ jobs:
                   or metadata['cargo_lock_sha256'] != hashlib.sha256(Path('Cargo.lock').read_bytes()).hexdigest()):
               raise SystemExit('Release metadata does not match checkout')
           expected = {
-              'rustle-x86_64.AppImage', 'rustle-macos-arm64.dmg',
+              'rustle-x86_64.AppImage', 'rustle-x86_64.AppImage.zsync',
+              'rustle-macos-arm64.dmg',
               'rustle-macos-x86_64.dmg', 'rustle-windows-x86_64.exe',
               f'rustle-{version}-windows-x86_64.msi',
           }
