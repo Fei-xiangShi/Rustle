@@ -13,6 +13,7 @@ members = [
     "crates/rustle-platform",
     "crates/rustle-storage",
     "crates/rustle-ui",
+    "crates/rustle-updater",
 ]
 default-members = ["apps/rustle-desktop"]
 resolver = "3"
@@ -49,6 +50,7 @@ rustle-observability = { path = "crates/rustle-observability" }
 rustle-platform = { path = "crates/rustle-platform" }
 rustle-storage = { path = "crates/rustle-storage" }
 rustle-ui = { path = "crates/rustle-ui" }
+rustle-updater = { path = "crates/rustle-updater" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

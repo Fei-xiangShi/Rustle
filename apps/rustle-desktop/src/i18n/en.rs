@@ -97,6 +97,13 @@ pub(super) const fn translate(key: Key) -> &'static str {
 
         // Audio Engine Page
         Key::CheckForUpdates => "Check for updates",
+        Key::AutoCheckUpdates => "Automatically check for updates",
+        Key::DownloadAndUpdate => "Download and update",
+        Key::ApplyingUpdate => "Verifying and updating…",
+        Key::UpdateNextLaunch => "Takes effect on next launch",
+        Key::UpdateFailed => "Update incomplete",
+        Key::ViewRelease => "View release",
+        Key::PreparingUpdate => "Preparing download…",
         Key::CheckingUpdates => "Checking for updates…",
         Key::UpdateAvailable => "New version available:",
         Key::UpToDate => "You’re up to date",

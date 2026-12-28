@@ -67,7 +67,9 @@ yay -S rustle
 
 </details>
 
-Rustle checks for updates on startup once per local calendar day. You can also check manually in Settings → About. The website counts requests by trigger, OS, build architecture, and app version without including IP addresses, device IDs, or listening history in these metrics.
+Rustle checks silently once per local calendar day after launch. Disable automatic checks in Settings → System. A dot on Settings indicates a new version. In Settings → About, choose **Download and update** to verify and apply it for the next launch without interrupting playback. MSI upgrades start on full exit (not when hiding to the tray) and may need administrator approval. Update source builds and managed packages such as AUR via their original channels.
+
+The website counts requests by trigger, OS, build architecture, and app version without including IP addresses, device IDs, or listening history in these metrics. Maintainers: see [release signing](crates/rustle-updater/README.md).
 
 ## Local files and lyrics
 

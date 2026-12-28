@@ -2513,7 +2513,7 @@ pub struct UiState {
     pub toast_action: Option<crate::app::update::toast::NoticeAction>,
     pub undo_generation: u64,
     pub toast_generation: u64,
-    pub update_check_manual: Option<bool>,
+    pub(crate) updater: super::update::release::Updater,
     pub undo_removal: Option<crate::database::RemovedMembership>,
     pub hover_seek: Option<f32>,
 
@@ -2630,7 +2630,7 @@ impl UiState {
             toast_action: None,
             undo_generation: 0,
             toast_generation: 0,
-            update_check_manual: None,
+            updater: Default::default(),
             undo_removal: None,
             hover_seek: None,
             overlay_stack: Vec::new(),

@@ -12,6 +12,10 @@ use crate::ui::overlay::{ModalKind, OverlayKind};
 
 impl App {
     pub(super) fn exit_after_save(&mut self) -> Task<Message> {
+        if self.ui.updater.status == crate::app::UpdateStatus::Applying {
+            self.ui.updater.exit_pending = true;
+            return Task::none();
+        }
         if self.playback.machine.current.is_some() && !self.playback.startup_restore.in_progress {
             self.persist_queue_snapshot();
         }

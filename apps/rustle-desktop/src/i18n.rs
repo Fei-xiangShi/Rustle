@@ -157,6 +157,13 @@ translation_keys! {
     // Audio Engine Page
     AudioEngineTitle,
     CheckForUpdates,
+    AutoCheckUpdates,
+    DownloadAndUpdate,
+    ApplyingUpdate,
+    UpdateNextLaunch,
+    UpdateFailed,
+    ViewRelease,
+    PreparingUpdate,
     CheckingUpdates,
     UpdateAvailable,
     UpToDate,

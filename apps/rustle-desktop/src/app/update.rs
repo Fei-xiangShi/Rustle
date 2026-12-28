@@ -91,6 +91,7 @@ impl App {
         handle!(handle_scroll);
         handle!(handle_playlist);
         handle!(handle_queue);
+        handle!(handle_updates);
         handle!(handle_settings);
         handle!(handle_window);
         handle!(handle_tray);

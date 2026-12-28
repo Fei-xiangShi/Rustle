@@ -62,5 +62,10 @@ pub fn run() -> iced::Result {
         .theme(app::App::theme)
         .subscription(app::App::subscription)
         .antialiasing(true)
-        .run()
+        .run()?;
+    #[cfg(windows)]
+    if let Err(error) = rustle_updater::install_pending_msi() {
+        tracing::warn!(%error, "Cannot start pending MSI update");
+    }
+    Ok(())
 }

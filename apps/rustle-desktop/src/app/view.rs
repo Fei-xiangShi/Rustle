@@ -287,6 +287,7 @@ impl App {
             Route::Settings(section) => {
                 let _ = section;
                 pages::settings::view(pages::settings::SettingsPageView {
+                    updater: &self.ui.updater,
                     settings: &self.core.settings,
                     proxy_draft: self.ui.proxy_draft.as_ref(),
                     audio_devices: self.audio_output_devices(),
@@ -310,6 +311,8 @@ impl App {
         };
 
         let top_bar = components::window_controls::view(components::window_controls::TopBarView {
+            update_available: self.ui.updater.version.is_some()
+                && self.ui.updater.version != self.core.settings.system.seen_release,
             context,
             locale: self.core.locale,
             can_go_back: self.ui.nav_history.can_go_back(),

@@ -23,6 +23,7 @@ use crate::ui::{theme, widgets};
 
 /// Settings page view with fixed header and all sections on one scrollable page
 pub struct SettingsPageView<'a> {
+    pub(crate) updater: &'a crate::app::Updater,
     pub settings: &'a Settings,
     pub proxy_draft: Option<&'a crate::app::ProxyDraft>,
     pub audio_devices: Vec<(String, String)>,
@@ -39,6 +40,7 @@ pub struct SettingsPageView<'a> {
 
 pub fn view<'a>(view: SettingsPageView<'a>) -> Element<'a, Message> {
     let SettingsPageView {
+        updater,
         settings,
         proxy_draft,
         audio_devices,
@@ -81,6 +83,7 @@ pub fn view<'a>(view: SettingsPageView<'a>) -> Element<'a, Message> {
 
     // All sections on one page
     let all_sections = all_sections_content(SettingsSections {
+        updater,
         settings,
         proxy_draft,
         audio_devices: &audio_devices,
@@ -236,6 +239,7 @@ fn tab_bar(
 
 /// All settings sections on one page
 struct SettingsSections<'a> {
+    updater: &'a crate::app::Updater,
     settings: &'a Settings,
     proxy_draft: Option<&'a crate::app::ProxyDraft>,
     audio_devices: &'a [(String, String)],
@@ -251,6 +255,7 @@ struct SettingsSections<'a> {
 
 fn all_sections_content(view: SettingsSections<'_>) -> Element<'static, Message> {
     let SettingsSections {
+        updater,
         settings,
         proxy_draft,
         audio_devices,
@@ -325,7 +330,7 @@ fn all_sections_content(view: SettingsSections<'_>) -> Element<'static, Message>
         container(column![
             section_header(locale.get(Key::SettingsAboutTitle), context),
             Space::new().height(context.tokens.space(16.0)),
-            about_section(locale, context),
+            about_section(locale, context, updater),
         ])
         .id(SettingsSection::About.widget_id()),
     ]
@@ -844,6 +849,16 @@ fn system_section(
                 .size(tokens.text(TextRole::Title))
                 .into(),
         ),
+        divider(context),
+        setting_row(
+            context,
+            locale.get(Key::AutoCheckUpdates),
+            None,
+            toggler(settings.system.auto_check_updates)
+                .on_toggle(Message::AutoCheckUpdates)
+                .size(tokens.text(TextRole::Title))
+                .into()
+        ),
     ]
     .spacing(0)
     .into()
@@ -1163,7 +1178,12 @@ fn format_size_bytes(bytes: u64) -> String {
     }
 }
 
-fn about_section(locale: Locale, context: ResponsiveContext) -> Element<'static, Message> {
+fn about_section(
+    locale: Locale,
+    context: ResponsiveContext,
+    updater: &crate::app::Updater,
+) -> Element<'static, Message> {
+    use crate::app::UpdateStatus::*;
     use std::sync::LazyLock;
     let tokens = context.tokens;
 
@@ -1193,6 +1213,47 @@ fn about_section(locale: Locale, context: ResponsiveContext) -> Element<'static,
         });
 
     // Version
+    let latest = updater.version.as_deref().unwrap_or_default();
+    let check = Some((
+        Key::CheckForUpdates,
+        Message::CheckForUpdates { manual: true },
+    ));
+    let (status, action) = match updater.status {
+        Idle | Checking(false) => (String::new(), check),
+        Checking(true) => (locale.get(Key::CheckingUpdates).to_owned(), None),
+        Current => (locale.get(Key::UpToDate).to_owned(), check),
+        CheckFailed => (locale.get(Key::UpdateCheckFailed).to_owned(), check),
+        Available | Manual => (
+            format!("{} v{latest}", locale.get(Key::UpdateAvailable)),
+            Some(if updater.status == Available {
+                (Key::DownloadAndUpdate, Message::DownloadUpdate)
+            } else {
+                (Key::ViewRelease, Message::ViewRelease)
+            }),
+        ),
+        Downloading(done, total) => (
+            if total == 0 {
+                locale.get(Key::PreparingUpdate).to_owned()
+            } else {
+                format!(
+                    "{} / {} · {}%",
+                    format_size_bytes(done),
+                    format_size_bytes(total),
+                    done * 100 / total
+                )
+            },
+            Some((Key::Cancel, Message::CancelUpdate)),
+        ),
+        Applying => (locale.get(Key::ApplyingUpdate).to_owned(), None),
+        Updated => (
+            format!("v{latest} · {}", locale.get(Key::UpdateNextLaunch)),
+            None,
+        ),
+        Failed => (
+            locale.get(Key::UpdateFailed).to_owned(),
+            Some((Key::DownloadRetry, Message::DownloadUpdate)),
+        ),
+    };
     let version = text(format!("v{}", env!("CARGO_PKG_VERSION")))
         .size(tokens.text(TextRole::Body))
         .style(|theme| text::Style {
@@ -1219,17 +1280,25 @@ fn about_section(locale: Locale, context: ResponsiveContext) -> Element<'static,
             Space::new().height(tokens.space(16.0)),
             app_name,
             Space::new().height(tokens.space(4.0)),
-            row![
-                version,
-                button(text(locale.get(Key::CheckForUpdates)).size(tokens.text(TextRole::Caption)))
-                    .padding([tokens.space(5.0), tokens.space(12.0)])
-                    .style(move |theme, status| {
-                        theme::secondary_button(theme, status, tokens.theme_metrics())
-                    })
-                    .on_press(Message::CheckForUpdates { manual: true }),
-            ]
-            .spacing(tokens.space(12.0))
-            .align_y(Alignment::Center),
+            row![version, text(status).size(tokens.text(TextRole::Caption))]
+                .extend(matches!(updater.status, Available | Failed).then(|| {
+                    button(text(locale.get(Key::ViewRelease)).size(tokens.text(TextRole::Caption)))
+                        .padding(0)
+                        .style(button::text)
+                        .on_press(Message::ViewRelease)
+                        .into()
+                }))
+                .extend(action.map(|(label, message)| {
+                    button(text(locale.get(label)).size(tokens.text(TextRole::Caption)))
+                        .padding([tokens.space(5.0), tokens.space(12.0)])
+                        .style(move |theme, status| {
+                            theme::secondary_button(theme, status, tokens.theme_metrics())
+                        })
+                        .on_press(message)
+                        .into()
+                }))
+                .spacing(tokens.space(12.0))
+                .align_y(Alignment::Center),
             Space::new().height(tokens.space(12.0)),
             description,
             Space::new().height(tokens.space(8.0)),

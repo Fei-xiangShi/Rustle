@@ -6,6 +6,7 @@ pub(crate) mod playback_machine;
 mod state;
 mod update;
 mod view;
+pub(crate) use update::release::{UpdateStatus, Updater};
 
 use iced::{Task, Theme};
 use std::sync::Arc;
@@ -161,7 +162,23 @@ impl App {
             .chain(Task::done(Message::InitializeGlobalHotkeys));
 
         let init_task = Task::batch([
-            update::release::daily_check(),
+            Task::perform(
+                async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    tokio::task::spawn_blocking(rustle_updater::cleanup_previous).await
+                },
+                |result| {
+                    if let Ok(Err(error)) = result {
+                        tracing::warn!(%error, "Cannot clean up previous installation");
+                    }
+                    Message::Noop
+                },
+            ),
+            if app.core.settings.system.auto_check_updates {
+                update::release::daily_check()
+            } else {
+                Task::none()
+            },
             #[cfg(not(target_os = "linux"))]
             iced::system::theme().map(Message::SystemThemeChanged),
             Task::perform(cleanup, |_| Message::Noop),

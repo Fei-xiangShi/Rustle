@@ -1,0 +1,21 @@
+[package]
+name = "rustle-updater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories = "6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+ring = "0.17.14"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }

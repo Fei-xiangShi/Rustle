@@ -21,6 +21,7 @@ const ACCOUNT_AVATAR_NAME_GAP: f32 = 5.0;
 const ACCOUNT_NAME_BADGE_GAP: f32 = 6.0;
 
 pub struct TopBarView<'a> {
+    pub update_available: bool,
     pub context: ResponsiveContext,
     pub locale: Locale,
     pub can_go_back: bool,
@@ -37,6 +38,7 @@ pub struct TopBarView<'a> {
 /// Build the complete top bar with navigation buttons on left, search bar in center, user info and window controls on right
 pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     let TopBarView {
+        update_available,
         context,
         locale,
         can_go_back,
@@ -250,6 +252,26 @@ pub fn view<'a>(view: TopBarView<'a>) -> Element<'a, Message> {
     .style(move |theme, status| window_button_style(theme, status, control_radius))
     .on_press(Message::OpenSettings);
     let settings_btn = animated_window_button(settings_button.into(), control_radius);
+    let settings_btn = if update_available {
+        let dot = container(Space::new())
+            .width(tokens.size(6.0))
+            .height(tokens.size(6.0))
+            .style(|theme| container::Style {
+                background: Some(theme::accent(theme).into()),
+                border: iced::Border::default().rounded(10),
+                ..Default::default()
+            });
+        stack![
+            settings_btn,
+            container(dot)
+                .width(button_size)
+                .align_right(button_size)
+                .padding(tokens.space(3.0))
+        ]
+        .into()
+    } else {
+        settings_btn
+    };
 
     let minimize_button = button(widgets::centered_button_content(
         svg(svg::Handle::from_memory(

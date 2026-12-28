@@ -5500,6 +5500,7 @@ dependencies = [
  "rustle-platform",
  "rustle-storage",
  "rustle-ui",
+ "rustle-updater",
  "sdf_glyph_renderer",
  "semver",
  "serde",
@@ -5688,6 +5689,21 @@ dependencies = [
  "image",
  "rand 0.10.5",
  "tracing",
+]
+
+[[package]]
+name = "rustle-updater"
+version = "0.6.5"
+dependencies = [
+ "anyhow",
+ "directories",
+ "reqwest 0.13.5",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

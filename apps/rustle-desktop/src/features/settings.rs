@@ -352,6 +352,10 @@ fn default_download_quality() -> MusicQuality {
 /// System settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub seen_release: Option<String>,
     /// Selected audio output device
     pub audio_output_device: Option<String>,
     /// Audio buffer size in samples
@@ -534,6 +538,8 @@ impl Default for SystemSettings {
             audio_output_device: None,
             audio_buffer_size: 512,
             discord_enabled: true,
+            auto_check_updates: true,
+            seen_release: None,
         }
     }
 }
@@ -683,6 +689,23 @@ mod tests {
         display.as_object_mut().unwrap().remove("language");
         let loaded: DisplaySettings = serde_json::from_value(display).unwrap();
         assert_eq!(loaded.language, default_language());
+    }
+
+    #[test]
+    fn update_preferences_migrate_and_round_trip() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        let system = old["system"].as_object_mut().unwrap();
+        system.remove("auto_check_updates");
+        system.remove("seen_release");
+        let mut restored: Settings = serde_json::from_value(old).unwrap();
+        assert!(restored.system.auto_check_updates);
+        assert_eq!(restored.system.seen_release, None);
+        restored.system.auto_check_updates = false;
+        restored.system.seen_release = Some("1.2.3".into());
+        let saved = serde_json::to_string(&restored).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.system.auto_check_updates);
+        assert_eq!(loaded.system.seen_release.as_deref(), Some("1.2.3"));
     }
 
     #[test]

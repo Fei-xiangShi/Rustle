@@ -63,6 +63,8 @@ jobs:
           tag = os.environ['GITHUB_REF_NAME'] if os.environ['GITHUB_REF'].startswith('refs/tags/') else None
           if tag is not None and (tag != f'v{version}' or git('rev-parse', f'refs/tags/{tag}^{{commit}}') != commit):
               raise SystemExit('Release tag must match the package version and commit')
+          if tag and not re.fullmatch(r'[0-9a-f]{64}', Path('crates/rustle-updater/public-key.hex').read_text().strip()):
+              raise SystemExit('Configure the release key first: crates/rustle-updater/README.md')
           metadata = {
               'schema_version': 1, 'package': 'rustle', 'version': version, 'tag': tag,
               'channel': 'preview' if '-' in version else 'stable', 'commit': commit,
@@ -471,7 +473,9 @@ jobs:
       - name: Build Windows release
         shell: pwsh
         run: |
+          $env:RUSTLE_WINDOWS_PACKAGE = 'portable'
           cargo build --locked --release --package rustle --bin rustle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release --package rustle-cleanup --bin rustle-cleanup
 
       - name: Stage portable executable
@@ -482,8 +486,11 @@ jobs:
       - name: Build MSI
         shell: pwsh
         env:
+          RUSTLE_WINDOWS_PACKAGE: msi
           VERSION: ${{ needs.release-preflight.outputs.version }}
         run: |
+          cargo build --locked --release --package rustle --bin rustle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo wix --package rustle --include wix/main.wxs --no-build --target-bin-dir target/release `
             --culture zh-cn --locale wix/zh-CN.wxl `
             --output "rustle-$env:VERSION-windows-x86_64.msi"
@@ -597,9 +604,76 @@ jobs:
             ' "$RUNNER_TEMP/jobs.json"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  sign:
+    name: Sign verified release manifest
+    needs: [release-preflight, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release-preflight.outputs.commit }}
+          sparse-checkout: crates/rustle-updater
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-bundle
+          path: release-bundle
+      - name: Check manifest and pinned public key
+        working-directory: release-bundle
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" '.commit == $sha and .tag == $tag' release-manifest.json
+          key=$(cat ../crates/rustle-updater/public-key.hex)
+          [[ $key =~ ^[0-9a-f]{64}$ ]]
+          printf '302a300506032b6570032100%s' "$key" | xxd -r -p > "$RUNNER_TEMP/public.der"
+      - name: Ensure system OpenSSH key support
+        run: |
+          if ! /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.serialization import load_ssh_private_key'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-cryptography
+          fi
+      - name: Sign raw manifest bytes with the AUR key
+        working-directory: release-bundle
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          /usr/bin/python3 -I - <<'PY'
+          import os
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          secret = os.environ.pop('SIGNING_KEY', '').strip().encode()
+          try:
+              key = serialization.load_ssh_private_key(secret, password=None)
+          except (ValueError, TypeError):
+              raise SystemExit('AUR_SSH_PRIVATE_KEY must be an unencrypted OpenSSH key') from None
+          if not isinstance(key, Ed25519PrivateKey):
+              raise SystemExit('AUR_SSH_PRIVATE_KEY must be Ed25519')
+          public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+          if public.hex() != Path('../crates/rustle-updater/public-key.hex').read_text().strip():
+              raise SystemExit('AUR_SSH_PRIVATE_KEY does not match the pinned Rustle update key')
+          Path('release-manifest.json.sig').write_bytes(key.sign(Path('release-manifest.json').read_bytes()))
+          PY
+      - name: Verify detached signature
+        working-directory: release-bundle
+        run: |
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/public.der" -in release-manifest.json -sigfile release-manifest.json.sig
+          sha256sum release-manifest.json.sig >> SHA256SUMS.txt
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: signed-release-bundle
+          path: release-bundle
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish verified release
-    needs: [release-preflight, verify]
+    needs: [release-preflight, sign]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -608,7 +682,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: release-bundle
+          name: signed-release-bundle
           path: release-bundle
       - name: Confirm bundle and tag, then publish without overwriting an existing release
         working-directory: release-bundle

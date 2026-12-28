@@ -93,6 +93,13 @@ pub(super) const fn translate(key: Key) -> &'static str {
 
         // Audio Engine Page
         Key::CheckForUpdates => "检查更新",
+        Key::AutoCheckUpdates => "自动检查更新",
+        Key::DownloadAndUpdate => "下载并更新",
+        Key::ApplyingUpdate => "正在验证并更新…",
+        Key::UpdateNextLaunch => "下次启动时生效",
+        Key::UpdateFailed => "更新未完成",
+        Key::ViewRelease => "查看发布页",
+        Key::PreparingUpdate => "正在获取更新…",
         Key::CheckingUpdates => "正在检查更新…",
         Key::UpdateAvailable => "发现新版本",
         Key::UpToDate => "已是最新版本",
