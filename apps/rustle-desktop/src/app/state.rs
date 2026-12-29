@@ -2884,6 +2884,7 @@ struct PlaylistViewState {
 }
 
 pub struct PlaylistPageState {
+    pub focused_song: Option<i64>,
     pub selected: std::collections::HashSet<i64>,
     pub anchor: Option<i64>,
     pub modifiers: iced::keyboard::Modifiers,
@@ -2937,6 +2938,7 @@ impl Default for PlaylistPageState {
             current: None,
             selected: Default::default(),
             anchor: None,
+            focused_song: None,
             modifiers: Default::default(),
             saved_views: Default::default(),
             pending_scroll: None,
@@ -2985,8 +2987,7 @@ impl PlaylistPageState {
         self.saved_views.truncate(32);
     }
     pub fn restore_view(&mut self, route: &Route) {
-        self.selected.clear();
-        self.anchor = None;
+        self.clear_selection();
         self.pending_scroll = None;
         if let Some(view) = self.saved_views.iter().find(|view| view.route == *route) {
             self.search_query = view.query.clone();
@@ -3017,7 +3018,22 @@ impl PlaylistPageState {
             None => page.songs.iter().map(|song| song.id).collect(),
         }
     }
-    pub fn select(&mut self, id: i64) {
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+        self.focused_song = None;
+    }
+
+    pub fn press_song(&mut self, id: i64, allow_batch: bool) {
+        if !allow_batch || !(self.modifiers.command() || self.modifiers.shift()) {
+            self.selected.clear();
+            self.anchor = Some(id);
+            self.focused_song = Some(id);
+            return;
+        }
+        if let Some(focused) = self.focused_song.take() {
+            self.selected.insert(focused);
+        }
         if self.modifiers.shift()
             && let Some(anchor) = self.anchor
         {
@@ -3191,6 +3207,38 @@ impl PlaylistPageState {
 
     pub fn gradient_source(&self) -> Option<crate::ui::pages::playlist::DetailGradientSnapshot> {
         self.gradient_source
+    }
+}
+
+#[cfg(test)]
+mod song_selection_tests {
+    use super::PlaylistPageState;
+    use iced::keyboard::Modifiers;
+
+    #[test]
+    fn ordinary_click_replaces_focus_without_opening_batch_tools() {
+        let mut page = PlaylistPageState::default();
+        page.press_song(1, true);
+        page.press_song(2, true);
+        assert_eq!(page.focused_song, Some(2));
+        assert_eq!(page.anchor, Some(2));
+        assert!(page.selected.is_empty());
+        page.clear_selection();
+        assert_eq!(page.focused_song, None);
+        assert_eq!(page.anchor, None);
+    }
+
+    #[test]
+    fn command_click_extends_focus_only_on_batch_lists() {
+        let mut page = PlaylistPageState::default();
+        page.press_song(1, true);
+        page.modifiers = Modifiers::COMMAND;
+        page.press_song(2, true);
+        assert_eq!(page.selected, std::collections::HashSet::from([1, 2]));
+        assert_eq!(page.focused_song, None);
+        page.press_song(3, false);
+        assert!(page.selected.is_empty());
+        assert_eq!(page.focused_song, Some(3));
     }
 }
 
@@ -3524,6 +3572,7 @@ mod search_suggestion_tests {
 }
 
 pub struct SearchPageState {
+    pub focused_song: Option<i64>,
     pub request_generation: u64,
     pub error: Option<crate::error::AppError>,
     pub suggestions: SearchSuggestionsState,
@@ -3562,6 +3611,7 @@ pub struct SearchPageState {
 impl Default for SearchPageState {
     fn default() -> Self {
         Self {
+            focused_song: None,
             request_generation: 0,
             error: None,
             suggestions: Default::default(),

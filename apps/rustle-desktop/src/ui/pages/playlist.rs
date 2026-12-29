@@ -160,6 +160,7 @@ pub enum ArtistPageTab {
 pub type PlaylistSongView = SongItem;
 
 pub struct DetailPageView<'a> {
+    pub focused_song: Option<i64>,
     pub selected: &'a HashSet<i64>,
     pub loading: bool,
     pub detail: &'a PlaylistView,
@@ -187,6 +188,7 @@ pub fn view<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
 
 fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
     let DetailPageView {
+        focused_song,
         selected,
         loading,
         detail: playlist,
@@ -291,6 +293,7 @@ fn view_for_context<'a>(view: DetailPageView<'a>) -> Element<'a, Message> {
         tools = tools.push(action(Key::Cancel, Message::TogglePlaylistSearch));
     }
     let song_list = playlist_view::build_list(playlist_view::SongListView {
+        focused_song,
         selected: selectable.then_some(selected),
         locale,
         songs: &playlist.songs,

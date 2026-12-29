@@ -34,7 +34,10 @@ impl App {
                     if self.ui.queue_visible {
                         return Some(Task::done(Message::ToggleQueue));
                     }
-                    if !self.ui.playlist_page.selected.is_empty() {
+                    if !self.ui.playlist_page.selected.is_empty()
+                        || self.ui.playlist_page.focused_song.is_some()
+                        || self.ui.search.focused_song.is_some()
+                    {
                         return Some(Task::done(Message::ClearSelection));
                     }
                     if self.ui.playlist_page.search_expanded && !self.ui.lyrics.is_open {

@@ -161,6 +161,7 @@ pub struct PlayingTrack<'a> {
 }
 
 pub struct SongListView<'a> {
+    pub focused_song: Option<i64>,
     pub selected: Option<&'a HashSet<i64>>,
     pub locale: Locale,
     pub songs: &'a [SongItem],
@@ -352,6 +353,7 @@ fn build_list_for_target<'a>(
     target: SmoothScrollTarget,
 ) -> Element<'a, Message> {
     let SongListView {
+        focused_song,
         selected,
         locale,
         songs,
@@ -401,7 +403,8 @@ fn build_list_for_target<'a>(
         let animation_progress = song_animations.get_progress(&song.id);
         container(build_song_row(
             SongRowStyle {
-                selected: selected.map(|ids| ids.contains(&song.id)),
+                selected: focused_song == Some(song.id)
+                    || selected.is_some_and(|ids| ids.contains(&song.id)),
                 locale,
                 columns,
                 tokens,
@@ -490,7 +493,7 @@ fn build_list_for_target<'a>(
 }
 
 struct SongRowStyle {
-    selected: Option<bool>,
+    selected: bool,
     locale: Locale,
     columns: PlaylistColumns,
     tokens: UiTokens,
@@ -604,10 +607,11 @@ fn build_song_row(
             .opacity(1.0 - hover_progress);
 
         iced::widget::stack![
-            container(playing_icon).center_x(Fill),
+            container(playing_icon).center(Fill),
             container(hovered_icon).center(Fill),
         ]
         .width(Fill)
+        .height(tokens.target(TargetRole::Icon))
         .into()
     } else {
         let index = text(index_str)
@@ -619,12 +623,19 @@ fn build_song_row(
         // Stack clamps overlay layers to the base layer's size, so the base must
         // span the whole slot; otherwise a single-digit index shrinks the icon.
         iced::widget::stack![
-            container(index).center_x(Fill),
+            container(index).center(Fill),
             container(hovered_icon).center(Fill),
         ]
         .width(Fill)
+        .height(tokens.target(TargetRole::Icon))
         .into()
     };
+    let play = song_action(
+        index_content,
+        tokens.target(TargetRole::Icon),
+        hover_progress,
+        Message::PlaySong(song_id),
+    );
 
     // --- Song cover (use pre-loaded handle, no disk IO) ---
     let cover_handle = song
@@ -755,41 +766,23 @@ fn build_song_row(
         } else {
             HEART_OUTLINE_ICON_HANDLE.clone()
         };
-        let heart_button = button(
-            container(
-                svg(heart_handle)
-                    .width(favorite_glyph_size)
-                    .height(favorite_glyph_size)
-                    .style(move |theme, _status| svg::Style {
-                        color: Some(if is_liked {
-                            theme::accent(theme)
-                        } else {
-                            theme::text_primary(theme)
-                        }),
-                    })
-                    .opacity(favorite_opacity),
-            )
-            .center(favorite_target_size),
-        )
-        .width(favorite_target_size)
-        .height(favorite_target_size)
-        .padding(0)
-        .style(transparent_button)
-        .on_press(Message::ToggleFavorite(ncm_song_id));
-        let heart: Element<'static, Message> = widgets::hover_surface(heart_button)
-            .style(move |theme, progress| iced::widget::container::Style {
-                background: Some(iced::Background::Color(theme::hover_bg_alpha(
-                    theme,
-                    0.14 * favorite_opacity * progress,
-                ))),
-                border: iced::Border {
-                    radius: (favorite_target_size / 2.0).into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .scale_on_hover(1.06)
-            .into();
+        let heart = song_action(
+            svg(heart_handle)
+                .width(favorite_glyph_size)
+                .height(favorite_glyph_size)
+                .style(move |theme, _status| svg::Style {
+                    color: Some(if is_liked {
+                        theme::accent(theme)
+                    } else {
+                        theme::text_primary(theme)
+                    }),
+                })
+                .opacity(favorite_opacity)
+                .into(),
+            favorite_target_size,
+            favorite_opacity,
+            Message::ToggleFavorite(ncm_song_id),
+        );
 
         container(iced::widget::stack![duration_text, heart])
             .width(tokens.size(50.0))
@@ -808,7 +801,7 @@ fn build_song_row(
 
     // --- Build row content (flattened structure) ---
     let mut row_items: Vec<Element<'static, Message>> = vec![
-        container(index_content)
+        container(play)
             .width(tokens.size(48.0))
             .center_x(tokens.size(48.0))
             .into(),
@@ -859,39 +852,60 @@ fn build_song_row(
             .right(tokens.space(12.0)),
     );
 
-    // --- Outer button with animated background ---
-    let btn = button(row_content)
-        .width(Fill)
-        .padding(0)
-        .style(move |theme, _status| {
-            let bg_color = if selected == Some(true) {
-                theme::accent(theme).scale_alpha(0.18)
-            } else if animation_progress > 0.001 {
-                theme::hover_bg_alpha(theme, 0.12 * animation_progress)
-            } else {
-                Color::TRANSPARENT
-            };
-            button::Style {
-                background: Some(iced::Background::Color(bg_color)),
-                border: iced::Border {
-                    radius: tokens
-                        .radius(crate::ui::responsive::RadiusRole::Small)
-                        .into(),
-                    ..Default::default()
-                },
-                text_color: theme::text_primary(theme),
-                ..Default::default()
-            }
-        })
-        .on_press(if selected.is_some() {
-            Message::SongPressed(song_id)
+    let content = container(row_content).width(Fill).style(move |theme| {
+        let bg_color = if selected {
+            theme::accent(theme).scale_alpha(0.18)
+        } else if animation_progress > 0.001 {
+            theme::hover_bg_alpha(theme, 0.12 * animation_progress)
         } else {
-            Message::PlaySong(song_id)
-        });
+            Color::TRANSPARENT
+        };
+        container::Style {
+            background: Some(iced::Background::Color(bg_color)),
+            border: iced::Border {
+                radius: tokens
+                    .radius(crate::ui::responsive::RadiusRole::Small)
+                    .into(),
+                ..Default::default()
+            },
+            text_color: Some(theme::text_primary(theme)),
+            ..Default::default()
+        }
+    });
 
     // Hover is now handled by VirtualList's on_item_hover for reliable tracking
-    mouse_area(btn)
+    mouse_area(content)
+        .on_press(Message::SongPressed(song_id))
+        .on_double_click(Message::SongDoubleClicked(song_id))
         .on_right_press(Message::RightClickSong(song_id))
+        .into()
+}
+
+fn song_action(
+    content: Element<'static, Message>,
+    size: f32,
+    opacity: f32,
+    message: Message,
+) -> Element<'static, Message> {
+    let action = button(container(content).center(size))
+        .width(size)
+        .height(size)
+        .padding(0)
+        .style(transparent_button)
+        .on_press(message);
+    widgets::hover_surface(action)
+        .style(move |theme, progress| container::Style {
+            background: Some(iced::Background::Color(theme::hover_bg_alpha(
+                theme,
+                0.14 * opacity * progress,
+            ))),
+            border: iced::Border {
+                radius: (size / 2.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .scale_on_hover(1.06)
         .into()
 }
 

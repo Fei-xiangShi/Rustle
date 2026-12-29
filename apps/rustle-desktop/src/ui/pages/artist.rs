@@ -25,6 +25,7 @@ pub fn view<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Message> {
 
 fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Message> {
     let playlist::DetailPageView {
+        focused_song,
         detail: artist,
         image_state,
         song_animations,
@@ -83,6 +84,7 @@ fn view_for_context<'a>(view: playlist::DetailPageView<'a>) -> Element<'a, Messa
             let columns = PlaylistColumns::online().for_context(context);
             let song_list_header = playlist_view::build_header(locale, columns, context);
             let song_list = playlist_view::build_list(playlist_view::SongListView {
+                focused_song,
                 selected: None,
                 locale,
                 songs: &artist.songs,

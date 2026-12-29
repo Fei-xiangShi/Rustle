@@ -29,6 +29,8 @@ impl App {
     }
 
     fn reset_route_transient_state(&mut self) {
+        self.ui.playlist_page.clear_selection();
+        self.ui.search.focused_song = None;
         self.ui.playlist_page.search_expanded = false;
         self.ui.playlist_page.search_query.clear();
         self.ui.playlist_page.song_animations.cleanup_completed();

@@ -187,6 +187,7 @@ impl App {
             | Route::RecentlyPlayed => {
                 if let Some(playlist) = &self.ui.playlist_page.current {
                     pages::playlist::view(pages::playlist::DetailPageView {
+                        focused_song: self.ui.playlist_page.focused_song,
                         detail: playlist,
                         selected: &self.ui.playlist_page.selected,
                         loading: matches!(
@@ -231,6 +232,7 @@ impl App {
             Route::Artist(_) => {
                 if let Some(playlist) = &self.ui.playlist_page.current {
                     pages::artist::view(pages::playlist::DetailPageView {
+                        focused_song: self.ui.playlist_page.focused_song,
                         detail: playlist,
                         selected: &self.ui.playlist_page.selected,
                         loading: matches!(

@@ -165,6 +165,7 @@ impl App {
                                 &payload.tracks,
                                 payload.context.page as usize * PAGE_SIZE as usize,
                             );
+                        self.ui.search.focused_song = None;
                         self.ui.search.tracks = payload.tracks.clone();
                         self.ui.search.total_count = payload.total_count;
                     }

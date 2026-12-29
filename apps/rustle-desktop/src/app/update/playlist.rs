@@ -103,20 +103,32 @@ impl App {
                 Some(Task::none())
             }
             Message::ClearSelection => {
-                self.ui.playlist_page.selected.clear();
-                self.ui.playlist_page.anchor = None;
+                self.ui.playlist_page.clear_selection();
+                self.ui.search.focused_song = None;
                 Some(Task::none())
             }
             Message::SongPressed(id) => {
-                let page = &mut self.ui.playlist_page;
-                if page.modifiers.command() || page.modifiers.shift() {
-                    page.select(*id);
-                    Some(Task::none())
+                if matches!(self.ui.current_route, Route::Search { .. }) {
+                    self.ui.search.focused_song = Some(*id);
                 } else {
-                    page.selected.clear();
-                    page.anchor = Some(*id);
-                    Some(self.update(Message::PlaySong(*id)))
+                    let allow_batch =
+                        !matches!(self.ui.current_route, Route::Artist(_) | Route::Podcast(_));
+                    self.ui.playlist_page.press_song(*id, allow_batch);
                 }
+                Some(Task::none())
+            }
+            Message::SongDoubleClicked(id) => {
+                let modifiers = self.ui.playlist_page.modifiers;
+                if modifiers.command() || modifiers.shift() {
+                    return Some(Task::none());
+                }
+                Some(
+                    self.update(if matches!(self.ui.current_route, Route::Search { .. }) {
+                        Message::PlaySearchSong(id.unsigned_abs())
+                    } else {
+                        Message::PlaySong(*id)
+                    }),
+                )
             }
             Message::LocatePlaying => {
                 let page = &self.ui.playlist_page;
@@ -137,8 +149,7 @@ impl App {
                     .into_iter()
                     .filter(|id| page.selected.contains(id))
                     .collect();
-                page.selected.clear();
-                page.anchor = None;
+                page.clear_selection();
                 if matches!(message, Message::QueueSelection) {
                     return Some(self.insert_songs_next(&ids));
                 }
@@ -553,8 +564,7 @@ impl App {
             }
 
             Message::PlaylistSearchChanged(query) => {
-                self.ui.playlist_page.selected.clear();
-                self.ui.playlist_page.anchor = None;
+                self.ui.playlist_page.clear_selection();
                 self.ui.playlist_page.scroll_state.borrow_mut().jump_to(0.);
                 self.ui.playlist_page.search_query = query.clone();
                 Some(Task::none())
