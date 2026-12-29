@@ -65,10 +65,11 @@ fn newer_release(current: &str, latest: &str) -> anyhow::Result<Option<String>> 
 fn update_user_agent(manual: bool) -> String {
     let kind = if manual { "manual" } else { "daily" };
     format!(
-        "Rustle/{} ({}; {}; {kind})",
+        "Rustle/{} ({}; {}; {kind}; {})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
+        rustle_updater::package_kind(),
     )
 }
 
@@ -281,7 +282,10 @@ mod tests {
         for (manual, kind) in [(false, "daily"), (true, "manual")] {
             assert_eq!(
                 update_user_agent(manual),
-                format!("Rustle/{version} ({platform}; {arch}; {kind})")
+                format!(
+                    "Rustle/{version} ({platform}; {arch}; {kind}; {})",
+                    rustle_updater::package_kind()
+                )
             );
         }
     }

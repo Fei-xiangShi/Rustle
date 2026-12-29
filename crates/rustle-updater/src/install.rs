@@ -52,6 +52,20 @@ pub(super) fn target() -> Option<Target> {
 }
 
 impl Target {
+    pub(super) fn package_kind(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.msi {
+            return "msi";
+        }
+        if cfg!(windows) {
+            "portable"
+        } else if cfg!(target_os = "macos") {
+            "app"
+        } else {
+            "appimage"
+        }
+    }
+
     pub(super) fn name(&self, _version: &str) -> String {
         #[cfg(windows)]
         if self.msi {

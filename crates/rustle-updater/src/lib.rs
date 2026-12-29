@@ -152,6 +152,10 @@ pub fn supported() -> bool {
     public_key().is_ok() && install::target().is_some()
 }
 
+pub fn package_kind() -> &'static str {
+    install::target().map_or("unknown", |target| target.package_kind())
+}
+
 pub fn open_release(version: &str) -> Result<()> {
     validate_version(version)?;
     let url = format!("{REPOSITORY}/tag/v{version}");
