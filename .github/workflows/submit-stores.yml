@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful stable Release run ID (not the tag)
-        required: true
+        description: Successful stable Release run ID (omit only for configure-copr)
+        required: false
         type: string
       store:
         description: Submit one store artifact
         required: true
         type: choice
-        options: [snap, copr, obs, chocolatey]
+        options: [snap, copr, obs, chocolatey, configure-copr]
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ permissions:
 jobs:
   verify:
     if: >-
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/main' && inputs.store != 'configure-copr' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
       (vars.AUTO_SNAP == 'true' || vars.AUTO_COPR == 'true' || vars.AUTO_OBS == 'true' || vars.AUTO_CHOCOLATEY == 'true')))
@@ -50,14 +50,36 @@ jobs:
     concurrency: submit-rustle-snap
     timeout-minutes: 30
     steps:
+      - name: Check previous successful uploads for this release
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="snap-uploaded-$VERSION-$COMMIT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" \
+            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' > "$RUNNER_TEMP/receipts"
+          while read -r previous; do
+            workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous" --jq .path)
+            if [[ $workflow == .github/workflows/submit-stores.yml ]]; then
+              echo 'uploaded=true' >> "$GITHUB_OUTPUT"
+              echo "Previously uploaded by run $previous; skipping."
+              break
+            fi
+          done < "$RUNNER_TEMP/receipts"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.receipt.outputs.uploaded != 'true'
         with:
           name: store-snap
           github-token: ${{ github.token }}
           run-id: ${{ needs.verify.outputs.run_id }}
           path: ${{ runner.temp }}/candidate
       - run: sudo snap install snapcraft --classic
+        if: steps.receipt.outputs.uploaded != 'true'
       - name: Upload for review without releasing a channel
+        if: steps.receipt.outputs.uploaded != 'true'
         working-directory: ${{ runner.temp }}/candidate
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -67,12 +89,37 @@ jobs:
           : "${SNAPCRAFT_STORE_CREDENTIALS:?Missing Snap credentials}"
           mapfile -t files < <(find . -type f -name "rustle_${VERSION}_amd64.snap")
           [[ ${#files[@]} == 1 ]]
-          snapcraft revisions rustle --arch amd64 > revisions
-          if awk -v version="$VERSION" '$NF == version {found=1} END {exit !found}' revisions; then
-            echo "Rustle $VERSION already uploaded; leaving channels unchanged."
-            exit 0
-          fi
           snapcraft upload "${files[0]}"
+          sha256sum "${files[0]}" > "$RUNNER_TEMP/snap-upload.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: steps.receipt.outputs.uploaded != 'true'
+        with:
+          name: snap-uploaded-${{ needs.verify.outputs.version }}-${{ needs.verify.outputs.commit }}
+          path: ${{ runner.temp }}/snap-upload.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  configure-copr:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.store == 'configure-copr'
+    runs-on: ubuntu-24.04
+    environment: store-copr
+    concurrency: submit-rustle-copr
+    timeout-minutes: 10
+    steps:
+      - run: pipx install copr-cli==2.9
+      - name: Configure SCM without submitting a build
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+          PROJECT: ${{ vars.COPR_PROJECT }}
+        run: |
+          set -euo pipefail
+          [[ $PROJECT == fei-xiangshi/Rustle && $GITHUB_REPOSITORY == Fei-xiangShi/Rustle ]]
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          printf '%s\n' "${COPR_CONFIG:?Missing COPR config}" > "$config"
+          unset COPR_CONFIG
+          copr-cli --config "$config" edit-package-scm "$PROJECT" --name rustle \
+            --clone-url "https://github.com/$GITHUB_REPOSITORY.git" --method make_srpm --webhook-rebuild on
 
   copr:
     needs: verify
@@ -82,22 +129,22 @@ jobs:
     concurrency: submit-rustle-copr
     timeout-minutes: 20
     steps:
-      - run: pipx install copr-cli==2.9
       - name: Build the verified release commit in COPR
         env:
           COMMIT: ${{ needs.verify.outputs.commit }}
-          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
-          PROJECT: ${{ vars.COPR_PROJECT }}
+          WEBHOOK: ${{ secrets.COPR_WEBHOOK }}
         run: |
           set -euo pipefail
-          [[ $PROJECT =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*/[Rr]ustle$ ]]
           [[ $COMMIT =~ ^[a-f0-9]{40}$ ]]
-          config=$(mktemp)
-          trap 'rm -f "$config"' EXIT
-          printf '%s\n' "${COPR_CONFIG:?Missing COPR config}" > "$config"
-          unset COPR_CONFIG
-          copr-cli --config "$config" buildscm --nowait --method make_srpm \
-            --clone-url "https://github.com/$GITHUB_REPOSITORY.git" --commit "$COMMIT" "$PROJECT"
+          [[ $WEBHOOK =~ ^https://copr\.fedorainfracloud\.org/webhooks/github/282429/[a-zA-Z0-9_-]+/rustle/$ ]]
+          repo="https://github.com/$GITHUB_REPOSITORY.git"
+          curl -fsS --max-time 30 'https://copr.fedorainfracloud.org/api_3/package?ownername=fei-xiangshi&projectname=Rustle&packagename=rustle' \
+            | jq -e --arg repo "$repo" '.auto_rebuild and .source_type == "scm" and .source_dict.clone_url == $repo and .source_dict.source_build_method == "make_srpm"'
+          payload=$(jq -cn --arg repo "$repo" --arg sha "$COMMIT" \
+            '{repository:{clone_url:$repo},ref_type:"tag",ref:$sha}')
+          curl --fail --silent --show-error --max-time 60 --output /dev/null \
+            -H 'Content-Type: application/json' -H 'X-GitHub-Event: create' \
+            -H "X-GitHub-Delivery: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --data "$payload" "$WEBHOOK"
 
   obs:
     needs: verify
