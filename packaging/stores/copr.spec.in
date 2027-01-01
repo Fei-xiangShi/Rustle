@@ -1,0 +1,44 @@
+Name: rustle
+Version: @VERSION@
+Release: 1%{?dist}
+Summary: Native music player for local libraries and NetEase Cloud Music
+License: AGPL-3.0-or-later
+URL: https://github.com/Fei-xiangShi/Rustle
+Source0: %{name}-%{version}.tar.gz
+BuildRequires: cargo >= 1.98
+BuildRequires: rust >= 1.98
+BuildRequires: gcc-c++
+BuildRequires: cmake
+BuildRequires: pkgconfig(alsa)
+BuildRequires: pkgconfig(libudev)
+BuildRequires: pkgconfig(wayland-client)
+BuildRequires: pkgconfig(xkbcommon)
+Requires: libxkbcommon-x11.so.0()(64bit)
+Requires: libwayland-client.so.0()(64bit)
+Requires: libX11.so.6()(64bit)
+Requires: libXcursor.so.1()(64bit)
+Requires: libXi.so.6()(64bit)
+Requires: libXrandr.so.2()(64bit)
+Requires: libEGL.so.1()(64bit)
+ExclusiveArch: x86_64
+
+%description
+Rustle plays local music and NetEase Cloud Music with synchronized lyrics.
+
+%prep
+%setup -q
+
+%build
+export CARGO_HOME="$PWD/.cargo-home"
+cargo build --frozen --release -p rustle --bin rustle -j %{_smp_build_ncpus}
+
+%install
+sh packaging/linux/install.sh %{buildroot}%{_prefix}
+rm -rf %{buildroot}%{_datadir}/licenses/rustle
+
+%files
+%license LICENSE
+%{_bindir}/rustle
+%{_datadir}/applications/life.fxs.rustle.desktop
+%{_datadir}/metainfo/life.fxs.rustle.metainfo.xml
+%{_datadir}/icons/hicolor/256x256/apps/life.fxs.rustle.png

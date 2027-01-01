@@ -1,9 +1,23 @@
 import unittest
 
 from stable_release import select_release, verify_manifest
+from release_products import notes, products
 
 
 class Distribution(unittest.TestCase):
+    def test_download_order_and_compatible_names(self):
+        expected = ['rustle-windows-x86_64.exe', 'rustle-0.6.7-windows-x86_64.msi',
+                    'rustle-macos-arm64.dmg', 'rustle-macos-x86_64.dmg',
+                    'rustle-x86_64.AppImage', 'rustle_0.6.7_amd64.deb']
+        self.assertEqual(products('0.6.7'), set(expected) | {'rustle-x86_64.AppImage.zsync'})
+        body = notes('example/Rustle', 'v0.6.7')
+        links = [body.index(f'/example/Rustle/releases/download/v0.6.7/{name})') for name in expected]
+        self.assertEqual(links, sorted(links))
+        self.assertNotIn('.zsync', body)
+        preview = notes('example/Rustle', 'v0.6.7-rc1')
+        self.assertNotIn('.deb', preview)
+        self.assertIn('/v0.6.7-rc1/rustle-0.6.7-rc1-windows-x86_64.msi', preview)
+
     def test_stable_versions_are_compared_numerically(self):
         current = {"tag_name": "v0.5.10", "draft": False, "prerelease": False}
         older = current | {"tag_name": "v0.5.9"}

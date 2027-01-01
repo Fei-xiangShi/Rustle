@@ -1,0 +1,14 @@
+{
+    "version": "@VERSION@",
+    "description": "Native music player for local libraries and NetEase Cloud Music",
+    "homepage": "@HOME@",
+    "license": "AGPL-3.0-or-later",
+    "architecture": {
+        "64bit": {
+            "url": "@BASE@/rustle-windows-x86_64.exe#/rustle.exe",
+            "hash": "@EXE@"
+        }
+    },
+    "bin": "rustle.exe",
+    "shortcuts": [["rustle.exe", "Rustle"]]
+}

@@ -1,0 +1,12 @@
+<services>
+  <service name="download_url">
+    <param name="protocol">https</param>
+    <param name="host">github.com</param>
+    <param name="path">/@REPOSITORY@/releases/download/v@VERSION@/rustle_@VERSION@_amd64.deb</param>
+  </service>
+  <service name="verify_file">
+    <param name="file">_service:download_url:rustle_@VERSION@_amd64.deb</param>
+    <param name="verifier">sha256</param>
+    <param name="checksum">@DEB@</param>
+  </service>
+</services>

@@ -94,7 +94,7 @@ jobs:
           retention-days: 7
 
   linux-appimage:
-    name: Linux x86_64 AppImage
+    name: Linux x86_64 AppImage and DEB
     needs: release-preflight
     runs-on: ubuntu-latest
     container: ubuntu:22.04
@@ -146,6 +146,12 @@ jobs:
 
       - name: Build release
         run: cargo build --locked --release --package rustle --package rustle-pipewire --bins
+
+      - name: Package Debian binary before AppImage bundling
+        if: needs.release-preflight.outputs.channel == 'stable'
+        env:
+          VERSION: ${{ needs.release-preflight.outputs.version }}
+        run: sh packaging/linux/deb.sh "$VERSION"
 
       - name: Create AppImage directory structure
         run: |
@@ -251,6 +257,7 @@ jobs:
           path: |
             ${{ env.APP_NAME }}-x86_64.AppImage
             ${{ env.APP_NAME }}-x86_64.AppImage.zsync
+            rustle_*_amd64.deb
           if-no-files-found: error
           retention-days: 7
 
@@ -553,12 +560,10 @@ jobs:
                   or metadata['version'] != version or metadata['commit'] != commit
                   or metadata['cargo_lock_sha256'] != hashlib.sha256(Path('Cargo.lock').read_bytes()).hexdigest()):
               raise SystemExit('Release metadata does not match checkout')
-          expected = {
-              'rustle-x86_64.AppImage', 'rustle-x86_64.AppImage.zsync',
-              'rustle-macos-arm64.dmg',
-              'rustle-macos-x86_64.dmg', 'rustle-windows-x86_64.exe',
-              f'rustle-{version}-windows-x86_64.msi',
-          }
+          import sys
+          sys.path.insert(0, '.github/scripts')
+          from release_products import products
+          expected = products(version)
           files = list(Path('release-input/products').iterdir())
           if any(p.is_symlink() or not p.is_file() for p in files) or {p.name for p in files} != expected:
               raise SystemExit('Unexpected or missing release products')
@@ -603,6 +608,13 @@ jobs:
               "| \(.name) | \($cache | seconds) | \($build | seconds) | \(seconds) |"
             ' "$RUNNER_TEMP/jobs.json"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  stores:
+    needs: [release-preflight, verify]
+    if: needs.release-preflight.outputs.channel == 'stable' && !inputs.warm_cache
+    uses: ./.github/workflows/stores.yml
+    with:
+      version: ${{ needs.release-preflight.outputs.version }}
 
   sign:
     name: Sign verified release manifest
@@ -680,6 +692,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release-preflight.outputs.commit }}
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: signed-release-bundle
@@ -694,7 +711,8 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" '.commit == $sha and .tag == $tag' release-manifest.json
           test "$(gh api "repos/$GH_REPO/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          flags=(--verify-tag --generate-notes)
+          notes=$(python3 ../.github/scripts/release_products.py "$GH_REPO" "$GITHUB_REF_NAME")
+          flags=(--verify-tag --title "Rustle $GITHUB_REF_NAME" --notes "$notes" --generate-notes)
           if [[ $CHANNEL == preview ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" ./*
 

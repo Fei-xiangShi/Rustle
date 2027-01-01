@@ -1,0 +1,199 @@
+name: Submit store packages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful stable Release run ID (not the tag)
+        required: true
+        type: string
+      store:
+        description: Submit one store artifact
+        required: true
+        type: choice
+        options: [snap, copr, obs, chocolatey]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      (vars.AUTO_SNAP == 'true' || vars.AUTO_COPR == 'true' || vars.AUTO_OBS == 'true' || vars.AUTO_CHOCOLATEY == 'true')))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+      run_id: ${{ steps.release.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+        run: python3 .github/scripts/store_release.py "$RUN_ID"
+
+  snap:
+    needs: verify
+    if: inputs.store == 'snap' || (github.event_name == 'workflow_run' && vars.AUTO_SNAP == 'true')
+    runs-on: ubuntu-24.04
+    environment: store-snap
+    concurrency: submit-rustle-snap
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-snap
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run_id }}
+          path: ${{ runner.temp }}/candidate
+      - run: sudo snap install snapcraft --classic
+      - name: Upload for review without releasing a channel
+        working-directory: ${{ runner.temp }}/candidate
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          : "${SNAPCRAFT_STORE_CREDENTIALS:?Missing Snap credentials}"
+          mapfile -t files < <(find . -type f -name "rustle_${VERSION}_amd64.snap")
+          [[ ${#files[@]} == 1 ]]
+          snapcraft revisions rustle --arch amd64 > revisions
+          if awk -v version="$VERSION" '$NF == version {found=1} END {exit !found}' revisions; then
+            echo "Rustle $VERSION already uploaded; leaving channels unchanged."
+            exit 0
+          fi
+          snapcraft upload "${files[0]}"
+
+  copr:
+    needs: verify
+    if: inputs.store == 'copr' || (github.event_name == 'workflow_run' && vars.AUTO_COPR == 'true')
+    runs-on: ubuntu-24.04
+    environment: store-copr
+    concurrency: submit-rustle-copr
+    timeout-minutes: 20
+    steps:
+      - run: pipx install copr-cli==2.9
+      - name: Build the verified release commit in COPR
+        env:
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+          PROJECT: ${{ vars.COPR_PROJECT }}
+        run: |
+          set -euo pipefail
+          [[ $PROJECT =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*/[Rr]ustle$ ]]
+          [[ $COMMIT =~ ^[a-f0-9]{40}$ ]]
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          printf '%s\n' "${COPR_CONFIG:?Missing COPR config}" > "$config"
+          unset COPR_CONFIG
+          copr-cli --config "$config" buildscm --nowait --method make_srpm \
+            --clone-url "https://github.com/$GITHUB_REPOSITORY.git" --commit "$COMMIT" "$PROJECT"
+
+  obs:
+    needs: verify
+    if: inputs.store == 'obs' || (github.event_name == 'workflow_run' && vars.AUTO_OBS == 'true')
+    runs-on: ubuntu-24.04
+    environment: store-obs
+    concurrency: submit-rustle-obs
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-recipes
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run_id }}
+          path: ${{ runner.temp }}/candidate
+      - run: sudo apt-get update && sudo apt-get install -y osc
+      - name: Update the existing home project package
+        working-directory: ${{ runner.temp }}/candidate
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          OBS_USERNAME: ${{ secrets.OBS_USERNAME }}
+          OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ $OBS_USERNAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]
+          test -s obs/_service && test -s obs/rustle.spec
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          printf '[general]\napiurl = https://api.opensuse.org\n[https://api.opensuse.org]\nuser = %s\npass = %s\n' \
+            "$OBS_USERNAME" "${OBS_PASSWORD:?Missing OBS password}" > "$config"
+          unset OBS_PASSWORD
+          osc -c "$config" checkout -o checkout "home:$OBS_USERNAME" rustle
+          cd checkout
+          [[ ! -e _link && ! -L _service && ! -L rustle.spec && ! -L rustle.changes ]]
+          if [[ -e _service || -e rustle.spec ]]; then
+            grep -q '^- Rustle release automation: ' rustle.changes
+          fi
+          cp ../obs/{rustle.spec,_service} .
+          if ! grep -qxF -- "- Rustle release automation: $VERSION" rustle.changes 2>/dev/null; then
+            {
+              printf '%s\n' '-------------------------------------------------------------------'
+              printf '%s - FXS <admin@fxs.life>\n\n- Rustle release automation: %s\n\n' "$(LC_ALL=C date -u)" "$VERSION"
+              if [[ -f rustle.changes ]]; then cat rustle.changes; fi
+            } > ../new.changes
+            mv ../new.changes rustle.changes
+          fi
+          osc -c "$config" addremove
+          osc -c "$config" status > ../changes
+          if [[ -s ../changes ]]; then
+            osc -c "$config" commit --noservice -m "Update Rustle to $VERSION"
+          fi
+
+  test-chocolatey:
+    needs: verify
+    if: inputs.store == 'chocolatey' || (github.event_name == 'workflow_run' && vars.AUTO_CHOCOLATEY == 'true')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-chocolatey
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run_id }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify installation and removal on a clean runner
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: ./packaging/stores/test-chocolatey.ps1 -Directory "$env:RUNNER_TEMP/candidate" -Version $env:VERSION
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-chocolatey-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/rustle.${{ needs.verify.outputs.version }}.nupkg
+          if-no-files-found: error
+    outputs:
+      artifact: tested-chocolatey-${{ github.run_attempt }}
+
+  chocolatey:
+    needs: [verify, test-chocolatey]
+    runs-on: windows-latest
+    environment: store-chocolatey
+    concurrency: submit-rustle-chocolatey
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.test-chocolatey.outputs.artifact }}
+          path: ${{ runner.temp }}/candidate
+      - name: Submit tested package for community moderation
+        working-directory: ${{ runner.temp }}/candidate
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          if (!$env:CHOCOLATEY_API_KEY) { throw 'Missing Chocolatey API key' }
+          $file = Get-Item "rustle.$env:VERSION.nupkg" -ErrorAction Stop
+          choco push $file.FullName --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY

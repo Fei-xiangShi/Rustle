@@ -1,0 +1,31 @@
+name: rustle
+base: core24
+version: '@VERSION@'
+summary: Native player for local music and NetEase Cloud Music
+description: |
+  Rustle plays local files and streams NetEase Cloud Music with synchronized lyrics.
+grade: stable
+confinement: strict
+license: AGPL-3.0-or-later
+icon: assets/icons/icon_256.png
+apps:
+  rustle:
+    command: usr/bin/rustle
+    extensions: [gnome]
+    environment:
+      XKB_CONFIG_ROOT: $SNAP/usr/share/X11/xkb
+      ALSA_CONFIG_PATH: $SNAP/usr/share/alsa/alsa.conf
+    desktop: usr/share/applications/life.fxs.rustle.desktop
+    plugs: [network, audio-playback, home, opengl]
+parts:
+  rustle:
+    plugin: nil
+    source: .
+    build-snaps: [rustup/latest/stable]
+    build-packages: [build-essential, pkg-config, cmake, libasound2-dev, libudev-dev, libwayland-dev, libxkbcommon-dev]
+    stage-packages: [libasound2t64, libasound2-data, libasound2-plugins, libxkbcommon-x11-0, xkb-data]
+    override-build: |
+      rustup toolchain install @TOOLCHAIN@ --profile minimal
+      rustup run @TOOLCHAIN@ cargo build --locked --release -p rustle --bin rustle
+      sh packaging/linux/install.sh "$CRAFT_PART_INSTALL/usr"
+      sed -i 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/256x256/apps/life.fxs.rustle.png|' "$CRAFT_PART_INSTALL/usr/share/applications/life.fxs.rustle.desktop"

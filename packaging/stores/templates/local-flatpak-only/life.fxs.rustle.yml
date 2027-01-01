@@ -1,0 +1,27 @@
+app-id: life.fxs.rustle
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions: [org.freedesktop.Sdk.Extension.rust-stable]
+command: rustle
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-music:ro
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: rustle
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    build-commands:
+      - cargo build --frozen --release -p rustle --bin rustle
+      - sh packaging/linux/install.sh /app
+      - mv /app/share/licenses/rustle /app/share/licenses/life.fxs.rustle
+    sources:
+      - type: archive
+        path: rustle-@VERSION@.tar.gz

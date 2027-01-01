@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>rustle</id>
+    <version>@VERSION@</version>
+    <title>Rustle</title>
+    <authors>Fei_xiangShi</authors>
+    <projectUrl>@HOME@</projectUrl>
+    <licenseUrl>@HOME@/blob/v@VERSION@/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <description>Rustle plays local music and NetEase Cloud Music with synchronized lyrics.</description>
+    <tags>music audio player netease rust</tags>
+    <projectSourceUrl>@HOME@</projectSourceUrl>
+    <packageSourceUrl>@HOME@/tree/v@VERSION@/packaging/stores</packageSourceUrl>
+    <releaseNotes>@HOME@/releases/tag/v@VERSION@</releaseNotes>
+  </metadata>
+  <files><file src="tools\**" target="tools" /></files>
+</package>

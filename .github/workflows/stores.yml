@@ -1,0 +1,132 @@
+name: Store packages
+
+on:
+  workflow_call:
+    inputs:
+      version: {required: true, type: string}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-bundle
+          path: bundle
+      - name: Prepare store manifests
+        run: |
+          (cd bundle && sha256sum --check SHA256SUMS.txt)
+          python3 packaging/stores/render.py bundle stores "$GITHUB_REPOSITORY"
+          ruby -c stores/Casks/rustle.rb
+          python3 -m json.tool stores/bucket/rustle.json >/dev/null
+          du -sh stores
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: store-recipes
+          path: stores/
+          if-no-files-found: error
+          retention-days: 7
+
+  snap:
+    needs: prepare
+    if: vars.BUILD_SNAP == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-recipes
+          path: recipes
+      - name: Build Snap on disposable runner
+        run: |
+          mv recipes/snap snap
+          sudo snap install snapcraft --classic
+          sudo snapcraft pack --destructive-mode
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: store-snap
+          path: 'rustle_*_amd64.snap'
+          retention-days: 7
+          if-no-files-found: error
+
+  local-flatpak:
+    needs: prepare
+    if: vars.BUILD_LOCAL_FLATPAK == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-recipes
+          path: recipes
+      - name: Build local test bundle, not a Flathub submission
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 packaging/stores/source.py recipes/local-flatpak-only
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          cd recipes/local-flatpak-only
+          flatpak-builder --user --install-deps-from=flathub --repo=repo --default-branch=stable build life.fxs.rustle.yml
+          flatpak build-bundle repo ../../rustle.flatpak life.fxs.rustle stable
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: local-test-flatpak
+          retention-days: 3
+          path: rustle.flatpak
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ inputs.version }}
+      MSIX_NAME: ${{ vars.MSIX_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: store-recipes
+          path: stores
+      - name: Build Chocolatey package
+        working-directory: stores/chocolatey
+        run: choco pack rustle.nuspec
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: store-chocolatey
+          retention-days: 7
+          path: stores/chocolatey/*.nupkg
+          if-no-files-found: error
+      - name: Build Microsoft Store package when identity is configured
+        if: env.MSIX_NAME != ''
+        shell: pwsh
+        run: |
+          if (!$env:MSIX_PUBLISHER -or !$env:MSIX_PUBLISHER_DISPLAY_NAME) { throw 'Incomplete MSIX identity' }
+          choco install imagemagick --no-progress -y
+          ./packaging/stores/msix.ps1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: env.MSIX_NAME != ''
+        with:
+          name: store-msix
+          retention-days: 7
+          path: '*.msix'
+          if-no-files-found: error
