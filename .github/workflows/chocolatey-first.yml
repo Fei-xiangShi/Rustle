@@ -1,0 +1,50 @@
+name: Chocolatey first submission 0.6.6
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: submit-rustle-chocolatey
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Fei-xiangShi/Rustle'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Package the published MSI and test installation and removal
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Resolve-Path packaging/stores/templates/chocolatey
+          $base = 'https://github.com/Fei-xiangShi/Rustle'
+          $digest = 'd2f1d5330ed186db84a246f66759cf8326c64f12884cb1c566cb5a66fd591385'
+          Get-ChildItem $dir -Recurse -File | ForEach-Object {
+            $data = (Get-Content $_.FullName -Raw).Replace('@HOME@', $base).Replace('@BASE@', "$base/releases/download/v0.6.6").Replace('@VERSION@', '0.6.6').Replace('@MSI@', $digest).Replace('/tree/v0.6.6/packaging/stores', "/tree/$env:GITHUB_SHA/packaging/stores")
+            Set-Content $_.FullName -Value $data -Encoding utf8NoBOM
+          }
+          Push-Location $dir
+          choco pack rustle.nuspec
+          if ($LASTEXITCODE) { throw 'Pack failed' }
+          Pop-Location
+          ./packaging/stores/test-chocolatey.ps1 -Directory $dir.Path -Version 0.6.6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-rustle
+          path: packaging/stores/templates/chocolatey/rustle.0.6.6.nupkg
+          if-no-files-found: error
+  submit:
+    needs: test
+    environment: store-chocolatey
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tested-rustle
+      - name: Submit 0.6.6 for moderation
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          if (!$env:CHOCOLATEY_API_KEY) { throw 'Missing API key' }
+          choco push rustle.0.6.6.nupkg --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY
+          if ($LASTEXITCODE) { throw 'Push failed' }
