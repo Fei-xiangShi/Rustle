@@ -7,7 +7,9 @@ URL: @HOME@
 Source0: rustle_%{version}_amd64.deb
 ExclusiveArch: x86_64
 BuildRequires: binutils
+BuildRequires: hicolor-icon-theme
 BuildRequires: xz
+Requires: hicolor-icon-theme
 Requires: libxkbcommon-x11.so.0()(64bit)
 Requires: libwayland-client.so.0()(64bit)
 Requires: libX11.so.6()(64bit)
