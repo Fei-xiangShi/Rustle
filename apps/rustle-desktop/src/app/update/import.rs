@@ -573,11 +573,9 @@ impl App {
             song.file_path = new_path_str.clone();
         }
 
-        for song in self
-            .library
-            .db_songs
+        for song in std::sync::Arc::make_mut(&mut self.library.db_songs)
             .iter_mut()
-            .chain(self.library.recently_played.iter_mut())
+            .chain(std::sync::Arc::make_mut(&mut self.library.page_songs))
         {
             if song.file_path == old_path_str {
                 song.file_path = new_path_str.clone();

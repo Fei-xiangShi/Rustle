@@ -99,10 +99,9 @@ pub fn init_database() -> BoxFuture<'static, crate::database::StorageResult<Data
     })
 }
 
-/// Load all songs from database
 pub async fn load_songs(db: Arc<Database>) -> Message {
-    match db.get_all_songs().await {
-        Ok(songs) => Message::SongsLoaded(songs),
+    match db.get_local_songs().await {
+        Ok(songs) => Message::SongsLoaded(Arc::new(songs)),
         Err(error) => Message::DatabaseError(error.into()),
     }
 }
@@ -487,7 +486,16 @@ pub async fn load_playlist_view(
             .unwrap_or(false),
     };
 
-    Ok(crate::app::PlaylistViewPayload { view, images })
+    let online_songs = songs
+        .into_iter()
+        .map(|row| row.song)
+        .filter(|song| song.file_path.starts_with("ncm://"))
+        .collect();
+    Ok(crate::app::PlaylistViewPayload {
+        view,
+        images,
+        online_songs: Arc::new(online_songs),
+    })
 }
 
 // ============ Personal FM Mode Helpers ============

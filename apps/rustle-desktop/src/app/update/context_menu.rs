@@ -150,11 +150,9 @@ impl App {
                 {
                     task.metadata = meta.clone();
                 }
-                for song in self
-                    .library
-                    .db_songs
+                for song in std::sync::Arc::make_mut(&mut self.library.db_songs)
                     .iter_mut()
-                    .chain(self.library.recently_played.iter_mut())
+                    .chain(std::sync::Arc::make_mut(&mut self.library.page_songs))
                     .chain(self.playback.queue.iter_mut())
                     .chain(self.playback.current_song.iter_mut())
                     .filter(|song| song.id == updated.id)
@@ -452,7 +450,13 @@ impl App {
         {
             return Some(song);
         }
-        if let Some(s) = self.library.db_songs.iter().find(|s| s.id == song_id) {
+        if let Some(s) = self
+            .library
+            .db_songs
+            .iter()
+            .chain(self.library.page_songs.iter())
+            .find(|s| s.id == song_id)
+        {
             return Some(s.clone());
         }
         if let Some(s) = self.playback.queue.iter().find(|s| s.id == song_id) {

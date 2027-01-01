@@ -14,116 +14,7 @@ use crate::app::message::Message;
 use crate::app::state::App;
 use crate::ui::pages;
 
-enum StartupRestoreDecision {
-    WaitForSongs,
-    Skip,
-    Restore(usize),
-}
-
 impl App {
-    fn resolve_startup_restore_index(
-        &self,
-        state: &crate::database::DbPlaybackState,
-    ) -> StartupRestoreDecision {
-        if state.playback_origin.is_some() && state.queue_position < 0 {
-            // A current track removed from the queue must not bind to another duplicate.
-            return StartupRestoreDecision::Skip;
-        }
-        let queue_len = self.playback.queue.len();
-        if queue_len == 0 {
-            tracing::info!("Startup restore skipped: queue is empty");
-            return StartupRestoreDecision::Skip;
-        }
-
-        if state.queue_position >= 0 {
-            let idx = state.queue_position as usize;
-            if idx < queue_len {
-                tracing::info!(
-                    "Startup restore selected queue index {} from saved queue_position {}",
-                    idx,
-                    state.queue_position
-                );
-                return StartupRestoreDecision::Restore(idx);
-            }
-
-            tracing::warn!(
-                "Startup restore queue_position {} is out of range for queue len {}",
-                state.queue_position,
-                queue_len
-            );
-        } else {
-            tracing::warn!(
-                "Startup restore queue_position {} is invalid",
-                state.queue_position
-            );
-        }
-
-        let Some(current_song_id) = state.current_song_id else {
-            tracing::warn!(
-                "Startup restore skipped: queue_position invalid and current_song_id is missing"
-            );
-            return StartupRestoreDecision::Skip;
-        };
-
-        if let Some(idx) = self
-            .playback
-            .queue
-            .iter()
-            .position(|song| song.id == current_song_id)
-        {
-            tracing::info!(
-                "Startup restore selected queue index {} from direct current_song_id match {}",
-                idx,
-                current_song_id
-            );
-            return StartupRestoreDecision::Restore(idx);
-        }
-
-        if !self.playback.startup_restore.songs_loaded {
-            tracing::info!(
-                "Startup restore deferred: waiting for songs list to resolve current_song_id {}",
-                current_song_id
-            );
-            return StartupRestoreDecision::WaitForSongs;
-        }
-
-        let Some(saved_song_path) = self
-            .library
-            .db_songs
-            .iter()
-            .find(|song| song.id == current_song_id)
-            .map(|song| song.file_path.clone())
-        else {
-            tracing::warn!(
-                "Startup restore could not find saved song metadata for current_song_id {}",
-                current_song_id
-            );
-            return StartupRestoreDecision::Skip;
-        };
-
-        if let Some(idx) = self
-            .playback
-            .queue
-            .iter()
-            .position(|song| song.file_path == saved_song_path)
-        {
-            tracing::info!(
-                "Startup restore selected queue index {} from current_song_id {} via path {}",
-                idx,
-                current_song_id,
-                saved_song_path
-            );
-            return StartupRestoreDecision::Restore(idx);
-        }
-
-        tracing::warn!(
-            "Startup restore could not find current_song_id {} with path {} in queue",
-            current_song_id,
-            saved_song_path
-        );
-        StartupRestoreDecision::Skip
-    }
-
     fn startup_restore_ready(&self) -> bool {
         let restore = &self.playback.startup_restore;
         restore.playback_state_loaded && restore.queue_loaded
@@ -148,10 +39,9 @@ impl App {
 
         if !self.startup_restore_ready() {
             tracing::debug!(
-                "Startup restore deferred: playback_state_loaded={}, queue_loaded={}, songs_loaded={}",
+                "Startup restore deferred: playback_state_loaded={}, queue_loaded={}",
                 self.playback.startup_restore.playback_state_loaded,
-                self.playback.startup_restore.queue_loaded,
-                self.playback.startup_restore.songs_loaded
+                self.playback.startup_restore.queue_loaded
             );
             return Task::none();
         }
@@ -161,13 +51,9 @@ impl App {
             return Task::none();
         };
 
-        let idx = match self.resolve_startup_restore_index(&state) {
-            StartupRestoreDecision::WaitForSongs => return Task::none(),
-            StartupRestoreDecision::Skip => {
-                self.finish_startup_restore();
-                return Task::none();
-            }
-            StartupRestoreDecision::Restore(idx) => idx,
+        let Ok(idx) = usize::try_from(state.queue_position) else {
+            self.finish_startup_restore();
+            return Task::none();
         };
 
         let Some(song) = self.playback.queue.get(idx).cloned() else {
@@ -306,6 +192,23 @@ impl App {
                     Task::perform(load_playlists(db.clone()), std::convert::identity),
                     Task::perform(load_watched_folders(db.clone()), std::convert::identity),
                     Task::perform(
+                        {
+                            let db = db.clone();
+                            async move {
+                                tokio::time::sleep(crate::memory::IDLE_GRACE).await;
+                                match db.prune_unused_ncm_songs().await {
+                                    Ok(count) => {
+                                        tracing::debug!(count, "Pruned unused online metadata")
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(%error, "Online metadata cleanup deferred")
+                                    }
+                                }
+                            }
+                        },
+                        |()| Message::Noop,
+                    ),
+                    Task::perform(
                         load_download_history(db.clone(), self.core.settings.storage.clone()),
                         std::convert::identity,
                     ),
@@ -326,14 +229,8 @@ impl App {
             }
 
             Message::SongsLoaded(songs) => {
-                tracing::info!("Loaded {} songs from database", songs.len());
-                self.store_db_song_cover_paths(songs);
+                tracing::info!("Loaded {} local songs from database", songs.len());
                 self.library.db_songs = songs.clone();
-                self.playback.startup_restore.songs_loaded = true;
-                if self.playback.current_song.is_none() || !self.playback.startup_restore.completed
-                {
-                    return Some(self.try_restore_startup_playback());
-                }
                 Some(Task::none())
             }
 
@@ -388,7 +285,6 @@ impl App {
                 let mut saved = state.clone();
                 saved.queue_origins = None;
                 if restored {
-                    self.store_db_song_cover_paths(queue);
                     self.clear_shuffle_cache();
                     self.playback.queue_artists_by_song_id.clear();
                     self.cache_shuffle_indices();
@@ -494,8 +390,7 @@ impl App {
                     return Some(Task::none());
                 }
                 tracing::info!("Loaded {} recently played songs", songs.len());
-                self.store_db_song_cover_paths(songs);
-                self.library.recently_played = songs.clone();
+                self.library.page_songs = songs.clone();
 
                 // Create a playlist view for recently played
                 let song_views: Vec<pages::PlaylistSongView> = songs

@@ -312,6 +312,7 @@ impl App {
                 }
                 tracing::info!("Playlist view loaded: {}", view.name);
                 self.store_image_paths(payload.images.iter().cloned());
+                self.library.page_songs = payload.online_songs.clone();
                 self.ui.playlist_page.current = Some(view.clone());
                 self.ui.playlist_page.restore_scroll();
                 self.ui.playlist_page.load_state =

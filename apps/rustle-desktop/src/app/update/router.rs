@@ -48,6 +48,7 @@ impl App {
         self.close_route_overlays();
         self.ui.search.suggestions.close();
         if previous_route != *route {
+            self.library.page_songs = Default::default();
             self.ui.playlist_page.remember_view(&previous_route);
             self.reset_route_transient_state();
             self.ui.playlist_page.advance_load_generation();
@@ -248,8 +249,10 @@ impl App {
                     let db = db.clone();
                     Task::perform(
                         async move {
-                            match db.get_recently_played(200).await {
-                                Ok(songs) => Message::RecentlyPlayedLoaded(generation, songs),
+                            match db.get_recently_played(crate::memory::RECENT_SONGS).await {
+                                Ok(songs) => {
+                                    Message::RecentlyPlayedLoaded(generation, songs.into())
+                                }
                                 Err(e) => {
                                     tracing::error!("Failed to load recently played: {}", e);
                                     Message::Noop

@@ -2129,9 +2129,9 @@ impl UserInfo {
 pub struct LibraryState {
     pub quality_viewport: Arc<()>,
     pub audio_index: crate::utils::audio_index::AudioIndexState,
-    pub db_songs: Vec<DbSong>,
+    pub db_songs: Arc<Vec<DbSong>>,
     pub playlists: Vec<DbPlaylist>,
-    pub recently_played: Vec<DbSong>,
+    pub page_songs: Arc<Vec<DbSong>>,
 
     // Import State
     pub scan_state: Option<Arc<ScanState>>,
@@ -2236,7 +2236,6 @@ pub struct StartupRestoreState {
     pub requested_volume: Option<f32>,
     pub playback_state_loaded: bool,
     pub queue_loaded: bool,
-    pub songs_loaded: bool,
     pub in_progress: bool,
     pub completed: bool,
 }

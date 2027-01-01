@@ -165,13 +165,13 @@ impl App {
             }
         }
 
-        for candidate in &mut self.library.db_songs {
+        for candidate in std::sync::Arc::make_mut(&mut self.library.db_songs) {
             if candidate.id == song.id || candidate.file_path == song.file_path {
                 update_song(candidate);
             }
         }
 
-        for candidate in &mut self.library.recently_played {
+        for candidate in std::sync::Arc::make_mut(&mut self.library.page_songs) {
             if candidate.id == song.id || candidate.file_path == song.file_path {
                 update_song(candidate);
             }

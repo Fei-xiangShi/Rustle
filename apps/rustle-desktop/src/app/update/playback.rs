@@ -86,7 +86,14 @@ impl App {
                 }
 
                 // Try to find in DB songs
-                if let Some(song) = self.library.db_songs.iter().find(|s| s.id == *id).cloned() {
+                if let Some(song) = self
+                    .library
+                    .db_songs
+                    .iter()
+                    .chain(self.library.page_songs.iter())
+                    .find(|s| s.id == *id)
+                    .cloned()
+                {
                     self.clear_shuffle_cache();
                     self.playback.queue.push(song);
                     self.persist_queue_snapshot();

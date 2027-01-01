@@ -87,6 +87,7 @@ pub struct SearchResultsPayload {
 #[derive(Debug, Clone)]
 pub struct PlaylistViewPayload {
     pub view: pages::PlaylistView,
+    pub online_songs: Arc<Vec<DbSong>>,
     pub images: Vec<(crate::image::ImageKind, u64, PathBuf)>,
 }
 
@@ -233,7 +234,7 @@ pub enum Message {
     /// Database error
     DatabaseError(AppError),
     /// Songs loaded from database
-    SongsLoaded(Vec<DbSong>),
+    SongsLoaded(Arc<Vec<DbSong>>),
     /// Playlists loaded from database
     PlaylistsLoaded(Vec<DbPlaylist>),
     /// Queue restored from database on startup (does not auto-play)
@@ -256,7 +257,7 @@ pub enum Message {
     PlaybackSelectionFailed(u64, String),
     FmRefillLoaded(u64, Result<Vec<Track>, crate::error::AppError>),
     /// Recently played loaded
-    RecentlyPlayedLoaded(u64, Vec<DbSong>),
+    RecentlyPlayedLoaded(u64, Arc<Vec<DbSong>>),
     /// Watched local library folders restored from database
     WatchedFoldersLoaded(Vec<DbWatchedFolder>),
 

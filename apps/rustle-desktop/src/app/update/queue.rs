@@ -14,7 +14,6 @@ impl App {
         songs: &[crate::database::DbSong],
         intent: TransportIntent,
     ) -> Task<Message> {
-        self.store_db_song_cover_paths(songs);
         if songs.is_empty() {
             return Task::none();
         }
@@ -60,10 +59,11 @@ impl App {
             Message::PlayPlaylist(playlist_id) => {
                 let id = *playlist_id;
 
-                // For recently played (id = -1), use the recently_played list
                 if id == -1 {
-                    if !self.library.recently_played.is_empty() {
-                        let db_songs = self.library.recently_played.clone();
+                    if self.ui.current_route == crate::app::Route::RecentlyPlayed
+                        && !self.library.page_songs.is_empty()
+                    {
+                        let db_songs = self.library.page_songs.to_vec();
                         self.clear_shuffle_cache();
                         self.playback.queue_artists_by_song_id.clear();
                         if !self.cancel_playback_transaction() {

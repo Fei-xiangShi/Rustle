@@ -780,26 +780,6 @@ impl App {
         }
     }
 
-    pub(crate) fn store_db_song_cover_paths(&mut self, songs: &[crate::database::DbSong]) {
-        for song in songs {
-            if let Some((kind, id)) =
-                crate::image::song_cover_key_for_source(song.id, &song.file_path)
-            {
-                let source = if kind == ImageKind::LocalSongCover {
-                    Some(song.file_path.clone())
-                } else {
-                    song.cover_path
-                        .as_deref()
-                        .filter(|p| crate::image::is_remote_url(p))
-                        .map(str::to_owned)
-                };
-                if let Some(source) = source {
-                    self.ui.image_state.known_sources.insert((kind, id), source);
-                }
-            }
-        }
-    }
-
     pub(crate) fn store_local_playlist_cover_paths(
         &mut self,
         playlists: &[crate::database::DbPlaylist],

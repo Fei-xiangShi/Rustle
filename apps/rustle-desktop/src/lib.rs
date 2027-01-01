@@ -14,6 +14,7 @@ pub mod error;
 mod features;
 mod i18n;
 mod image;
+mod memory;
 mod metadata;
 mod observability;
 mod platform;
