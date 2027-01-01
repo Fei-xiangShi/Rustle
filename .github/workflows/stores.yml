@@ -46,8 +46,17 @@ jobs:
         with:
           name: store-recipes
           path: recipes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-product-linux-x86_64
+          path: linux
       - name: Build Snap on disposable runner
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
+          (cd linux && sha256sum -c ../recipes/snap-deb.sha256)
+          dpkg-deb -x "linux/rustle_${VERSION}_amd64.deb" payload
+          sed -i 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/256x256/apps/life.fxs.rustle.png|' payload/usr/share/applications/life.fxs.rustle.desktop
           mv recipes/snap snap
           sudo snap install snapcraft --classic
           sudo snapcraft pack --destructive-mode

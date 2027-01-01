@@ -17,7 +17,6 @@ def render(bundle, output, repository, version):
     base = f'{homepage}/releases/download/v{version}'
     values = {
         'VERSION': version, 'HOME': homepage, 'BASE': base, 'REPOSITORY': repository,
-        'TOOLCHAIN': tomllib.loads(Path('rust-toolchain.toml').read_text())['toolchain']['channel'],
     }
     for key, name in {'ARM': 'rustle-macos-arm64.dmg', 'INTEL': 'rustle-macos-x86_64.dmg',
                       'EXE': 'rustle-windows-x86_64.exe', 'MSI': f'rustle-{version}-windows-x86_64.msi',
@@ -27,6 +26,8 @@ def render(bundle, output, repository, version):
             raise ValueError(f'Invalid release asset: {name}')
         values[key] = digest
     templates = Path(__file__).parent / 'templates'
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'snap-deb.sha256').write_text(f"{values['DEB']}  rustle_{version}_amd64.deb\n")
     for template in templates.rglob('*'):
         if template.is_file():
             destination = output / template.relative_to(templates)

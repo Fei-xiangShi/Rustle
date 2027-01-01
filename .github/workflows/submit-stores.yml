@@ -172,6 +172,9 @@ jobs:
             grep -q '^- Rustle release automation: ' rustle.changes
           fi
           cp ../obs/{rustle.spec,_service} .
+          if [[ $VERSION != 0.6.6 && -f rustle_0.6.6_amd64.deb ]]; then
+            obs remove rustle_0.6.6_amd64.deb
+          fi
           if ! grep -qxF -- "- Rustle release automation: $VERSION" rustle.changes 2>/dev/null; then
             {
               printf '%s\n' '-------------------------------------------------------------------'

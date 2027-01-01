@@ -64,6 +64,7 @@ class StorePackages(unittest.TestCase):
         self.assertEqual(service.findtext('.//param[@name="path"]'),
                          f'/{self.repository}/releases/download/v{self.version}/{self.assets[-1]}')
         digest = self.manifest['artifacts'][-1]['sha256']
+        self.assertEqual((self.root / 'snap-deb.sha256').read_text(), f'{digest}  {self.assets[-1]}\n')
         self.assertEqual(service.findtext('.//param[@name="checksum"]'), digest)
         self.assertIn(digest, (self.root / 'obs/rustle.spec').read_text())
         for name in ['package.nix', 'local-flatpak-only/life.fxs.rustle.yml', 'snap/snapcraft.yaml']:
