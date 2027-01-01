@@ -193,8 +193,8 @@ jobs:
 
       - name: Bundle shared libraries
         run: |
-          curl --fail --location --retry 3 -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          echo '36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1  linuxdeploy-x86_64.AppImage' | sha256sum -c -
+          curl --fail --location --retry 3 -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x linuxdeploy-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir --executable target/release/${{ env.APP_NAME }} --desktop-file packaging/linux/${{ env.APP_ID }}.desktop --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/${{ env.APP_ID }}.png --custom-apprun AppRun
 
