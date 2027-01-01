@@ -13,6 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+microfft = { version = "0.6.0", features = ["size-8192"] }
 parking_lot = "0.13.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rodio = { version = "0.23.0", features = ["symphonia-all"] }
@@ -21,7 +22,6 @@ rustle-decode.workspace = true
 rustle-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-spectrum-analyzer = "2.0.0"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tracing.workspace = true
 

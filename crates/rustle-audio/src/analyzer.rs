@@ -1,7 +1,7 @@
 //! Real-time audio spectrum analyzer
 //!
 //! Provides FFT-based frequency spectrum analysis with:
-//! - 4096-point FFT for high frequency resolution (~11.7Hz per bin at 48kHz)
+//! - 8192-point bass FFT below ~300 Hz and 4096-point FFT above it
 //! - Logarithmic frequency scale (20Hz - 20kHz)
 //! - dB scale with decay smoothing
 //! - RMS level metering
@@ -11,18 +11,17 @@
 //! The output callback only copies left/right samples into a fixed,
 //! preallocated ring of atomics: no locks, no allocation, no FFT. The FFT,
 //! windowing and smoothing run lazily on the reader (UI) side when a value is
-//! requested, at most once per new block of audio.
+//! requested, averaging at most 60 updates per second of continuous audio.
 
 use parking_lot::Mutex;
 use rodio::Source;
-use spectrum_analyzer::scaling::divide_by_N_sqrt;
-use spectrum_analyzer::windows::hann_window;
-use spectrum_analyzer::{FrequencyLimit, samples_fft_to_spectrum};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 /// FFT size - 4096 gives ~11.7Hz resolution at 48kHz
 pub const FFT_SIZE: usize = 4096;
+const BASS_SIZE: usize = FFT_SIZE * 2;
+const BASS_BARS: usize = 50;
 
 /// Number of spectrum bars for visualization
 pub const SPECTRUM_BARS: usize = 128;
@@ -35,7 +34,7 @@ const MAX_FREQ: f32 = 20000.0;
 
 /// Frames retained by the lock-free capture ring. Twice the FFT window so the
 /// writer can never lap the window the reader is copying.
-const RING_FRAMES: usize = FFT_SIZE * 2;
+const RING_FRAMES: usize = BASS_SIZE * 2;
 
 /// Audio frames that correspond to one smoothing step. The original analyzer
 /// smoothed once per 50%-overlap FFT hop; smoothing is normalized to this
@@ -44,6 +43,73 @@ const SMOOTHING_HOP_FRAMES: f32 = (FFT_SIZE / 2) as f32;
 
 /// Minimum post-reset frames before a spectrum is computed.
 const MIN_ANALYSIS_FRAMES: u64 = (FFT_SIZE / 4) as u64;
+
+const ANALYSIS_HZ: u64 = 60;
+
+static HANN: LazyLock<[f32; BASS_SIZE]> = LazyLock::new(|| {
+    std::array::from_fn(|index| {
+        let phase = std::f32::consts::TAU * index as f32 / BASS_SIZE as f32;
+        0.5 * (1.0 - phase.cos())
+    })
+});
+
+#[derive(Clone, Copy)]
+enum Band {
+    Peak { start: usize, end: usize },
+    Interpolate { upper: usize, weight: f32 },
+    Silent,
+}
+
+impl Band {
+    fn plan<const COUNT: usize>(sample_rate: u32, size: usize) -> [Self; COUNT] {
+        let spacing = sample_rate as f32 / size as f32;
+        let boundary = |freq: f32| ((freq / spacing).ceil() as usize).clamp(1, size / 2);
+        let first = boundary(MIN_FREQ);
+        let mut start = first;
+        let mut low = MIN_FREQ;
+        std::array::from_fn(|index| {
+            let fraction = (index + 1) as f32 / SPECTRUM_BARS as f32;
+            let high = MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(fraction);
+            let end = boundary(high);
+            let band = if start < end {
+                Self::Peak { start, end }
+            } else if start == size / 2 || start as f32 * spacing > MAX_FREQ {
+                Self::Silent
+            } else if start == first {
+                Self::Peak {
+                    start,
+                    end: start + 1,
+                }
+            } else {
+                let center = (low * high).sqrt();
+                let weight = center / spacing - (start - 1) as f32;
+                Self::Interpolate {
+                    upper: start,
+                    weight,
+                }
+            };
+            start = end;
+            low = high;
+            band
+        })
+    }
+
+    fn magnitude(self, bins: &[microfft::Complex32]) -> f32 {
+        let peak = match self {
+            Self::Peak { start, end } => bins[start..end]
+                .iter()
+                .map(|bin| bin.norm_sqr())
+                .fold(0.0, f32::max)
+                .sqrt(),
+            Self::Interpolate { upper, weight } => {
+                let lower = bins[upper - 1].norm_sqr().sqrt();
+                lower + weight * (bins[upper].norm_sqr().sqrt() - lower)
+            }
+            Self::Silent => 0.0,
+        };
+        peak / (FFT_SIZE as f32).sqrt()
+    }
+}
 
 /// Audio analysis data shared between audio thread and UI
 #[derive(Clone)]
@@ -115,11 +181,17 @@ struct AnalysisReader {
     spectrum_db: [f32; SPECTRUM_BARS],
     /// Capture position consumed by the last computation.
     analyzed_frames: u64,
+    analysis_phase: u64,
     /// Frames written before the last observed reset are ignored.
     floor_frames: u64,
     reset_generation: u32,
     left_scratch: Vec<f32>,
     right_scratch: Vec<f32>,
+    fft: Box<[f32; FFT_SIZE]>,
+    bass_fft: Box<[f32; BASS_SIZE]>,
+    bass_bands: [Band; BASS_BARS],
+    bands: [Band; SPECTRUM_BARS],
+    planned_rate: u32,
 }
 
 impl AnalysisReader {
@@ -129,14 +201,21 @@ impl AnalysisReader {
             right_rms: 0.0,
             spectrum_db: [-60.0; SPECTRUM_BARS],
             analyzed_frames: 0,
+            analysis_phase: 0,
             floor_frames: 0,
             reset_generation: 0,
-            left_scratch: Vec::with_capacity(FFT_SIZE),
-            right_scratch: Vec::with_capacity(FFT_SIZE),
+            left_scratch: Vec::with_capacity(BASS_SIZE),
+            right_scratch: Vec::with_capacity(BASS_SIZE),
+            fft: Box::new([0.0; FFT_SIZE]),
+            bass_fft: Box::new([0.0; BASS_SIZE]),
+            bass_bands: [Band::Silent; BASS_BARS],
+            bands: [Band::Silent; SPECTRUM_BARS],
+            planned_rate: 0,
         }
     }
 
     fn clear(&mut self) {
+        self.analysis_phase = 0;
         self.left_rms = 0.0;
         self.right_rms = 0.0;
         self.spectrum_db.fill(-60.0);
@@ -232,9 +311,18 @@ impl AudioAnalysisData {
             return project(&reader);
         }
         let available = end.saturating_sub(reader.floor_frames);
-        if end > reader.analyzed_frames && available >= MIN_ANALYSIS_FRAMES {
-            let advanced = end - reader.analyzed_frames;
-            let window = (available.min(FFT_SIZE as u64)) as usize;
+        let advanced = end.saturating_sub(reader.analyzed_frames);
+        let rate = self.sample_rate();
+        let first = reader.analyzed_frames == reader.floor_frames || reader.planned_rate != rate;
+        let phase = reader.analysis_phase + advanced * ANALYSIS_HZ;
+        if available >= MIN_ANALYSIS_FRAMES && advanced > 0 && (first || phase >= u64::from(rate)) {
+            reader.analysis_phase = if first { 0 } else { phase % u64::from(rate) };
+            if reader.planned_rate != rate {
+                reader.bands = Band::plan(rate, FFT_SIZE);
+                reader.bass_bands = Band::plan(rate, BASS_SIZE);
+                reader.planned_rate = rate;
+            }
+            let window = (available.min(BASS_SIZE as u64)) as usize;
             self.analyze(&mut reader, end, window, advanced);
         }
         project(&reader)
@@ -258,71 +346,47 @@ impl AudioAnalysisData {
         reader.left_rms = reader.left_rms * rms_keep + rms(&left) * (1.0 - rms_keep);
         reader.right_rms = reader.right_rms * rms_keep + rms(&right) * (1.0 - rms_keep);
 
-        let mut mono: Vec<f32> = left
-            .iter()
-            .zip(&right)
-            .map(|(left, right)| (left + right) * 0.5)
-            .collect();
-        // The FFT needs a power-of-two input; zero-pad a short post-reset
-        // window at the front so the newest audio stays aligned.
-        if mono.len() < FFT_SIZE {
-            let mut padded = vec![0.0; FFT_SIZE - mono.len()];
-            padded.extend_from_slice(&mono);
-            mono = padded;
+        let start = window.saturating_sub(FFT_SIZE);
+        let offset = FFT_SIZE.saturating_sub(window);
+        reader.fft[..offset].fill(0.0);
+        let hann = &*HANN;
+        for (index, (&left, &right)) in left[start..].iter().zip(&right[start..]).enumerate() {
+            reader.fft[offset + index] =
+                (left + right) * 0.5 * hann[(offset + index) * (BASS_SIZE / FFT_SIZE)];
         }
-        let windowed = hann_window(&mono);
-        let sample_rate = self.sample_rate();
+        let bins = microfft::real::rfft_4096(&mut reader.fft);
+        let bass_mix = window.saturating_sub(BASS_SIZE / 2) as f32 / (BASS_SIZE / 2) as f32;
+        let bass = (bass_mix > 0.0).then(|| {
+            let offset = BASS_SIZE - window;
+            reader.bass_fft[..offset].fill(0.0);
+            for (index, (&left, &right)) in left.iter().zip(&right).enumerate() {
+                reader.bass_fft[offset + index] = (left + right) * 0.5 * hann[offset + index];
+            }
+            microfft::real::rfft_8192(&mut reader.bass_fft)
+        });
         let decay = self.decay().powf(steps);
         let attack_keep = 0.3_f32.powf(steps.min(1.0));
-        let upper_frequency = MAX_FREQ.min(sample_rate as f32 / 2.0 - 1.0);
-        if upper_frequency >= MIN_FREQ
-            && let Ok(spectrum) = samples_fft_to_spectrum(
-                &windowed,
-                sample_rate,
-                FrequencyLimit::range(MIN_FREQ, upper_frequency),
-                Some(&divide_by_N_sqrt),
-            )
-        {
-            let freq_data = spectrum.data();
-            let mut freq_idx = 0;
-            for (bar_idx, bar) in reader.spectrum_db.iter_mut().enumerate() {
-                let t0 = bar_idx as f32 / SPECTRUM_BARS as f32;
-                let t1 = (bar_idx + 1) as f32 / SPECTRUM_BARS as f32;
-                let freq_low = MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(t0);
-                let freq_high = MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(t1);
-
-                let mut max_mag: f32 = 0.0;
-                while freq_idx < freq_data.len() && freq_data[freq_idx].0.val() < freq_low {
-                    freq_idx += 1;
-                }
-                let mut scan_idx = freq_idx;
-                while scan_idx < freq_data.len() {
-                    let (freq, mag) = &freq_data[scan_idx];
-                    let f = freq.val();
-                    if f >= freq_high {
-                        break;
-                    }
-                    if f >= freq_low {
-                        max_mag = max_mag.max(mag.val());
-                    }
-                    scan_idx += 1;
-                }
-                freq_idx = scan_idx;
-
-                let db = if max_mag > 0.0 {
-                    (20.0 * max_mag.log10()).clamp(-60.0, 12.0)
+        for (index, bar) in reader.spectrum_db.iter_mut().enumerate() {
+            let magnitude = if let Some(bass) = bass.as_deref()
+                && index < BASS_BARS
+            {
+                let long =
+                    reader.bass_bands[index].magnitude(bass) * (FFT_SIZE as f32 / BASS_SIZE as f32);
+                if bass_mix < 1.0 {
+                    long * bass_mix + reader.bands[index].magnitude(bins) * (1.0 - bass_mix)
                 } else {
-                    -60.0
-                };
-                let current = *bar;
-                *bar = if db > current {
-                    // Attack: fast rise
-                    current * attack_keep + db * (1.0 - attack_keep)
-                } else {
-                    // Decay: smooth fall
-                    current * decay + db * (1.0 - decay)
-                };
-            }
+                    long
+                }
+            } else {
+                reader.bands[index].magnitude(bins)
+            };
+            let db = if magnitude > 0.0 {
+                (20.0 * magnitude.log10()).clamp(-60.0, 12.0)
+            } else {
+                -60.0
+            };
+            let keep = if db > *bar { attack_keep } else { decay };
+            *bar = *bar * keep + db * (1.0 - keep);
         }
 
         reader.left_scratch = left;
@@ -518,6 +582,105 @@ mod tests {
             peak.abs_diff(expected) <= 2,
             "peak bar {peak}, expected ~{expected}"
         );
+    }
+
+    #[test]
+    fn snapshots_reuse_analysis_until_the_next_audio_hop() {
+        let analysis = AudioAnalysisData::new();
+        analysis.set_enabled(true);
+        let feed = |frames| {
+            for _ in 0..frames {
+                analysis.capture.push_frame(0.5, 0.5);
+            }
+            analysis.visualization_snapshot()
+        };
+        let first = feed(MIN_ANALYSIS_FRAMES);
+        assert!(first.0[0] > 0.0);
+        assert_eq!(feed(799), first);
+        assert!(feed(1).0[0] > first.0[0]);
+        analysis.reset();
+        assert_eq!(feed(MIN_ANALYSIS_FRAMES - 1).0, [0.0; 2]);
+        assert_eq!(feed(1), first);
+    }
+
+    #[test]
+    fn analysis_keeps_sixty_updates_across_display_refresh_rates() {
+        for refresh in [60, 90, 120, 144] {
+            let analysis = AudioAnalysisData::new();
+            analysis.set_enabled(true);
+            for _ in 0..MIN_ANALYSIS_FRAMES {
+                analysis.capture.push_frame(0.0, 0.0);
+            }
+            let position = || analysis.refreshed(|reader| reader.analyzed_frames);
+            let mut previous = position();
+            let mut updates = 0;
+            for tick in 1..=refresh {
+                for _ in (tick - 1) * 48_000 / refresh..tick * 48_000 / refresh {
+                    analysis.capture.push_frame(0.0, 0.0);
+                }
+                let current = position();
+                if current != previous {
+                    updates += 1;
+                    previous = current;
+                }
+            }
+            assert_eq!(updates, 60, "display refresh: {refresh} Hz");
+        }
+    }
+
+    #[test]
+    fn reset_rebuilds_frequency_mapping_for_a_new_sample_rate() {
+        let analysis = AudioAnalysisData::new();
+        analysis.set_enabled(true);
+        let peak = |sample_rate| {
+            analysis.reset();
+            let mut source = sine(FFT_SIZE as u64);
+            source.sample_rate = sample_rate;
+            AnalyzingSource::new(source, analysis.clone()).for_each(drop);
+            analysis
+                .spectrum_db()
+                .into_iter()
+                .enumerate()
+                .max_by(|left, right| left.1.total_cmp(&right.1))
+                .expect("spectrum bars")
+                .0
+        };
+        assert!(peak(48_000).abs_diff(peak(96_000)) <= 1);
+    }
+
+    #[test]
+    fn bass_separates_nearby_tones_without_filling_the_valley() {
+        let analysis = AudioAnalysisData::new();
+        analysis.set_enabled(true);
+        for frame in 0..BASS_SIZE {
+            let phase = std::f32::consts::TAU * frame as f32 / BASS_SIZE as f32;
+            let sample = 0.1 * ((10.0 * phase).sin() + (14.0 * phase).sin());
+            analysis.capture.push_frame(sample, sample);
+        }
+        let spectrum = analysis.spectrum_db();
+        let level = |bin: f32| {
+            let frequency = bin * 48_000.0 / BASS_SIZE as f32;
+            let fraction = (frequency / MIN_FREQ).ln() / (MAX_FREQ / MIN_FREQ).ln();
+            spectrum[(fraction * SPECTRUM_BARS as f32) as usize]
+        };
+        assert!(level(12.0) + 20.0 < level(10.0).min(level(14.0)));
+    }
+
+    #[test]
+    fn broadband_impulse_has_no_gaps_in_bass_bars() {
+        for sample_rate in [44_100, 48_000, 96_000] {
+            let analysis = AudioAnalysisData::new();
+            analysis.set_enabled(true);
+            analysis.sample_rate.store(sample_rate, Ordering::Release);
+            for frame in 0..FFT_SIZE {
+                let sample = if frame == FFT_SIZE / 2 { 1.0 } else { 0.0 };
+                analysis.capture.push_frame(sample, sample);
+            }
+            let spectrum = analysis.spectrum_db();
+            let bass = &spectrum[..SPECTRUM_BARS.div_ceil(3)];
+            assert!(bass[0] > -60.0);
+            assert!(bass.iter().all(|db| (db - bass[0]).abs() < 0.01));
+        }
     }
 
     #[test]
