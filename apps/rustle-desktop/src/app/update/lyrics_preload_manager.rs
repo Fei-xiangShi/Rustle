@@ -33,13 +33,19 @@ pub struct LyricsPreloadManager {
 }
 
 impl LyricsPreloadManager {
+    pub fn prune_completed(&mut self, keep: &[i64]) {
+        if self.entries.len() >= crate::memory::LYRICS_HISTORY {
+            self.entries.retain(|id, entry| {
+                keep.contains(id) || entry.status == LyricsPreloadStatus::Fetching
+            });
+        }
+    }
+
     fn has_any_cache(ncm_id: u64) -> bool {
         crate::features::lyrics::has_cached_lyrics(ncm_id)
     }
 
     pub fn should_schedule_warmup(&self, song_id: i64) -> bool {
-        // Validate version and full content in the background fetch, once per
-        // session. UI scheduling must never deserialize the cache to probe it.
         !self.entries.contains_key(&song_id)
     }
 
@@ -128,6 +134,22 @@ impl LyricsPreloadManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pruning_keeps_active_fetches_and_current_window() {
+        let mut manager = LyricsPreloadManager::default();
+        manager.begin_warmup(-1, 1);
+        for id in 2..=crate::memory::LYRICS_HISTORY as i64 {
+            manager.mark_ready(-id, id as u64);
+        }
+        manager.prune_completed(&[-2]);
+        assert_eq!(manager.entries.len(), 2);
+        assert_eq!(
+            manager.register_display_fetch(-1, 1),
+            DisplayFetchAction::AwaitExisting
+        );
+        assert!(!manager.should_schedule_warmup(-2));
+    }
 
     #[test]
     fn warmup_is_scheduled_once_and_display_joins_the_pending_fetch() {

@@ -1353,6 +1353,9 @@ impl App {
         .flatten()
         .collect();
         self.playback.lyrics_render_manager.retain(&keep_ids);
+        self.playback
+            .lyrics_preload_manager
+            .prune_completed(&keep_ids);
         change
     }
 
@@ -1398,7 +1401,7 @@ impl App {
             .as_ref()
             .and_then(crate::audio::SharedBuffer::finalized_cache_path)
             .unwrap_or_else(|| PathBuf::from(&current_song.file_path));
-        candidates.push((current_song.clone(), current_path));
+        candidates.push((current_song.id, current_path));
         let window = self.playback.preload_coordinator.window();
         for (index, direction) in [
             (window.next_index, PreloadDirection::Next),
@@ -1416,27 +1419,36 @@ impl App {
                     .and_then(|slot| slot.buffer.as_ref())
                     .and_then(crate::audio::SharedBuffer::finalized_cache_path)
                     .unwrap_or_else(|| PathBuf::from(&song.file_path));
-                candidates.push((song.clone(), path));
+                candidates.push((song.id, path));
             }
         }
         let config = self.automix_config();
-        for (song, path) in candidates {
+        for (song_id, path) in candidates {
             if !path.is_file() {
                 continue;
             }
-            let content_id = crate::audio::automix::content_identity(&path, &song.id.to_string());
+            let content_id = crate::audio::automix::content_identity(&path, &song_id.to_string());
             let cache = crate::audio::automix::AnalysisCache::new(
                 crate::utils::automix_cache_dir(),
                 512,
                 crate::cache::cache_publisher(),
             );
             let cancellation = context.cancellation.clone();
-            tokio::task::spawn_blocking(move || {
+            tokio::spawn(async move {
                 if cancellation.is_cancelled() {
                     return;
                 }
-                let _ = cache.analyze_file_if_missing(&path, &content_id, config, || {
-                    cancellation.is_cancelled()
+                let Ok(permit) = crate::memory::AUTOMIX_JOBS.acquire().await else {
+                    return;
+                };
+                if cancellation.is_cancelled() {
+                    return;
+                }
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let _ = cache.analyze_file_if_missing(&path, &content_id, config, || {
+                        cancellation.is_cancelled()
+                    });
                 });
             });
         }
