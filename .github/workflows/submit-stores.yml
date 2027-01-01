@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful stable Release run ID (omit only for configure-copr)
-        required: false
+        description: Successful latest stable Release run ID to retry
+        required: true
         type: string
       store:
-        description: Submit one store artifact
+        description: Retry one store submission
         required: true
         type: choice
-        options: [snap, copr, obs, chocolatey, configure-copr]
+        options: [snap, copr, obs, chocolatey]
 
 permissions:
   contents: read
@@ -23,10 +23,10 @@ permissions:
 jobs:
   verify:
     if: >-
-      github.ref == 'refs/heads/main' && inputs.store != 'configure-copr' &&
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
-      (vars.AUTO_SNAP == 'true' || vars.AUTO_COPR == 'true' || vars.AUTO_OBS == 'true' || vars.AUTO_CHOCOLATEY == 'true')))
+      startsWith(github.event.workflow_run.head_branch, 'v') && !contains(github.event.workflow_run.head_branch, '-')))
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -44,7 +44,7 @@ jobs:
 
   snap:
     needs: verify
-    if: inputs.store == 'snap' || (github.event_name == 'workflow_run' && vars.AUTO_SNAP == 'true')
+    if: github.event_name == 'workflow_run' || inputs.store == 'snap'
     runs-on: ubuntu-24.04
     environment: store-snap
     concurrency: submit-rustle-snap
@@ -107,31 +107,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  configure-copr:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.store == 'configure-copr'
-    runs-on: ubuntu-24.04
-    environment: store-copr
-    concurrency: submit-rustle-copr
-    timeout-minutes: 10
-    steps:
-      - run: pipx install copr-cli==2.9
-      - name: Configure SCM without submitting a build
-        env:
-          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
-          PROJECT: ${{ vars.COPR_PROJECT }}
-        run: |
-          set -euo pipefail
-          [[ $PROJECT == fei-xiangshi/Rustle && $GITHUB_REPOSITORY == Fei-xiangShi/Rustle ]]
-          config=$(mktemp)
-          trap 'rm -f "$config"' EXIT
-          printf '%s\n' "${COPR_CONFIG:?Missing COPR config}" > "$config"
-          unset COPR_CONFIG
-          copr-cli --config "$config" edit-package-scm "$PROJECT" --name rustle \
-            --clone-url "https://github.com/$GITHUB_REPOSITORY.git" --method make_srpm --webhook-rebuild on
-
   copr:
     needs: verify
-    if: inputs.store == 'copr' || (github.event_name == 'workflow_run' && vars.AUTO_COPR == 'true')
+    if: github.event_name == 'workflow_run' || inputs.store == 'copr'
     runs-on: ubuntu-24.04
     environment: store-copr
     concurrency: submit-rustle-copr
@@ -156,7 +134,7 @@ jobs:
 
   obs:
     needs: verify
-    if: inputs.store == 'obs' || (github.event_name == 'workflow_run' && vars.AUTO_OBS == 'true')
+    if: github.event_name == 'workflow_run' || inputs.store == 'obs'
     runs-on: ubuntu-24.04
     environment: store-obs
     concurrency: submit-rustle-obs
@@ -210,7 +188,7 @@ jobs:
 
   test-chocolatey:
     needs: verify
-    if: inputs.store == 'chocolatey' || (github.event_name == 'workflow_run' && vars.AUTO_CHOCOLATEY == 'true')
+    if: github.event_name == 'workflow_run' || inputs.store == 'chocolatey'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
