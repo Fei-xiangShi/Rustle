@@ -50,7 +50,7 @@ jobs:
     concurrency: submit-rustle-snap
     timeout-minutes: 30
     steps:
-      - name: Check previous successful uploads for this release
+      - name: Check Stable and previous successful releases
         id: receipt
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +58,15 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
-          name="snap-uploaded-$VERSION-$COMMIT"
+          stable=$(curl -fsS --retry 3 --max-time 30 -H 'Snap-Device-Series: 16' https://api.snapcraft.io/v2/snaps/info/rustle |
+            jq -er '[."channel-map"[] | select(.channel.name == "stable" and .channel.architecture == "amd64") | .version] | if length == 1 then .[0] else error("Expected one amd64 Stable revision") end')
+          [[ $stable =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if dpkg --compare-versions "$stable" ge "$VERSION"; then
+            echo 'uploaded=true' >> "$GITHUB_OUTPUT"
+            echo "Stable already has $stable; skipping $VERSION."
+            exit 0
+          fi
+          name="snap-stable-$VERSION-$COMMIT"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" \
             --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' > "$RUNNER_TEMP/receipts"
           while read -r previous; do
@@ -78,7 +86,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - run: sudo snap install snapcraft --classic
         if: steps.receipt.outputs.uploaded != 'true'
-      - name: Upload for review without releasing a channel
+      - name: Upload and release to Stable after store review
         if: steps.receipt.outputs.uploaded != 'true'
         working-directory: ${{ runner.temp }}/candidate
         env:
@@ -89,12 +97,12 @@ jobs:
           : "${SNAPCRAFT_STORE_CREDENTIALS:?Missing Snap credentials}"
           mapfile -t files < <(find . -type f -name "rustle_${VERSION}_amd64.snap")
           [[ ${#files[@]} == 1 ]]
-          snapcraft upload "${files[0]}"
+          snapcraft upload --release=stable "${files[0]}"
           sha256sum "${files[0]}" > "$RUNNER_TEMP/snap-upload.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: steps.receipt.outputs.uploaded != 'true'
         with:
-          name: snap-uploaded-${{ needs.verify.outputs.version }}-${{ needs.verify.outputs.commit }}
+          name: snap-stable-${{ needs.verify.outputs.version }}-${{ needs.verify.outputs.commit }}
           path: ${{ runner.temp }}/snap-upload.sha256
           if-no-files-found: error
           retention-days: 14
