@@ -160,23 +160,26 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ needs.verify.outputs.run_id }}
           path: ${{ runner.temp }}/candidate
-      - run: sudo apt-get update && sudo apt-get install -y osc
+      - run: pipx install osc==1.19.1
       - name: Update the existing home project package
         working-directory: ${{ runner.temp }}/candidate
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           OBS_USERNAME: ${{ secrets.OBS_USERNAME }}
-          OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}
+          SSH_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           [[ $OBS_USERNAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]
           test -s obs/_service && test -s obs/rustle.spec
-          config=$(mktemp)
-          trap 'rm -f "$config"' EXIT
-          printf '[general]\napiurl = https://api.opensuse.org\n[https://api.opensuse.org]\nuser = %s\npass = %s\n' \
-            "$OBS_USERNAME" "${OBS_PASSWORD:?Missing OBS password}" > "$config"
-          unset OBS_PASSWORD
-          osc -c "$config" checkout -o checkout "home:$OBS_USERNAME" rustle
+          umask 077
+          auth=$(mktemp -d)
+          trap 'rm -rf "$auth"' EXIT
+          printf '%s\n' "${SSH_KEY:?Missing AUR SSH key}" > "$auth/key"
+          unset SSH_KEY SSH_AUTH_SOCK
+          printf '[general]\napiurl = https://api.opensuse.org\nuse_keyring = 0\n[https://api.opensuse.org]\nuser = %s\npass =\nsshkey = %s/key\n' \
+            "$OBS_USERNAME" "$auth" > "$auth/oscrc"
+          obs() { HOME="$auth" osc --config "$auth/oscrc" "$@"; }
+          obs checkout -o checkout "home:$OBS_USERNAME" rustle
           cd checkout
           [[ ! -e _link && ! -L _service && ! -L rustle.spec && ! -L rustle.changes ]]
           if [[ -e _service || -e rustle.spec ]]; then
@@ -191,10 +194,10 @@ jobs:
             } > ../new.changes
             mv ../new.changes rustle.changes
           fi
-          osc -c "$config" addremove
-          osc -c "$config" status > ../changes
+          obs addremove
+          obs status > ../changes
           if [[ -s ../changes ]]; then
-            osc -c "$config" commit --noservice -m "Update Rustle to $VERSION"
+            obs commit --noservice -m "Update Rustle to $VERSION"
           fi
 
   test-chocolatey:
