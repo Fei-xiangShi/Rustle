@@ -389,54 +389,64 @@ struct TimelineFeatures {
     cut_out: Duration,
 }
 
-fn mix_to_mono(samples: &[f32], channels: u16) -> Vec<f32> {
-    let channel_count = channels.max(1) as usize;
-    samples
-        .chunks(channel_count)
-        .map(|frame| frame.iter().copied().sum::<f32>() / frame.len().max(1) as f32)
-        .collect()
+#[derive(Default)]
+struct ProfileFrame {
+    power: f32,
+    voice_power: f32,
+    crossings: usize,
+    count: usize,
+}
+
+#[derive(Default)]
+struct Profile {
+    frames: Vec<ProfileFrame>,
+    low_300: f32,
+    low_3400: f32,
+    previous: f32,
+}
+
+impl Profile {
+    fn push(&mut self, sample: f32, frame_size: usize, low_alpha: f32, high_alpha: f32) {
+        if self
+            .frames
+            .last()
+            .is_none_or(|frame| frame.count == frame_size)
+        {
+            self.frames.push(ProfileFrame::default());
+            self.previous = sample;
+        }
+        self.low_300 += low_alpha * (sample - self.low_300);
+        self.low_3400 += high_alpha * (sample - self.low_3400);
+        let voice_band = self.low_3400 - self.low_300;
+        let frame = self.frames.last_mut().unwrap();
+        frame.power += sample * sample;
+        frame.voice_power += voice_band * voice_band;
+        frame.crossings += usize::from((self.previous >= 0.0) != (sample >= 0.0));
+        frame.count += 1;
+        self.previous = sample;
+    }
 }
 
 fn timeline_features(
-    mono: &[f32],
-    sample_rate: u32,
+    profile: Profile,
     track_energy: f32,
     offset: Duration,
     duration: Duration,
 ) -> TimelineFeatures {
-    if mono.is_empty() || sample_rate == 0 {
+    if profile.frames.is_empty() {
         return TimelineFeatures {
             cut_out: duration,
             ..TimelineFeatures::default()
         };
     }
 
-    let frame_samples = ((u64::from(sample_rate) * PROFILE_FRAME_MS) / 1_000).max(1) as usize;
     let audible_threshold = (track_energy * 0.12).max(0.002);
-    let low_alpha = 1.0 - (-std::f32::consts::TAU * 300.0 / sample_rate as f32).exp();
-    let high_alpha = 1.0 - (-std::f32::consts::TAU * 3_400.0 / sample_rate as f32).exp();
-    let mut low_300 = 0.0f32;
-    let mut low_3400 = 0.0f32;
     let mut audible_frames = Vec::new();
     let mut vocal_candidates = Vec::new();
     let mut energy_profile = Vec::new();
 
-    for (index, frame) in mono.chunks(frame_samples).enumerate() {
-        let mut total_power = 0.0f32;
-        let mut voice_power = 0.0f32;
-        let mut crossings = 0usize;
-        let mut previous = frame.first().copied().unwrap_or(0.0);
-        for &sample in frame {
-            low_300 += low_alpha * (sample - low_300);
-            low_3400 += high_alpha * (sample - low_3400);
-            let voice_band = low_3400 - low_300;
-            total_power += sample * sample;
-            voice_power += voice_band * voice_band;
-            crossings += usize::from((previous >= 0.0) != (sample >= 0.0));
-            previous = sample;
-        }
-        let mean_square = total_power / frame.len().max(1) as f32;
-        let rms = mean_square.sqrt();
+    for (index, frame) in profile.frames.into_iter().enumerate() {
+        let rms = (frame.power / frame.count as f32).sqrt();
         let start = offset.saturating_add(Duration::from_millis(index as u64 * PROFILE_FRAME_MS));
         let end = start
             .saturating_add(Duration::from_millis(PROFILE_FRAME_MS))
@@ -449,8 +459,8 @@ fn timeline_features(
             audible_frames.push((start, end));
         }
 
-        let voice_ratio = voice_power / total_power.max(1.0e-12);
-        let crossing_rate = crossings as f32 / frame.len().max(1) as f32;
+        let voice_ratio = frame.voice_power / frame.power.max(1.0e-12);
+        let crossing_rate = frame.crossings as f32 / frame.count as f32;
         let band_score = ((voice_ratio - 0.08) / 0.55).clamp(0.0, 1.0);
         let crossing_score = (1.0 - (crossing_rate - 0.08).abs() / 0.12).clamp(0.0, 1.0);
         let loudness_score = (rms / track_energy.max(0.01)).clamp(0.0, 1.0);
@@ -553,6 +563,80 @@ fn transition_confidence(
         .clamp(0.0, 1.0)
 }
 
+const KEY_STRIDE: usize = 4;
+
+#[derive(Default)]
+struct AnalysisWindow {
+    frames: usize,
+    power: f32,
+    beat_power: f32,
+    beat_samples: usize,
+    frame_energy: Vec<f32>,
+    key_samples: Vec<f32>,
+    profile: Profile,
+}
+
+impl AnalysisWindow {
+    fn collect(
+        &mut self,
+        source: &mut impl Iterator<Item = f32>,
+        limit: usize,
+        sample_rate: u32,
+        channels: u16,
+        is_cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let channels = usize::from(channels.max(1));
+        let beat_size = (sample_rate as usize / 50).max(1);
+        let profile_size = ((u64::from(sample_rate) * PROFILE_FRAME_MS) / 1_000).max(1) as usize;
+        let low_alpha = 1.0 - (-std::f32::consts::TAU * 300.0 / sample_rate as f32).exp();
+        let high_alpha = 1.0 - (-std::f32::consts::TAU * 3_400.0 / sample_rate as f32).exp();
+        let mut source = source.take(limit);
+        let mut consumed = 0;
+        while let Some(first) = source.next() {
+            if consumed >= 4096 || consumed == 0 {
+                if is_cancelled() {
+                    return Err("Automix analysis cancelled".to_string());
+                }
+                consumed = 0;
+            }
+            let mut sum = first;
+            let mut count = 1;
+            for sample in source.by_ref().take(channels - 1) {
+                sum += sample;
+                count += 1;
+            }
+            consumed += count;
+            let mono = sum / count as f32;
+            if self.frames < (sample_rate as usize).saturating_mul(10)
+                && self.frames.is_multiple_of(KEY_STRIDE)
+            {
+                self.key_samples.push(mono);
+            }
+            self.frames += 1;
+            self.power += mono * mono;
+            self.beat_power += mono * mono;
+            self.beat_samples += 1;
+            if self.beat_samples == beat_size {
+                self.finish_beat();
+            }
+            self.profile.push(mono, profile_size, low_alpha, high_alpha);
+        }
+        if is_cancelled() {
+            return Err("Automix analysis cancelled".to_string());
+        }
+        Ok(())
+    }
+
+    fn finish_beat(&mut self) {
+        if self.beat_samples != 0 {
+            self.frame_energy
+                .push((self.beat_power / self.beat_samples as f32).sqrt());
+            self.beat_power = 0.0;
+            self.beat_samples = 0;
+        }
+    }
+}
+
 /// Analyze a bounded in-memory sample window without touching the playback Sink.
 pub fn analyze_samples(
     content_id: impl Into<String>,
@@ -562,33 +646,65 @@ pub fn analyze_samples(
     duration: Duration,
     config: AnalysisConfig,
 ) -> TrackAnalysis {
-    let max_samples = usize::try_from(config.max_seconds)
-        .unwrap_or(usize::MAX)
+    let limit = (config.max_seconds as usize)
         .saturating_mul(sample_rate as usize)
         .saturating_mul(channels.max(1) as usize);
-    let window = &samples[..samples.len().min(max_samples)];
-    let mono = mix_to_mono(window, channels);
-    let mean_square = if mono.is_empty() {
-        0.0
-    } else {
-        mono.iter().map(|sample| sample * sample).sum::<f32>() / mono.len() as f32
-    };
+    let mut window = AnalysisWindow::default();
+    window
+        .collect(
+            &mut samples.iter().copied(),
+            limit,
+            sample_rate,
+            channels,
+            &|| false,
+        )
+        .expect("in-memory analysis cannot be cancelled");
+    finish_analysis(
+        content_id.into(),
+        window,
+        None,
+        sample_rate,
+        duration,
+        config,
+    )
+}
+
+fn finish_analysis(
+    content_id: String,
+    mut window: AnalysisWindow,
+    head: Option<(Profile, usize)>,
+    sample_rate: u32,
+    duration: Duration,
+    config: AnalysisConfig,
+) -> TrackAnalysis {
+    window.finish_beat();
+    let mean_square = window.power / window.frames.max(1) as f32;
     let energy = mean_square.sqrt().clamp(0.0, 1.0);
-    let frame_samples = (sample_rate as usize / 50).max(1);
-    let frame_energy: Vec<f32> = mono
-        .chunks(frame_samples)
-        .map(|frame| {
-            (frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len().max(1) as f32)
-                .sqrt()
-        })
-        .collect();
+    let frame_energy = window.frame_energy;
     let onset: Vec<f32> = frame_energy
         .windows(2)
         .map(|pair| (pair[1] - pair[0]).max(0.0))
         .collect();
     let (bpm, bpm_confidence, first_beat) = estimate_tempo(&onset);
     let beat_period = bpm.map(|value| Duration::from_secs_f32(60.0 / value));
-    let timeline = timeline_features(&mono, sample_rate, energy, Duration::ZERO, duration);
+    let timeline = if let Some((head, head_frames)) = head {
+        let mut timeline = timeline_features(head, energy, Duration::ZERO, duration);
+        if window.frames > head_frames {
+            let tail_duration =
+                Duration::from_secs_f64((window.frames - head_frames) as f64 / sample_rate as f64);
+            let offset = duration.saturating_sub(tail_duration);
+            let tail = timeline_features(window.profile, energy, offset, duration);
+            timeline.cut_out = tail.cut_out;
+            timeline.vocals_confidence = timeline.vocals_confidence.max(tail.vocals_confidence);
+            timeline.energy_profile.extend(tail.energy_profile);
+            timeline.vocal_regions.extend(tail.vocal_regions);
+            timeline.energy_profile.sort_by_key(|point| point.at);
+            timeline.vocal_regions.sort_by_key(|region| region.start);
+        }
+        timeline
+    } else {
+        timeline_features(window.profile, energy, Duration::ZERO, duration)
+    };
     let vocal_out = timeline.vocal_regions.last().map(|region| region.end);
     let fade_out_start = timeline.cut_out.saturating_sub(Duration::from_secs(4));
     let exit = fade_out_start
@@ -607,7 +723,7 @@ pub fn analyze_samples(
     TrackAnalysis {
         schema_version: config.schema_version,
         analyzer_version: ANALYZER_VERSION.to_string(),
-        content_id: content_id.into(),
+        content_id,
         duration,
         bpm,
         bpm_confidence,
@@ -625,7 +741,7 @@ pub fn analyze_samples(
         vocal_regions,
         vocal_out,
         outro_energy_db,
-        key: estimate_key(&mono, sample_rate, energy),
+        key: estimate_key(&window.key_samples, sample_rate, energy),
         cut_start,
         cut_out,
         fade_out_start,
@@ -678,16 +794,14 @@ fn estimate_key(samples: &[f32], sample_rate: u32, energy: f32) -> Option<String
     const NAMES: [&str; 12] = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];
-    let limit = samples.len().min(sample_rate as usize * 10);
-    let stride = 4usize;
     let mut best = (0usize, 0.0f64);
     for pitch in 0..12 {
         let frequency = 130.812_782_65_f64 * 2.0_f64.powf(pitch as f64 / 12.0);
         let omega = std::f64::consts::TAU * frequency / sample_rate as f64;
         let mut re = 0.0f64;
         let mut im = 0.0f64;
-        for (index, sample) in samples[..limit].iter().step_by(stride).enumerate() {
-            let phase = omega * (index * stride) as f64;
+        for (index, sample) in samples.iter().enumerate() {
+            let phase = omega * (index * KEY_STRIDE) as f64;
             re += f64::from(*sample) * phase.cos();
             im -= f64::from(*sample) * phase.sin();
         }
@@ -697,24 +811,6 @@ fn estimate_key(samples: &[f32], sample_rate: u32, energy: f32) -> Option<String
         }
     }
     (best.1 > 0.0).then(|| NAMES[best.0].to_string())
-}
-
-fn collect_samples<I, F>(source: &mut I, limit: usize, is_cancelled: &F) -> Result<Vec<f32>, String>
-where
-    I: Iterator<Item = f32>,
-    F: Fn() -> bool,
-{
-    let mut samples = Vec::with_capacity(limit.min(1_048_576));
-    for (index, sample) in source.take(limit).enumerate() {
-        if index % 4_096 == 0 && is_cancelled() {
-            return Err("Automix analysis cancelled".to_string());
-        }
-        samples.push(sample);
-    }
-    if is_cancelled() {
-        return Err("Automix analysis cancelled".to_string());
-    }
-    Ok(samples)
 }
 
 fn analyze_file_cancellable<F>(
@@ -734,104 +830,43 @@ where
     let duration = decoder.total_duration().unwrap_or(Duration::ZERO);
     let sample_rate = decoder.sample_rate().get();
     let channels = decoder.channels().get();
-    let max_samples = usize::try_from(config.max_seconds)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(sample_rate as usize)
-        .saturating_mul(channels.max(1) as usize);
-    let split_samples = max_samples / 2;
-    let mut head = collect_samples(&mut decoder, split_samples.max(1), is_cancelled)?;
-    let mut tail = Vec::new();
-    let analyzed_head_duration = Duration::from_secs_f64(
-        head.len() as f64 / sample_rate.max(1) as f64 / channels.max(1) as f64,
-    );
-    if duration > analyzed_head_duration.saturating_mul(2) {
-        let tail_duration = Duration::from_secs_f64(
-            split_samples as f64 / sample_rate.max(1) as f64 / channels.max(1) as f64,
-        );
-        let tail_start = duration.saturating_sub(tail_duration);
-        decoder
-            .try_seek(tail_start)
-            .map_err(|error| format!("seek Automix tail {:?}: {error}", path))?;
-        tail = collect_samples(&mut decoder, split_samples.max(1), is_cancelled)?;
-    } else {
-        let remaining = max_samples.saturating_sub(head.len());
-        head.extend(collect_samples(&mut decoder, remaining, is_cancelled)?);
-    }
-    let mut samples = Vec::with_capacity(head.len().saturating_add(tail.len()));
-    samples.extend_from_slice(&head);
-    samples.extend_from_slice(&tail);
-    let content_id = content_id.into();
-    let mut analysis = analyze_samples(
-        content_id,
-        &samples,
+    let max_frames = (config.max_seconds as usize).saturating_mul(sample_rate as usize);
+    let head_frames = max_frames.div_ceil(2);
+    let mut window = AnalysisWindow::default();
+    window.collect(
+        &mut decoder,
+        head_frames.saturating_mul(channels as usize),
         sample_rate,
         channels,
+        is_cancelled,
+    )?;
+    let head_duration = Duration::from_secs_f64(window.frames as f64 / sample_rate as f64);
+    let head = if duration > head_duration.saturating_mul(2) && max_frames > 0 {
+        let tail_duration =
+            Duration::from_secs_f64((max_frames - head_frames) as f64 / sample_rate as f64);
+        decoder
+            .try_seek(duration.saturating_sub(tail_duration))
+            .map_err(|error| format!("seek Automix tail {:?}: {error}", path))?;
+        Some((std::mem::take(&mut window.profile), window.frames))
+    } else {
+        None
+    };
+    let remaining = max_frames - head_frames;
+    window.collect(
+        &mut decoder,
+        remaining.saturating_mul(channels as usize),
+        sample_rate,
+        channels,
+        is_cancelled,
+    )?;
+    Ok(finish_analysis(
+        content_id.into(),
+        window,
+        head,
+        sample_rate,
         duration,
         config,
-    );
-    if !tail.is_empty() {
-        let head_mono = mix_to_mono(&head, channels);
-        let tail_mono = mix_to_mono(&tail, channels);
-        let tail_frames = tail.len() / channels.max(1) as usize;
-        let tail_duration = Duration::from_secs_f64(tail_frames as f64 / sample_rate.max(1) as f64);
-        let tail_start = duration.saturating_sub(tail_duration);
-        let head_timeline = timeline_features(
-            &head_mono,
-            sample_rate,
-            analysis.energy,
-            Duration::ZERO,
-            duration,
-        );
-        let tail_timeline = timeline_features(
-            &tail_mono,
-            sample_rate,
-            analysis.energy,
-            tail_start,
-            duration,
-        );
-        let mut combined_timeline = TimelineFeatures {
-            cut_start: head_timeline.cut_start,
-            cut_out: tail_timeline.cut_out,
-            vocals_confidence: head_timeline
-                .vocals_confidence
-                .max(tail_timeline.vocals_confidence),
-            energy_profile: head_timeline.energy_profile,
-            vocal_regions: head_timeline.vocal_regions,
-        };
-        combined_timeline
-            .energy_profile
-            .extend(tail_timeline.energy_profile);
-        combined_timeline
-            .vocal_regions
-            .extend(tail_timeline.vocal_regions);
-        combined_timeline
-            .energy_profile
-            .sort_by_key(|point| point.at);
-        combined_timeline
-            .vocal_regions
-            .sort_by_key(|region| region.start);
-        analysis.vocal_out = combined_timeline
-            .vocal_regions
-            .last()
-            .map(|region| region.end);
-        analysis.outro_energy_db = analysis
-            .vocal_out
-            .and_then(|out| profile_energy_after(&combined_timeline.energy_profile, out));
-        analysis.cut_start = combined_timeline.cut_start;
-        analysis.cut_out = combined_timeline.cut_out;
-        analysis.fade_out_start = analysis.cut_out.saturating_sub(Duration::from_secs(4));
-        analysis.recommended_exit = analysis
-            .fade_out_start
-            .max(analysis.vocal_out.unwrap_or(Duration::ZERO))
-            .min(duration.saturating_sub(Duration::from_millis(100)));
-        analysis.recommended_entry = analysis.cut_start;
-        analysis.transition_confidence =
-            transition_confidence(analysis.bpm_confidence, &combined_timeline, duration);
-        analysis.energy_profile = combined_timeline.energy_profile;
-        analysis.vocals_confidence = combined_timeline.vocals_confidence;
-        analysis.vocal_regions = combined_timeline.vocal_regions;
-    }
-    Ok(analysis)
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1493,6 +1528,60 @@ mod tests {
     }
 
     #[test]
+    fn split_collection_keeps_partial_frames_and_only_retains_key_prefix() {
+        let rate = 1000;
+        let samples: Vec<_> = (0..26002)
+            .map(|index| (index as f32 * 0.07).sin())
+            .collect();
+        let config = AnalysisConfig::default();
+        let duration = Duration::from_secs(14);
+        let expected = analyze_samples("split", &samples, rate, 2, duration, config);
+        let mut source = samples.into_iter();
+        let mut window = AnalysisWindow::default();
+        window
+            .collect(&mut source, 246, rate, 2, &|| false)
+            .unwrap();
+        window
+            .collect(&mut source, usize::MAX, rate, 2, &|| false)
+            .unwrap();
+        assert_eq!(window.key_samples.len(), 2500);
+        assert_eq!(window.profile.frames.len(), 131);
+        assert_eq!(window.frame_energy.len(), 650);
+        assert_eq!(
+            finish_analysis("split".into(), window, None, rate, duration, config),
+            expected
+        );
+    }
+
+    #[test]
+    fn seek_keeps_the_timeline_gap_and_resets_the_voice_filter() {
+        let mut window = AnalysisWindow::default();
+        window
+            .collect(&mut std::iter::repeat(0.5), 1000, 1000, 1, &|| false)
+            .unwrap();
+        let head = (std::mem::take(&mut window.profile), window.frames);
+        window
+            .collect(&mut std::iter::repeat(0.5), 1000, 1000, 1, &|| false)
+            .unwrap();
+        assert_eq!(
+            head.0.frames[0].voice_power,
+            window.profile.frames[0].voice_power
+        );
+        let result = finish_analysis(
+            "seek".into(),
+            window,
+            Some(head),
+            1000,
+            Duration::from_secs(120),
+            AnalysisConfig::default(),
+        );
+        assert_eq!(result.energy_profile.len(), 20);
+        assert_eq!(result.energy_profile[10].at, Duration::from_secs(119));
+        assert_eq!(result.energy, 0.5);
+        assert_eq!(result.cut_out, result.duration);
+    }
+
+    #[test]
     fn periodic_onsets_produce_usable_bpm_confidence() {
         let sample_rate = 1_000;
         let mut samples = vec![0.0; sample_rate as usize * 10];
@@ -1525,9 +1614,18 @@ mod tests {
             let time = index as f32 / sample_rate as f32;
             samples.push((time * 100.0 * std::f32::consts::TAU).sin() * 0.15);
         }
+        let mut window = AnalysisWindow::default();
+        window
+            .collect(
+                &mut samples.into_iter(),
+                usize::MAX,
+                sample_rate,
+                1,
+                &|| false,
+            )
+            .unwrap();
         let timeline = timeline_features(
-            &samples,
-            sample_rate,
+            window.profile,
             0.3,
             Duration::from_secs(90),
             Duration::from_secs(100),
@@ -1551,10 +1649,16 @@ mod tests {
     #[test]
     fn bounded_collection_stops_cooperatively_when_cancelled() {
         let checks = std::cell::Cell::new(0usize);
-        let result = collect_samples(&mut std::iter::repeat(0.1), 20_000, &|| {
-            checks.set(checks.get() + 1);
-            checks.get() > 1
-        });
+        let result = AnalysisWindow::default().collect(
+            &mut std::iter::repeat(0.1),
+            20_000,
+            48000,
+            2,
+            &|| {
+                checks.set(checks.get() + 1);
+                checks.get() > 1
+            },
+        );
         assert_eq!(result.unwrap_err(), "Automix analysis cancelled");
         assert!(checks.get() >= 2);
     }
