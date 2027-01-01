@@ -185,6 +185,7 @@ struct CachedMeshState {
 
 /// Mesh Gradient Pipeline
 pub struct MeshGradientPipeline {
+    prepared: bool,
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -324,6 +325,12 @@ impl MeshGradientPipeline {
 }
 
 impl shader::Pipeline for MeshGradientPipeline {
+    fn trim(&mut self) {
+        if !std::mem::take(&mut self.prepared) {
+            self.cached_states.clear();
+        }
+    }
+
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Mesh Gradient Shader"),
@@ -441,6 +448,7 @@ impl shader::Pipeline for MeshGradientPipeline {
             bind_group_layout,
             sampler,
             cached_states: Vec::new(),
+            prepared: false,
         }
     }
 }
@@ -465,7 +473,7 @@ impl shader::Primitive for MeshGradientPrimitive {
         _bounds: &Rectangle,
         _viewport: &Viewport,
     ) {
-        // 确保所有 mesh state 都已缓存，并更新 uniform
+        pipeline.prepared = true;
         for state in &self.mesh_states {
             let uniforms = MeshUniforms {
                 time: self.time,
@@ -552,6 +560,7 @@ const DEFAULT_BG_COLORS: [crate::color::Oklcha; 4] = [
 /// 管理多个 mesh 状态，实现平滑过渡动画
 pub struct TexturedBackgroundProgram {
     mesh_states: Vec<MeshState>,
+    pending_image: Option<ProcessedImage>,
     /// 当前缓存的图片路径，用于避免重复加载
     current_image_path: Option<PathBuf>,
     smoothed_volume: f32,
@@ -569,6 +578,7 @@ impl TexturedBackgroundProgram {
 
         Self {
             mesh_states: Vec::new(),
+            pending_image: None,
             current_image_path: None,
             smoothed_volume: 0.0,
             target_volume: 0.0,
@@ -666,19 +676,31 @@ impl TexturedBackgroundProgram {
         }
 
         let processed = process_image_for_background(&image, 32);
-        // Different cover derivatives/paths can produce the same background.
-        // Also reuse a still-retained texture after a transient clear; rebuilding
-        // would randomize the mesh and restart the fade for identical pixels.
-        if self.mesh_states.last().is_some_and(|state| {
+        self.current_image_path = path_key;
+        self.has_cover = true;
+        self.pending_image = None;
+        if let Some(index) = self.mesh_states.iter().position(|state| {
             state.image.width == processed.width
                 && state.image.height == processed.height
                 && state.image.data == processed.data
         }) {
-            self.current_image_path = path_key;
-            self.has_cover = true;
+            if index == 0 && self.mesh_states.len() == 2 {
+                let progress = self.mesh_states[1].alpha;
+                self.mesh_states.swap(0, 1);
+                self.mesh_states[0].alpha = 1.0;
+                self.mesh_states[1].alpha = 1.0 - progress;
+            }
             return false;
         }
+        if self.mesh_states.len() == 2 && self.mesh_states[1].alpha > 0.0 {
+            self.pending_image = Some(processed);
+            return false;
+        }
+        self.start_cover_transition(processed);
+        true
+    }
 
+    fn start_cover_transition(&mut self, processed: ProcessedImage) {
         tracing::debug!("Creating background texture for changed image content");
 
         let preset = choose_control_point_preset();
@@ -700,10 +722,8 @@ impl TexturedBackgroundProgram {
             alpha: initial_alpha,
         };
 
+        self.mesh_states.truncate(1);
         self.mesh_states.push(new_state);
-        self.current_image_path = path_key;
-        self.has_cover = true;
-        true
     }
 
     /// Check if the given path matches the currently loaded image
@@ -717,13 +737,34 @@ impl TexturedBackgroundProgram {
         if self.has_cover {
             self.has_cover = false;
             self.current_image_path = None;
+            self.pending_image = None;
+            if self.mesh_states.len() == 1 {
+                self.start_default_transition();
+            }
         }
     }
 
+    fn start_default_transition(&mut self) {
+        if let Some(mut fallback) = self.default_state.clone()
+            && self
+                .mesh_states
+                .last()
+                .is_some_and(|state| state.texture_id != fallback.texture_id)
+        {
+            fallback.alpha = 0.0;
+            self.mesh_states.push(fallback);
+        }
+    }
+
+    pub fn release_cover(&mut self) {
+        self.pending_image = None;
+        self.current_image_path = None;
+        self.has_cover = false;
+        self.mesh_states.clear();
+    }
+
     pub fn is_transitioning(&self) -> bool {
-        self.mesh_states
-            .last()
-            .is_some_and(|latest| !self.has_cover || latest.alpha < 1.0)
+        self.mesh_states.len() > 1
     }
 
     /// 设置时间
@@ -732,55 +773,20 @@ impl TexturedBackgroundProgram {
     }
 
     /// 更新状态 (每帧调用)
-    ///
-    /// 与 的 onRedraw 逻辑保持一致：
-    /// - 先更新 alpha 值
-    /// - 当最新状态的 alpha 达到 1.0 时，清理旧状态
-    /// - 当没有封面时，所有状态的 alpha 逐渐减少到 0
-    ///
-    /// 注意：时间由外部通过 set_time 设置，这里不再更新时间
     pub fn update(&mut self, delta: f32) {
-        // 音量平滑 (一致: lerpFactor = min(1.0, delta / 100.0))
         let lerp_factor = (delta / 100.0).min(1.0);
         self.smoothed_volume += (self.target_volume - self.smoothed_volume) * lerp_factor;
-
-        // Alpha 过渡 (一致: deltaFactor = delta / 500)
-        let delta_factor = delta / 500.0;
-
-        if let Some(latest) = self.mesh_states.last_mut()
-            && self.has_cover
-        {
-            // 有封面时，最新状态的 alpha 逐渐增加到 1.0
-            latest.alpha = (latest.alpha + delta_factor).min(1.0);
-        }
-
-        if self.has_cover {
-            // 当最新状态的 alpha 达到 1.0 时，清理旧状态 (一致)
-            if self
-                .mesh_states
-                .last()
-                .map(|s| s.alpha >= 1.0)
-                .unwrap_or(false)
-                && self.mesh_states.len() > 1
-            {
-                // 保留最后一个，删除其他所有
-                let last = self.mesh_states.pop().unwrap();
-                self.mesh_states.clear();
-                self.mesh_states.push(last);
-            }
-        } else {
-            // 没有封面时，所有状态的 alpha 逐渐减少 (一致)
-            // 从后往前遍历，方便删除
-            for i in (0..self.mesh_states.len()).rev() {
-                self.mesh_states[i].alpha = (self.mesh_states[i].alpha - delta_factor).max(0.0);
-                if self.mesh_states[i].alpha <= 0.0 {
-                    self.mesh_states.remove(i);
+        if let [_, incoming] = self.mesh_states.as_mut_slice() {
+            incoming.alpha = (incoming.alpha + delta / 500.0).min(1.0);
+            if incoming.alpha >= 1.0 {
+                self.mesh_states.remove(0);
+                if let Some(image) = self.pending_image.take() {
+                    self.start_cover_transition(image);
+                } else if !self.has_cover {
+                    self.start_default_transition();
                 }
             }
         }
-
-        // 注意：时间由外部通过 set_time 设置，这里不再更新
-        // 的 frameTime 是累加的，但我们使用绝对时间
     }
 
     /// 创建渲染 primitive
@@ -836,6 +842,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rapid_cover_changes_are_bounded_without_animation_ticks() {
+        let mut program = TexturedBackgroundProgram::new();
+        for index in 0..24 {
+            let cover = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                32,
+                32,
+                image::Rgb([index * 10, 80, 180]),
+            ));
+            program.set_album_image(cover, Some(index.to_string().into()));
+            assert!(program.mesh_states.len() <= 2);
+        }
+        program.release_cover();
+        assert!(program.mesh_states.is_empty());
+        assert!(!program.is_transitioning());
+        assert!(!program.has_cover);
+    }
+
+    #[test]
     fn identical_background_reuses_texture_across_paths_and_transient_clear() {
         let mut program = TexturedBackgroundProgram::new();
         let cover = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
@@ -855,11 +879,13 @@ mod tests {
         program.clear_cover();
         assert!(program.is_transitioning());
         program.update(100.0);
-        let alpha = program.mesh_states[0].alpha;
+        let alpha = 1.0 - program.mesh_states[1].alpha;
         assert!(!program.set_album_image(cover, Some("refreshed".into())));
-        assert_eq!(program.mesh_states[0].texture_id, texture);
-        assert_eq!(program.mesh_states[0].alpha, alpha);
+        assert_eq!(program.mesh_states[1].texture_id, texture);
+        assert_eq!(program.mesh_states[1].alpha, alpha);
+        assert_eq!(program.mesh_states[0].alpha, 1.0);
         assert!(program.has_cover);
+        program.update(500.0);
 
         let changed = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             64,
@@ -875,5 +901,55 @@ mod tests {
         program.clear_cover();
         program.update(500.0);
         assert!(!program.is_transitioning());
+    }
+
+    #[test]
+    fn interrupted_crossfades_keep_an_opaque_base_and_only_the_latest_pending_cover() {
+        let mut program = TexturedBackgroundProgram::new();
+        let cover = |pixels| {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(32, 32, image::Rgb(pixels)))
+        };
+        program.set_album_image(cover([240, 40, 30]), None);
+        program.set_album_image(cover([30, 230, 40]), None);
+        program.update(200.0);
+        let snapshot = |program: &TexturedBackgroundProgram| {
+            program
+                .primitive(1.0)
+                .mesh_states
+                .iter()
+                .map(|state| (state.texture_id, state.alpha))
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot(&program);
+        let latest = cover([210, 30, 190]);
+        program.set_album_image(cover([20, 30, 250]), None);
+        program.set_album_image(latest.clone(), None);
+        assert_eq!(snapshot(&program), before);
+        for tick in 0..32 {
+            if tick == 10 {
+                program.clear_cover();
+            }
+            if tick == 24 {
+                program.set_album_image(latest.clone(), None);
+            }
+            program.update(100.0);
+            let states = snapshot(&program);
+            assert_eq!(states[0].1, 1.0);
+            assert!(states.len() <= 2);
+            if tick == 9 {
+                assert_eq!(
+                    program.mesh_states[0].image.data,
+                    process_image_for_background(&latest, 32).data
+                );
+            }
+            if tick == 20 {
+                assert_eq!(
+                    states[0].0,
+                    program.default_state.as_ref().unwrap().texture_id
+                );
+            }
+        }
+        assert!(!program.is_transitioning());
+        assert!(program.pending_image.is_none());
     }
 }
