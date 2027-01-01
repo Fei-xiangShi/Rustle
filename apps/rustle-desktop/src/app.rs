@@ -230,9 +230,10 @@ impl App {
                     e.to_string(),
                 )),
             }),
-            Task::perform(helpers::init_font_system(), |font_system| {
-                Message::LyricsFontSystemReady(font_system)
-            }),
+            Task::perform(
+                helpers::lyrics_font_families(),
+                Message::LyricsFontSystemReady,
+            ),
             Task::done(Message::TryAutoLogin(0)),
             Task::done(Message::EnforceCacheLimit),
             audio_listener_task,

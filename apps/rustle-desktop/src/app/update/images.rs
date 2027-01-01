@@ -9,8 +9,6 @@ use crate::app::state::{ImageRequest, ImageRequestScope};
 use crate::app::{App, Message, Route};
 use crate::image::{ImageKind, ImageVariant};
 
-const MAX_IMAGE_DOWNLOADS: usize = 6;
-
 impl App {
     // ── Main handler ──
 
@@ -21,25 +19,26 @@ impl App {
                 self.ui.image_state.window_scale = Some(*scale);
                 Some(Task::none())
             }
-            Message::DiscoverCoverVisible(generation, kind, id) => {
+            Message::DiscoverCoverVisible(generation, kind, id, variants) => {
                 let images = &mut self.ui.image_state;
                 if *generation == images.generation
                     && matches!(self.ui.current_route, Route::Discover(_) | Route::Radio)
                     && let Some(url) = images.known_sources.get(&(*kind, *id)).cloned()
-                    && images.enqueue_variant_with_scope(
-                        *kind,
-                        *id,
-                        ImageVariant::Detail,
-                        url,
-                        ImageRequestScope::Page,
-                    )
                 {
+                    for &variant in *variants {
+                        images.enqueue_variant_with_scope(
+                            *kind,
+                            *id,
+                            variant,
+                            url.clone(),
+                            ImageRequestScope::Page,
+                        );
+                    }
                     return Some(self.pump_image_downloads());
                 }
                 Some(Task::none())
             }
             Message::ImageDownloadReady(generation, scope, kind, id, variant, entry) => {
-                let path = &entry.path;
                 if !self.ui.image_state.is_current_variant_inflight(
                     *kind,
                     *id,
@@ -60,12 +59,16 @@ impl App {
                 self.ui
                     .image_state
                     .clear_variant_inflight(*kind, *id, *variant);
+                self.ui.image_state.current_cover =
+                    self.playback.current_song.as_ref().and_then(|song| {
+                        crate::image::song_cover_key_for_source(song.id, &song.file_path)
+                    });
                 self.ui
                     .image_state
                     .insert_prepared(*kind, *id, *variant, entry.as_ref().clone());
                 self.sync_preferred_image_to_current_page(*kind, *id);
                 Some(Task::batch([
-                    self.after_image_ready(*kind, *id, *variant, path),
+                    self.after_image_ready(*kind, *id),
                     self.pump_image_downloads(),
                 ]))
             }
@@ -108,21 +111,7 @@ impl App {
                 let Some(url) = url.as_deref().filter(|url| !url.is_empty()) else {
                     return Some(Task::none());
                 };
-                let mut tasks =
-                    current_song_remote_variants(ImageKind::SongCover, self.ui.lyrics.is_open)
-                        .into_iter()
-                        .map(|variant| {
-                            self.enqueue_image_variant_download_scoped(
-                                ImageKind::SongCover,
-                                *ncm_id,
-                                variant,
-                                url,
-                                ImageRequestScope::Global,
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                tasks.push(self.pump_image_downloads());
-                Some(Task::batch(tasks))
+                Some(self.enqueue_current_song_artwork(ImageKind::SongCover, *ncm_id, url))
             }
 
             Message::DownloadCoverVisible(generation, path) => {
@@ -500,6 +489,27 @@ impl App {
         Task::batch(tasks)
     }
 
+    fn enqueue_current_song_artwork(
+        &mut self,
+        kind: ImageKind,
+        id: u64,
+        source: &str,
+    ) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let variants = current_song_variants(self.ui.lyrics.is_open, self.core.is_window_visible());
+        for &variant in variants {
+            tasks.push(self.enqueue_image_variant_download_scoped(
+                kind,
+                id,
+                variant,
+                source,
+                ImageRequestScope::Global,
+            ));
+        }
+        tasks.push(self.pump_image_downloads());
+        Task::batch(tasks)
+    }
+
     fn collect_current_song_image_task(&mut self) -> Task<Message> {
         if self.library.audio_index.running
             && crate::utils::audio_index::snapshot()
@@ -541,20 +551,7 @@ impl App {
                 })
         };
         if let Some(source) = source {
-            let mut tasks = Vec::new();
-            for variant in
-                current_song_remote_variants(ImageKind::SongCover, self.ui.lyrics.is_open)
-            {
-                tasks.push(self.enqueue_image_variant_download_scoped(
-                    kind,
-                    id,
-                    variant,
-                    &source,
-                    ImageRequestScope::Global,
-                ));
-            }
-            tasks.push(self.pump_image_downloads());
-            return Task::batch(tasks);
+            return self.enqueue_current_song_artwork(kind, id, &source);
         }
         if kind == ImageKind::SongCover
             && let Some(client) = self.core.ncm_client.as_ref().cloned()
@@ -658,14 +655,7 @@ impl App {
             .image_state
             .has_current_remote_variant(kind, id, variant, url)
         {
-            let key = (kind, id, variant);
-            if self.ui.image_state.song_lru.contains(&key) {
-                self.ui
-                    .image_state
-                    .song_lru
-                    .retain(|candidate| *candidate != key);
-                self.ui.image_state.song_lru.push_back(key);
-            }
+            self.ui.image_state.touch_image((kind, id, variant));
             self.sync_preferred_image_to_current_page(kind, id);
             return Task::none();
         }
@@ -679,10 +669,15 @@ impl App {
     pub(super) fn pump_image_downloads(&mut self) -> Task<Message> {
         let client = self.core.ncm_client.clone();
         let mut tasks = Vec::new();
-        while self.ui.image_state.inflight.len() < MAX_IMAGE_DOWNLOADS {
+        while self.ui.image_state.inflight.len() < crate::memory::IMAGE_JOBS {
             let Some(request) = self.ui.image_state.pop_pending() else {
                 break;
             };
+            if request.variant == ImageVariant::Hero
+                && (!self.ui.lyrics.is_open || self.core.is_window_hidden())
+            {
+                continue;
+            }
             if matches!(
                 request.kind,
                 ImageKind::SongCover | ImageKind::LocalSongCover
@@ -736,20 +731,14 @@ impl App {
         Task::batch(tasks)
     }
 
-    fn after_image_ready(
-        &mut self,
-        kind: ImageKind,
-        id: u64,
-        _variant: ImageVariant,
-        path: &std::path::Path,
-    ) -> Task<Message> {
+    fn after_image_ready(&mut self, kind: ImageKind, id: u64) -> Task<Message> {
         if !matches!(kind, ImageKind::SongCover | ImageKind::LocalSongCover) {
             return Task::none();
         }
         if let Some(song) = self.playback.current_song.as_ref()
             && crate::image::song_cover_key_for_source(song.id, &song.file_path) == Some((kind, id))
         {
-            return self.prepare_lyrics_background_for_cover_path(song.id, path.to_owned());
+            return self.update_lyrics_background(&song.clone());
         }
         Task::none()
     }
@@ -1164,15 +1153,12 @@ fn remote_radio_covers(
         .map(|item| RemoteImage::new(ImageKind::RadioCover, item.id, &item.cover_url))
 }
 
-fn current_song_remote_variants(
-    kind: ImageKind,
-    full_screen_artwork_open: bool,
-) -> Vec<ImageVariant> {
-    let mut variants = vec![ImageVariant::Thumbnail];
-    if full_screen_artwork_open && kind == ImageKind::SongCover {
-        variants.push(ImageVariant::Hero);
+fn current_song_variants(lyrics_open: bool, window_visible: bool) -> &'static [ImageVariant] {
+    if lyrics_open && window_visible {
+        &[ImageVariant::Thumbnail, ImageVariant::Hero]
+    } else {
+        &[ImageVariant::Thumbnail]
     }
-    variants
 }
 
 fn ncm_playlist_page_id(id: u64) -> i64 {
@@ -1274,16 +1260,16 @@ mod tests {
             Some((1024, 1024))
         );
         assert_eq!(
-            current_song_remote_variants(ImageKind::SongCover, false),
-            vec![ImageVariant::Thumbnail]
+            current_song_variants(false, true),
+            &[ImageVariant::Thumbnail]
         );
         assert_eq!(
-            current_song_remote_variants(ImageKind::SongCover, true),
-            vec![ImageVariant::Thumbnail, ImageVariant::Hero]
+            current_song_variants(true, true),
+            &[ImageVariant::Thumbnail, ImageVariant::Hero]
         );
         assert_eq!(
-            current_song_remote_variants(ImageKind::LocalSongCover, true),
-            vec![ImageVariant::Thumbnail]
+            current_song_variants(true, false),
+            &[ImageVariant::Thumbnail]
         );
     }
 

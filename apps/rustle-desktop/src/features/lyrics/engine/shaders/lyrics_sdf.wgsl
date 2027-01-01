@@ -1,6 +1,5 @@
 // Lyrics SDF Shader
 //
-// 使用 MSDF (Multi-channel Signed Distance Field) 渲染歌词文本。
 // 相比位图渲染的优势：
 // - 任意缩放保持清晰
 // - 单 pass 实现所有特效（模糊、发光、描边）
@@ -9,10 +8,9 @@
 //
 // ## 关键技术
 //
-// 1. MSDF 采样：使用 median(r, g, b) 获取距离值
-// 2. 自动抗锯齿：使用 fwidth() 计算屏幕空间梯度
-// 3. 外发光：使用 smoothstep 在距离场外部渲染
-// 4. 卡拉OK擦除：结合 UV 坐标和时间进度
+// 1. 自动抗锯齿：使用 fwidth() 计算屏幕空间梯度
+// 2. 外发光：使用 smoothstep 在距离场外部渲染
+// 3. 卡拉OK擦除：结合 UV 坐标和时间进度
 
 // === Canvas Expansion Constants (3σ Rule) ===
 // 高斯模糊的"可见范围"通常是半径的 2~3 倍（3σ 法则）
@@ -139,11 +137,6 @@ fn is_romanized(flags: u32) -> bool { return (flags & 32u) != 0u; }
 fn is_last_word(flags: u32) -> bool { return (flags & 64u) != 0u; }
 fn is_non_dynamic(flags: u32) -> bool { return (flags & 128u) != 0u; }
 
-// SDF 采样函数（单通道 SDF，R=G=B）
-fn median(r: f32, g: f32, b: f32) -> f32 {
-    return r;
-}
-
 // SDF 距离外推采样（重新设计：使用径向距离消除方框感）
 // 
 // 核心问题：SDF 纹理边缘的像素形成方形等值线，导致方框感
@@ -181,8 +174,8 @@ fn sample_sdf_with_edge_fade(
     
     if is_inside {
         // 在边界内：直接采样，不衰减
-        let msdf = textureSample(sdf_atlas, sdf_sampler, uv).rgb;
-        let sdf_dist = median(msdf.r, msdf.g, msdf.b) - edge_threshold;
+        let sdf = textureSample(sdf_atlas, sdf_sampler, uv).r;
+        let sdf_dist = sdf - edge_threshold;
         return vec2<f32>(sdf_dist, 1.0);
     }
     
@@ -199,8 +192,8 @@ fn sample_sdf_with_edge_fade(
     let pixel_distance = length(pixel_offset);
     
     // 4. 采样边缘的 SDF 值（用于确定字形边缘位置）
-    let msdf = textureSample(sdf_atlas, sdf_sampler, clamped_uv).rgb;
-    let edge_sdf = median(msdf.r, msdf.g, msdf.b) - edge_threshold;
+    let sdf = textureSample(sdf_atlas, sdf_sampler, clamped_uv).r;
+    let edge_sdf = sdf - edge_threshold;
     
     // 5. 计算径向衰减（关键：使用圆形衰减而非方形）
     // 衰减公式：从边界开始，到 total_expand 处完全透明
@@ -228,11 +221,11 @@ fn sample_sdf_with_edge_fade(
 // 使用 fwidth 自动计算屏幕空间梯度，实现完美的 1-2 像素边缘过渡
 // edge_threshold: 0.5 = 标准边缘, 更高值 = 更细的笔画
 fn sample_sdf_auto_aa(uv: vec2<f32>) -> f32 {
-    let msdf = textureSample(sdf_atlas, sdf_sampler, uv).rgb;
+    let sdf = textureSample(sdf_atlas, sdf_sampler, uv).r;
     // 使用 0.5 作为标准边缘阈值
     // 如果笔画太粗，可以增加这个值（如 0.52-0.55）
     let edge_threshold = 0.5;
-    let sig_dist = median(msdf.r, msdf.g, msdf.b) - edge_threshold;
+    let sig_dist = sdf - edge_threshold;
     let screen_px_dist = sig_dist / fwidth(sig_dist);
     return clamp(screen_px_dist + 0.5, 0.0, 1.0);
 }

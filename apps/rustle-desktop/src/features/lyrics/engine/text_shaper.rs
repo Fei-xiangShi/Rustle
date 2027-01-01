@@ -12,10 +12,10 @@
 //!
 //! The cache is stored in the TextShaper and persists across frames.
 
-use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping};
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, Metrics, Shaping};
+use iced::advanced::graphics::text::font_system;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::types::{FontConfig, SUB_LINE_HEIGHT_MULTIPLIER, WordData};
 
@@ -76,8 +76,6 @@ pub struct ShapedLine {
 
 /// Text shaper using cosmic-text
 pub struct TextShaper {
-    /// Shared font system
-    font_system: Arc<Mutex<FontSystem>>,
     /// Font configuration
     config: FontConfig,
     /// Cache for shaped lines (text + font_size + max_width -> ShapedLine)
@@ -86,12 +84,16 @@ pub struct TextShaper {
     simple_cache: Mutex<HashMap<ShapingCacheKey, ShapedLine>>,
 }
 
+impl Default for TextShaper {
+    fn default() -> Self {
+        Self::with_config(FontConfig::default())
+    }
+}
+
 impl TextShaper {
-    pub(crate) fn resolve_font_config(
-        font_system: &Arc<Mutex<FontSystem>>,
-        mut config: FontConfig,
-    ) -> FontConfig {
-        let mut font_system = font_system.lock();
+    pub(crate) fn resolve_font_config(mut config: FontConfig) -> FontConfig {
+        let mut guard = font_system().write().expect("lock iced font system");
+        let font_system = guard.raw();
         let requested_family = config.font_family.as_deref().and_then(|requested| {
             font_system
                 .db()
@@ -140,14 +142,8 @@ impl TextShaper {
         config
     }
 
-    /// Create a new text shaper with default font config
-    pub fn new(font_system: Arc<Mutex<FontSystem>>) -> Self {
-        Self::with_config(font_system, FontConfig::default())
-    }
-
-    /// Create a new text shaper with custom font config
-    pub fn with_config(font_system: Arc<Mutex<FontSystem>>, config: FontConfig) -> Self {
-        let config = Self::resolve_font_config(&font_system, config);
+    pub fn with_config(config: FontConfig) -> Self {
+        let config = Self::resolve_font_config(config);
 
         if config.debug_logging {
             if let Some(ref family) = config.font_family {
@@ -157,7 +153,6 @@ impl TextShaper {
             }
         }
         Self {
-            font_system,
             config,
             shape_cache: Mutex::new(HashMap::new()),
             simple_cache: Mutex::new(HashMap::new()),
@@ -240,11 +235,12 @@ impl TextShaper {
         font_size: f32,
         max_width: f32,
     ) -> ShapedLine {
-        let mut font_system = self.font_system.lock();
+        let mut guard = font_system().write().expect("lock iced font system");
+        let font_system = guard.raw();
 
         // Create buffer for shaping
         let metrics = Metrics::new(font_size, font_size * 1.4);
-        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = Buffer::new(font_system, metrics);
         buffer.set_size(Some(max_width), None);
 
         // Set text with configured font family and weight
@@ -252,7 +248,8 @@ impl TextShaper {
             .family(self.get_font_family())
             .weight(self.config.font_weight);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut font_system, false);
+        buffer.shape_until_scroll(font_system, false);
+        drop(guard);
 
         // Build character to word mapping
         let char_to_word = Self::build_char_word_map(text, words);
@@ -446,17 +443,19 @@ impl TextShaper {
 
     /// Internal uncached simple shaping implementation
     fn shape_simple_uncached(&self, text: &str, font_size: f32, max_width: f32) -> ShapedLine {
-        let mut font_system = self.font_system.lock();
+        let mut guard = font_system().write().expect("lock iced font system");
+        let font_system = guard.raw();
 
         let metrics = Metrics::new(font_size, font_size * SUB_LINE_HEIGHT_MULTIPLIER);
-        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = Buffer::new(font_system, metrics);
         buffer.set_size(Some(max_width), None);
 
         let attrs = Attrs::new()
             .family(self.get_font_family())
             .weight(self.config.font_weight);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut font_system, false);
+        buffer.shape_until_scroll(font_system, false);
+        drop(guard);
 
         // Get visual line count from layout_runs (same as shape_line_uncached)
         let visual_line_count = buffer.layout_runs().count().max(1) as u32;
@@ -506,12 +505,6 @@ mod tests {
     use crate::features::lyrics::engine::types::FontConfig;
     use cosmic_text::Weight;
 
-    fn test_font_system() -> Arc<Mutex<FontSystem>> {
-        static FONTS: std::sync::LazyLock<Arc<Mutex<FontSystem>>> =
-            std::sync::LazyLock::new(|| Arc::new(Mutex::new(FontSystem::new())));
-        FONTS.clone()
-    }
-
     fn word(text: &str) -> WordData {
         WordData {
             text: text.into(),
@@ -521,7 +514,7 @@ mod tests {
 
     #[test]
     fn same_text_with_different_word_segmentation_is_not_reused() {
-        let shaper = TextShaper::new(test_font_system());
+        let shaper = TextShaper::default();
         let joined = shaper.shape_line("ab", &[word("ab")], 48.0, 800.0);
         let split = shaper.shape_line("ab", &[word("a"), word("b")], 48.0, 800.0);
         assert_eq!(joined.word_bounds.len(), 1);
@@ -540,7 +533,7 @@ mod tests {
 
     #[test]
     fn widths_on_opposite_sides_of_wrap_boundary_are_distinct() {
-        let shaper = TextShaper::new(test_font_system());
+        let shaper = TextShaper::default();
         let width = shaper.shape_simple("hello world", 32.0, 1000.0).width;
         let narrow = shaper.shape_simple("hello world", 32.0, width - 0.01);
         let wide = shaper.shape_simple("hello world", 32.0, width + 0.01);
@@ -549,9 +542,9 @@ mod tests {
 
     #[test]
     fn selected_family_is_verified_against_shaped_face_ids() {
-        let fonts = test_font_system();
         let family = {
-            let fs = fonts.lock();
+            let mut guard = font_system().write().expect("lock iced font system");
+            let fs = guard.raw();
             [
                 "Arial",
                 "Helvetica Neue",
@@ -568,16 +561,17 @@ mod tests {
             })
             .expect("an installed Latin UI font")
         };
-        let shaper = TextShaper::with_config(
-            fonts.clone(),
-            FontConfig::with_family(format!(" {} ", family.to_lowercase())),
-        );
+        let shaper = TextShaper::with_config(FontConfig::with_family(format!(
+            " {} ",
+            family.to_lowercase()
+        )));
         for shaped in [
             shaper.shape_line("Custom", &[word("Custom")], 48.0, 800.0),
             shaper.shape_simple("Translation", 24.0, 800.0),
         ] {
             assert!(!shaped.glyphs.is_empty());
-            let fs = fonts.lock();
+            let mut guard = font_system().write().expect("lock iced font system");
+            let fs = guard.raw();
             for glyph in shaped.glyphs {
                 let face = fs.db().face(glyph.cache_key.font_id).unwrap();
                 assert!(
@@ -597,15 +591,13 @@ mod tests {
     /// that font family for all text shaping operations.
     #[test]
     fn test_font_family_consistency() {
-        let font_system = test_font_system();
-
         // Test with default config (SansSerif fallback)
         let default_config = FontConfig::default();
-        let shaper_default = TextShaper::with_config(Arc::clone(&font_system), default_config);
+        let shaper_default = TextShaper::with_config(default_config);
 
         // Test with custom font family
         let custom_config = FontConfig::with_family("Noto Sans");
-        let shaper_custom = TextShaper::with_config(Arc::clone(&font_system), custom_config);
+        let shaper_custom = TextShaper::with_config(custom_config);
 
         // Both shapers should be able to shape text without panicking
         let words = vec![WordData {
@@ -633,9 +625,8 @@ mod tests {
     /// Test that shape_simple also uses configured font family
     #[test]
     fn test_shape_simple_uses_config() {
-        let font_system = test_font_system();
         let config = FontConfig::with_family("DejaVu Sans");
-        let shaper = TextShaper::with_config(font_system, config);
+        let shaper = TextShaper::with_config(config);
 
         let shaped = shaper.shape_simple("Test text", 24.0, 400.0);
         assert!(
@@ -647,9 +638,8 @@ mod tests {
     /// Test empty text handling
     #[test]
     fn test_empty_text_handling() {
-        let font_system = test_font_system();
         let config = FontConfig::default();
-        let shaper = TextShaper::with_config(font_system, config);
+        let shaper = TextShaper::with_config(config);
 
         let shaped = shaper.shape_line("", &[], 48.0, 800.0);
         assert!(
@@ -673,8 +663,6 @@ mod tests {
     /// Test font weight configuration
     #[test]
     fn test_font_weight_configuration() {
-        let font_system = test_font_system();
-
         let config_normal = FontConfig::default();
         assert_eq!(config_normal.font_weight, Weight::SEMIBOLD);
 
@@ -682,7 +670,7 @@ mod tests {
         assert_eq!(config_bold.font_weight, Weight::BOLD);
 
         // Both should create valid shapers
-        let _shaper_normal = TextShaper::with_config(Arc::clone(&font_system), config_normal);
-        let _shaper_bold = TextShaper::with_config(font_system, config_bold);
+        let _shaper_normal = TextShaper::with_config(config_normal);
+        let _shaper_bold = TextShaper::with_config(config_bold);
     }
 }

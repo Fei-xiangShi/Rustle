@@ -19,13 +19,10 @@ const MIN_RENDERER_VIEWPORT_EXTENT: f32 = 100.0;
 impl App {
     pub(super) fn refresh_lyrics_display_font(&mut self) {
         use crate::features::lyrics::engine::{FontConfig, TextShaper};
-        let mut config = FontConfig {
+        let config = TextShaper::resolve_font_config(FontConfig {
             font_family: self.core.settings.lyrics.lyrics_font_family.clone(),
             ..FontConfig::default()
-        };
-        if let Some(font_system) = &self.ui.lyrics.shared_font_system {
-            config = TextShaper::resolve_font_config(font_system, config);
-        }
+        });
         self.ui.lyrics.display_font = config
             .font_family
             .as_deref()
@@ -205,12 +202,8 @@ impl App {
                 Some(Self::sync_window_maximized_after_resize_task())
             }
 
-            // Handle async FontSystem initialization
-            Message::LyricsFontSystemReady(font_system) => {
-                tracing::info!("FontSystem ready for lyrics");
-                self.ui.lyrics.shared_font_system = Some(font_system.clone());
-                self.ui.lyrics.font_families =
-                    crate::platform::theme::list_installed_font_families(font_system.lock().db());
+            Message::LyricsFontSystemReady(families) => {
+                self.ui.lyrics.font_families.clone_from(families);
                 self.refresh_lyrics_display_font();
 
                 // Create LyricsEngine with the shared font system
@@ -529,72 +522,36 @@ impl App {
                 Some(Task::none())
             }
 
-            // Background color extraction result
-            Message::LyricsBackgroundReady(song_id, cover_path, primary, secondary, tertiary) => {
-                // Always store in coordinator for any song in the window
-                self.playback.preload_coordinator.store_background_colors(
-                    *song_id,
-                    cover_path.clone(),
-                    *primary,
-                    *secondary,
-                    *tertiary,
-                );
-
-                // Install into shader only if this is the current song
-                if self.background_result_matches_current_song(*song_id, cover_path) {
-                    self.ui
-                        .lyrics
-                        .bg_shader
-                        .set_colors(*primary, *secondary, *tertiary);
-                    self.ui.lyrics.bg_colors = crate::utils::DominantColors {
-                        primary: iced::Color::from_rgba(
-                            primary[0], primary[1], primary[2], primary[3],
-                        ),
-                        secondary: iced::Color::from_rgba(
-                            secondary[0],
-                            secondary[1],
-                            secondary[2],
-                            secondary[3],
-                        ),
-                        tertiary: iced::Color::from_rgba(
-                            tertiary[0],
-                            tertiary[1],
-                            tertiary[2],
-                            tertiary[3],
-                        ),
-                    };
-                    tracing::debug!("Applied background colors for song {}", song_id);
+            Message::LyricsBackgroundTimeout(song_id, generation) => {
+                if self.ui.lyrics.background_generation == *generation
+                    && self.ui.lyrics.is_open
+                    && self
+                        .playback
+                        .current_song
+                        .as_ref()
+                        .is_some_and(|song| song.id == *song_id)
+                {
+                    self.ui.lyrics.textured_bg_shader.clear_cover();
+                    let colors = crate::utils::DominantColors::dark_default();
+                    self.ui.lyrics.bg_shader.set_colors(
+                        crate::ui::effects::background::color_to_array(colors.primary),
+                        crate::ui::effects::background::color_to_array(colors.secondary),
+                        crate::ui::effects::background::color_to_array(colors.tertiary),
+                    );
+                    self.ui.lyrics.bg_colors = colors;
                 }
                 Some(Task::none())
             }
 
-            // Cover image loading result
-            Message::LyricsCoverImageReady(song_id, cover_path, image_data, width, height) => {
-                // Always store in coordinator for any song in the window
-                self.playback.preload_coordinator.store_background_texture(
+            Message::LyricsBackgroundReady(song_id, generation, result) => {
+                if self.playback.preload_coordinator.finish_background(
                     *song_id,
-                    cover_path.clone(),
-                    image_data.clone(),
-                    *width,
-                    *height,
-                );
-
-                // Install into shader only if this is the current song
-                if self.background_result_matches_current_song(*song_id, cover_path)
-                    && let Some(img) =
-                        image::RgbImage::from_raw(*width, *height, image_data.clone())
+                    *generation,
+                    result.as_ref(),
+                ) && let Some(path) = result.as_ref().and_then(|item| item.cover_path.as_deref())
+                    && self.background_result_matches_current_song(*song_id, path)
                 {
-                    let dynamic_img = image::DynamicImage::ImageRgb8(img);
-                    self.ui.lyrics.textured_bg_shader.set_album_image(
-                        dynamic_img,
-                        Some(std::path::PathBuf::from(cover_path.as_str())),
-                    );
-                    tracing::debug!(
-                        "Applied cover image for song {} ({}x{})",
-                        song_id,
-                        width,
-                        height
-                    );
+                    self.install_background_from_coordinator(*song_id);
                 }
                 Some(Task::none())
             }
@@ -647,6 +604,21 @@ impl App {
         self.request_lyrics_shaping_for_current_viewport()
     }
 
+    pub(super) fn resume_lyrics_rendering(&mut self) -> Task<Message> {
+        if !self.ui.lyrics.is_open || self.core.settings.display.power_saving_mode {
+            return Task::none();
+        }
+        let background = self
+            .playback
+            .current_song
+            .clone()
+            .map_or_else(Task::none, |song| self.update_background_async(&song));
+        Task::batch([
+            background,
+            self.request_lyrics_shaping_for_current_viewport(),
+        ])
+    }
+
     pub(super) fn request_lyrics_shaping_for_current_viewport(&mut self) -> Task<Message> {
         let Some(song_id) = self.ui.lyrics.displayed_song_id else {
             return Task::none();
@@ -663,12 +635,15 @@ impl App {
     }
 
     fn request_lyrics_shaping_for_song(&mut self, song_id: i64) -> Task<Message> {
-        if self.core.settings.display.power_saving_mode {
+        if !self.ui.lyrics.is_open
+            || self.core.is_window_hidden()
+            || self.core.settings.display.power_saving_mode
+        {
             return Task::none();
         }
-        let Some(font_system) = self.ui.lyrics.shared_font_system.clone() else {
+        if self.ui.lyrics.engine.is_none() {
             return Task::none();
-        };
+        }
         let Some((content_width, font_size)) = self.current_lyrics_shape_metrics() else {
             return Task::none();
         };
@@ -686,28 +661,24 @@ impl App {
                 match tokio::task::spawn_blocking(move || {
                     use crate::features::lyrics::engine::{
                         CachedShapedLine, FontConfig, TextShaper, pre_generate_sdf_batch,
+                        sdf_cache::active_font_job,
                     };
-                    if request.is_cancelled() {
-                        return None;
-                    }
+                    let job = active_font_job(&request.cancelled)?;
                     let started = std::time::Instant::now();
                     let config = crate::features::lyrics::engine::LyricsEngineConfig::default();
                     let trans_height_ratio = config.trans_height_ratio;
                     let roman_height_ratio = config.roman_height_ratio;
                     let bg_font_size_ratio = config.bg_font_size_ratio;
                     let text_shaper = match &request.font_family {
-                        Some(family) => {
-                            TextShaper::with_config(font_system, FontConfig::with_family(family))
-                        }
-                        None => TextShaper::new(font_system),
+                        Some(family) => TextShaper::with_config(FontConfig::with_family(family)),
+                        None => TextShaper::default(),
                     };
+                    drop(job);
                     let shaped_lines: Option<Vec<CachedShapedLine>> = request
                         .engine_lines
                         .iter()
                         .map(|line| {
-                            if request.is_cancelled() {
-                                return None;
-                            }
+                            let _job = active_font_job(&request.cancelled)?;
                             let main_font_size = if line.is_bg {
                                 font_size * bg_font_size_ratio
                             } else {
@@ -769,23 +740,21 @@ impl App {
                         .collect();
 
                     let shaped_lines = shaped_lines?;
-                    let cache_keys: Vec<cosmic_text::CacheKey> = shaped_lines
-                        .iter()
-                        .flat_map(|line| {
-                            let main_keys = line.main.glyphs.iter().map(|g| g.cache_key);
-                            let trans_keys = line
-                                .translation
-                                .iter()
-                                .flat_map(|t| t.glyphs.iter().map(|g| g.cache_key));
-                            let roman_keys = line
-                                .romanized
-                                .iter()
-                                .flat_map(|r| r.glyphs.iter().map(|g| g.cache_key));
-                            main_keys.chain(trans_keys).chain(roman_keys)
-                        })
-                        .collect();
+                    drop(text_shaper);
+                    let cache_keys = shaped_lines.iter().flat_map(|line| {
+                        let main_keys = line.main.glyphs.iter().map(|g| g.cache_key);
+                        let trans_keys = line
+                            .translation
+                            .iter()
+                            .flat_map(|t| t.glyphs.iter().map(|g| g.cache_key));
+                        let roman_keys = line
+                            .romanized
+                            .iter()
+                            .flat_map(|r| r.glyphs.iter().map(|g| g.cache_key));
+                        main_keys.chain(trans_keys).chain(roman_keys)
+                    });
 
-                    let generated = pre_generate_sdf_batch(&cache_keys, &request.cancelled);
+                    let generated = pre_generate_sdf_batch(cache_keys, &request.cancelled);
                     if request.is_cancelled() {
                         return None;
                     }
@@ -816,6 +785,12 @@ impl App {
     /// Schedule render preparation for adjacent songs when lyrics page is open.
     /// This triggers engine lines → shaped lines → SDF in the background.
     pub(super) fn schedule_adjacent_lyrics_render_prep(&mut self) -> Task<Message> {
+        if !self.ui.lyrics.is_open
+            || self.core.is_window_hidden()
+            || self.core.settings.display.power_saving_mode
+        {
+            return Task::none();
+        }
         let window = self.playback.preload_coordinator.window();
         let shape_metrics = self.current_lyrics_shape_metrics();
         let font_family = self.core.settings.lyrics.lyrics_font_family.clone();
@@ -889,96 +864,56 @@ impl App {
         }
     }
 
-    /// Async background preparation for a single song (colors + cover image).
-    /// Returns two independent tasks that store results in coordinator via messages.
     fn prepare_background_for_song_task(
         song_id: i64,
+        generation: u64,
         cover_path: String,
-        artwork: Option<std::sync::Arc<image::DynamicImage>>,
+        artwork: Option<iced::widget::image::Handle>,
         palette: Option<crate::utils::DominantColors>,
-    ) -> (Task<Message>, Task<Message>) {
+    ) -> Task<Message> {
         use crate::ui::effects::background::color_to_array;
-
-        let path_for_image = cover_path.clone();
-        let path_for_colors = cover_path;
-        let path_msg_img = path_for_image.clone();
-        let path_msg_colors = path_for_colors.clone();
-
-        let image_artwork = artwork.clone();
-        let image_task = Task::perform(
+        Task::perform(
             async move {
+                let permit = crate::memory::BACKGROUND_JOBS.acquire().await.ok()?;
                 tokio::task::spawn_blocking(move || {
-                    match image_artwork.or_else(|| {
-                        crate::image::artwork::load(std::path::Path::new(&path_for_image))
-                            .map(std::sync::Arc::new)
-                    }) {
-                        Some(img) => {
-                            let rgb = img.to_rgb8();
-                            let (width, height) = rgb.dimensions();
-                            Some((song_id, path_msg_img, rgb.into_raw(), width, height))
-                        }
-                        None => {
-                            tracing::warn!("Background prep: failed to load cover");
-                            None
-                        }
-                    }
+                    let _permit = permit;
+                    let prepared = artwork
+                        .as_ref()
+                        .and_then(crate::image::artwork::background_rgb);
+                    let (colors, (image_data, image_width, image_height)) =
+                        match (palette, prepared) {
+                            (Some(colors), Some(pixels)) => (colors, pixels),
+                            (palette, pixels) => {
+                                let source =
+                                    crate::image::artwork::load(std::path::Path::new(&cover_path))?;
+                                let colors = palette.unwrap_or_else(|| {
+                                    crate::utils::DominantColors::from_image(&source)
+                                });
+                                let pixels = pixels.unwrap_or_else(|| {
+                                    let rgb = source
+                                        .resize_exact(32, 32, image::imageops::FilterType::Nearest)
+                                        .into_rgb8();
+                                    (rgb.into_raw(), 32, 32)
+                                });
+                                (colors, pixels)
+                            }
+                        };
+                    Some(super::preload_coordinator::PreparedBackground {
+                        cover_path: Some(cover_path),
+                        primary: color_to_array(colors.primary),
+                        secondary: color_to_array(colors.secondary),
+                        tertiary: color_to_array(colors.tertiary),
+                        image_data,
+                        image_width,
+                        image_height,
+                    })
                 })
                 .await
                 .ok()
                 .flatten()
             },
-            |result| match result {
-                Some((song_id, path, data, w, h)) => {
-                    Message::LyricsCoverImageReady(song_id, path, data, w, h)
-                }
-                None => Message::Noop,
-            },
-        );
-
-        if let Some(colors) = palette {
-            let colors_task = Task::done(Message::LyricsBackgroundReady(
-                song_id,
-                path_msg_colors,
-                color_to_array(colors.primary),
-                color_to_array(colors.secondary),
-                color_to_array(colors.tertiary),
-            ));
-            return (image_task, colors_task);
-        }
-
-        let colors_task = Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    artwork
-                        .as_deref()
-                        .map(crate::utils::DominantColors::from_image)
-                        .or_else(|| {
-                            crate::image::artwork::load(std::path::Path::new(&path_for_colors))
-                                .map(|img| crate::utils::DominantColors::from_image(&img))
-                        })
-                        .map(|colors| {
-                            (
-                                song_id,
-                                path_msg_colors,
-                                color_to_array(colors.primary),
-                                color_to_array(colors.secondary),
-                                color_to_array(colors.tertiary),
-                            )
-                        })
-                })
-                .await
-                .ok()
-                .flatten()
-            },
-            |result| match result {
-                Some((song_id, path, primary, secondary, tertiary)) => {
-                    Message::LyricsBackgroundReady(song_id, path, primary, secondary, tertiary)
-                }
-                None => Message::Noop,
-            },
-        );
-
-        (image_task, colors_task)
+            move |result| Message::LyricsBackgroundReady(song_id, generation, result),
+        )
     }
 
     pub(super) fn prepare_lyrics_background_for_cover_path(
@@ -992,7 +927,7 @@ impl App {
             .entries
             .values()
             .find(|entry| entry.path == cover_path);
-        let artwork = entry.and_then(|entry| entry.artwork.clone());
+        let artwork = entry.map(|entry| entry.handle.clone());
         let palette = entry.and_then(|entry| entry.palette.clone());
         let cover_path = cover_path.to_string_lossy().to_string();
         self.playback
@@ -1004,12 +939,23 @@ impl App {
             .preload_coordinator
             .is_background_ready(song_id, Some(&cover_path))
         {
+            if self.background_result_matches_current_song(song_id, &cover_path) {
+                self.install_background_from_coordinator(song_id);
+            }
             return Task::none();
         }
 
-        let (image_task, colors_task) =
-            Self::prepare_background_for_song_task(song_id, cover_path, artwork, palette);
-        Task::batch([image_task, colors_task])
+        let Some(generation) = self.playback.preload_coordinator.begin_background(song_id) else {
+            return Task::none();
+        };
+        let (task, handle) = Self::prepare_background_for_song_task(
+            song_id, generation, cover_path, artwork, palette,
+        )
+        .abortable();
+        self.playback
+            .preload_coordinator
+            .attach_background_task(song_id, generation, handle);
+        task
     }
 
     /// Schedule background prep for adjacent songs in the preload window.
@@ -1157,10 +1103,11 @@ impl App {
     }
 
     /// Install cached background colors + texture from coordinator into shader.
-    fn install_background_from_coordinator(&mut self, song_id: i64) {
+    fn install_background_from_coordinator(&mut self, song_id: i64) -> bool {
         let Some(prepared) = self.playback.preload_coordinator.background_data(song_id) else {
-            return;
+            return false;
         };
+        self.ui.lyrics.background_generation = self.ui.lyrics.background_generation.wrapping_add(1);
 
         let super::preload_coordinator::PreparedBackground {
             cover_path,
@@ -1187,7 +1134,11 @@ impl App {
             tertiary: iced::Color::from_rgba(tertiary[0], tertiary[1], tertiary[2], tertiary[3]),
         };
 
-        if let Some(img) = image::RgbImage::from_raw(width, height, image_data) {
+        if self.ui.lyrics.is_open
+            && self.core.is_window_visible()
+            && !self.core.settings.display.power_saving_mode
+            && let Some(img) = image::RgbImage::from_raw(width, height, image_data)
+        {
             let dynamic_img = image::DynamicImage::ImageRgb8(img);
             self.ui
                 .lyrics
@@ -1199,6 +1150,7 @@ impl App {
             "Installed cached background for song {} from coordinator",
             song_id
         );
+        true
     }
 
     fn engine_lines_to_ui_lines(
@@ -1262,7 +1214,6 @@ impl App {
         self.ui.lyrics.load_error = None;
 
         // Clear engine's cached data for re-layout, but keep the engine instance
-        // (engine is pre-created at app startup to avoid FontSystem::new() delay)
         if let Some(engine_cell) = &self.ui.lyrics.engine {
             let mut engine = engine_cell.borrow_mut();
             engine.reset_for_new_lyrics();
@@ -1611,37 +1562,25 @@ impl App {
     fn update_background_async(&mut self, song: &crate::database::DbSong) -> Task<Message> {
         let song_id = song.id;
 
-        let Some(path) = self.resolved_song_cover_local_path(song) else {
-            self.ui.lyrics.textured_bg_shader.clear_cover();
-            let colors = crate::utils::DominantColors::dark_default();
-            self.ui.lyrics.bg_shader.set_colors(
-                crate::ui::effects::background::color_to_array(colors.primary),
-                crate::ui::effects::background::color_to_array(colors.secondary),
-                crate::ui::effects::background::color_to_array(colors.tertiary),
-            );
-            self.ui.lyrics.bg_colors = colors;
-            return Task::none();
-        };
-        let path = path.to_string_lossy().to_string();
-
-        self.playback
-            .preload_coordinator
-            .ensure_background_slot(song_id, Some(path.clone()));
-
-        // Fast path: coordinator has cached data for this song + cover — install directly
-        if self
-            .playback
-            .preload_coordinator
-            .is_background_ready(song_id, Some(path.as_str()))
-        {
-            self.install_background_from_coordinator(song_id);
+        let path = self.resolved_song_cover_local_path(song);
+        if path.is_none() && self.install_background_from_coordinator(song_id) {
             return Task::none();
         }
-
-        // A GPU texture cache hit does not imply that the coordinator has
-        // colors and texture data for this cover (e.g. Thumbnail -> Hero ->
-        // Thumbnail). Only the readiness check above can skip preparation.
-        self.prepare_lyrics_background_for_cover_path(song_id, std::path::PathBuf::from(path))
+        let generation = self.ui.lyrics.background_generation.wrapping_add(1);
+        self.ui.lyrics.background_generation = generation;
+        let prepare = path.map_or_else(Task::none, |path| {
+            self.prepare_lyrics_background_for_cover_path(song_id, path)
+        });
+        if !self.ui.lyrics.is_open || self.ui.lyrics.background_generation != generation {
+            return prepare;
+        }
+        Task::batch([
+            prepare,
+            Task::perform(
+                async { tokio::time::sleep(std::time::Duration::from_secs(2)).await },
+                move |()| Message::LyricsBackgroundTimeout(song_id, generation),
+            ),
+        ])
     }
 
     /// 只更新歌词页面背景（封面下载完成后调用）

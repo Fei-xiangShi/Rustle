@@ -400,8 +400,7 @@ pub enum Message {
     /// Window resized (for lyrics viewport calculation)
     WindowResized(iced::Size),
     WindowScaleChanged(f32),
-    /// Font system initialized asynchronously (for lyrics text shaping)
-    LyricsFontSystemReady(crate::features::lyrics::engine::SharedFontSystem),
+    LyricsFontSystemReady(Vec<String>),
     /// Lyrics loaded from online (song_id, lyrics_lines)
     LyricsLoaded(i64, Vec<crate::application::lyrics::LyricLine>),
     /// Lyrics loading failed
@@ -432,10 +431,12 @@ pub enum Message {
         std::sync::Arc<Vec<crate::features::lyrics::engine::CachedShapedLine>>,
     ),
     LyricsShapingFailed(i64, u64),
-    /// Background colors extracted asynchronously (song_id, cover_path, primary, secondary, tertiary)
-    LyricsBackgroundReady(i64, String, [f32; 4], [f32; 4], [f32; 4]),
-    /// Album cover image loaded asynchronously for lyrics background (song_id, cover_path, image_data, width, height)
-    LyricsCoverImageReady(i64, String, Vec<u8>, u32, u32),
+    LyricsBackgroundTimeout(i64, u64),
+    LyricsBackgroundReady(
+        i64,
+        u64,
+        Option<crate::app::update::preload_coordinator::PreparedBackground>,
+    ),
 
     // ============ Playback controls ============
     /// Toggle play/pause
@@ -589,6 +590,7 @@ pub enum Message {
     WindowUnfocused,
     /// Window operation completed (for debouncing)
     WindowOperationComplete,
+    ReclaimIdleResources(u64),
 
     // ============ NCM Login ============
     /// Try to auto-login with saved cookies
@@ -691,7 +693,12 @@ pub enum Message {
     ),
     LocalQualitiesReady(Vec<crate::metadata::quality::QualityResult>),
     DownloadCoverVisible(u64, String),
-    DiscoverCoverVisible(u64, crate::image::ImageKind, u64),
+    DiscoverCoverVisible(
+        u64,
+        crate::image::ImageKind,
+        u64,
+        &'static [crate::image::ImageVariant],
+    ),
 
     /// Toggle playlist subscription (subscribe/unsubscribe)
     TogglePlaylistSubscribe(i64),
@@ -1294,12 +1301,8 @@ impl std::fmt::Debug for Message {
             Self::LyricsShapingFailed(id, generation) => {
                 simple!("LyricsShapingFailed", "id={}, gen={}", id, generation)
             }
-            Self::LyricsBackgroundReady(id, _, _, _, _) => {
-                simple!("LyricsBackgroundReady", "id={}", id)
-            }
-            Self::LyricsCoverImageReady(id, _, _, w, h) => {
-                simple!("LyricsCoverImageReady", "id={}, {}x{}", id, w, h)
-            }
+            Self::LyricsBackgroundReady(id, _, _) => simple!("LyricsBackgroundReady", "id={}", id),
+            Self::LyricsBackgroundTimeout(id, _) => simple!("LyricsBackgroundTimeout", "id={}", id),
 
             // Playback controls
             Self::TogglePlayback => simple!("TogglePlayback"),
@@ -1370,6 +1373,7 @@ impl std::fmt::Debug for Message {
             Self::WindowFocused => simple!("WindowFocused"),
             Self::WindowUnfocused => simple!("WindowUnfocused"),
             Self::WindowOperationComplete => simple!("WindowOperationComplete"),
+            Self::ReclaimIdleResources(_) => simple!("ReclaimIdleResources"),
 
             // NCM Login
             Self::TryAutoLogin(retry) => simple!("TryAutoLogin", "retry={}", retry),

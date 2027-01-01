@@ -56,31 +56,37 @@ fn background_slide_scale(slide_y: f32) -> f32 {
 pub struct LyricsEnginePipeline {
     /// The GPU pipeline for text rendering
     gpu_pipeline: Option<LyricsGpuPipeline>,
+    format: wgpu::TextureFormat,
+    last_prepared: Option<std::time::Instant>,
     offscreen: bool,
 }
 
 impl LyricsEnginePipeline {
-    /// Create a new pipeline (uninitialized)
-    pub fn new() -> Self {
-        Self {
-            gpu_pipeline: None,
-            offscreen: false,
-        }
-    }
-}
-
-impl Default for LyricsEnginePipeline {
-    fn default() -> Self {
-        Self::new()
+    fn acquire(&mut self, device: &wgpu::Device) -> &mut LyricsGpuPipeline {
+        self.last_prepared = Some(std::time::Instant::now());
+        self.gpu_pipeline
+            .get_or_insert_with(|| LyricsGpuPipeline::new(device, self.format))
     }
 }
 
 impl Pipeline for LyricsEnginePipeline {
-    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let gpu_pipeline = LyricsGpuPipeline::new(device, format);
+    fn new(_device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
-            gpu_pipeline: Some(gpu_pipeline),
+            format,
+            last_prepared: None,
+            gpu_pipeline: None,
             offscreen: false,
+        }
+    }
+
+    fn trim(&mut self) {
+        if self
+            .last_prepared
+            .is_some_and(|last| last.elapsed() >= crate::memory::IDLE_GRACE)
+        {
+            self.gpu_pipeline = None;
+            self.last_prepared = None;
+            self.offscreen = false;
         }
     }
 }
@@ -446,9 +452,7 @@ impl Primitive for LyricsEnginePrimitive {
         bounds: &Rectangle,
         viewport: &iced::widget::shader::Viewport,
     ) {
-        let Some(gpu_pipeline) = &mut pipeline.gpu_pipeline else {
-            return;
-        };
+        let gpu_pipeline = pipeline.acquire(device);
 
         // Get scale factor for physical pixels
         let scale = viewport.scale_factor();
@@ -471,7 +475,7 @@ impl Primitive for LyricsEnginePrimitive {
         // Compute line styles based on scroll position (using physical pixels)
         let line_styles = self.compute_line_styles_physical(bounds, scale);
 
-        pipeline.offscreen = gpu_pipeline.prepare_frame(
+        let offscreen = gpu_pipeline.prepare_frame(
             device,
             queue,
             LyricsFrame {
@@ -518,6 +522,7 @@ impl Primitive for LyricsEnginePrimitive {
                 },
             );
         }
+        pipeline.offscreen = offscreen;
     }
 
     fn render(
@@ -574,6 +579,25 @@ impl Primitive for LyricsEnginePrimitive {
 #[cfg(test)]
 mod tests {
     use super::{background_slide_progress, background_slide_scale, logical_blur_to_physical};
+
+    #[tokio::test]
+    #[ignore = "requires a local graphics adapter"]
+    async fn gpu_resources_survive_short_gaps_and_rebuild_after_idle() {
+        use super::{LyricsEnginePipeline, Pipeline, wgpu};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+        let mut pipeline =
+            LyricsEnginePipeline::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+        pipeline.acquire(&device);
+        pipeline.trim();
+        assert!(pipeline.gpu_pipeline.is_some());
+        pipeline.last_prepared = Some(std::time::Instant::now() - crate::memory::IDLE_GRACE);
+        pipeline.trim();
+        assert!(pipeline.gpu_pipeline.is_none());
+        pipeline.acquire(&device);
+        assert!(pipeline.gpu_pipeline.is_some());
+    }
 
     #[test]
     fn blur_cap_is_applied_before_physical_scale() {

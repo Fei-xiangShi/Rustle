@@ -4,7 +4,7 @@
 //!
 //! This engine bypasses glyphon's limitations for dynamic lyrics:
 //! - Uses cosmic-text directly for text shaping
-//! - Custom SDF glyph atlas management (MSDF)
+//! - Custom SDF glyph atlas management
 //! - Custom vertex structure with timing data
 //! - GPU-based word-by-word highlighting
 //!
@@ -12,7 +12,7 @@
 //!
 //! - `LyricsEngine`: Main engine managing state, scrolling, and line tracking
 //! - `LyricsGpuPipeline`: GPU pipeline for text rendering with SDF shader
-//! - `SdfCache`: MSDF texture atlas for glyph storage
+//! - `SdfCache`: SDF texture atlas for glyph storage
 //! - `TextShaper`: cosmic-text based text shaping
 //! - `ScrollPhysics`: Physics simulation for smooth scrolling
 //! - `Spring`: Spring-based animation system
@@ -38,7 +38,7 @@ pub mod vertex;
 pub use interlude_dots::InterludeDots;
 pub use line_animation::{AnimationBuffers, LineAnimationManager};
 pub use physics::{ScrollPhysics, ScrollState};
-pub use sdf_cache::{SharedFontSystem, pre_generate_sdf_batch};
+pub use sdf_cache::pre_generate_sdf_batch;
 pub use text_shaper::TextShaper;
 pub use types::{FontConfig, FontSizeConfig, LyricLineData, LyricsLineTraits, WordData};
 

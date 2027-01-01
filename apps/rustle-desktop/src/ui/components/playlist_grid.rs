@@ -19,7 +19,7 @@ fn needs_detail(edge: f32, scale: f32) -> bool {
 #[derive(Default)]
 pub(crate) struct DiscoverCover<'a> {
     pub handle: Option<&'a iced::widget::image::Handle>,
-    request: Option<(u64, ImageKind, u64, u64)>,
+    request: Option<(u64, ImageKind, u64, u64, &'static [ImageVariant])>,
 }
 
 impl<'a> DiscoverCover<'a> {
@@ -28,28 +28,40 @@ impl<'a> DiscoverCover<'a> {
             handle: images.get(kind, id),
             request: None,
         };
-        if needs_detail(edge, images.window_scale.unwrap_or(1.0))
-            && let Some(url) = images.known_sources.get(&(kind, id))
-        {
-            if images.has_current_remote_variant(kind, id, ImageVariant::Detail, url) {
-                cover.handle = images.get_variant(kind, id, ImageVariant::Detail);
-            } else {
-                cover.request = Some((
-                    images.generation,
-                    kind,
-                    id,
-                    crate::image::source_url_digest(url),
-                ));
-            }
+        let Some(url) = images.known_sources.get(&(kind, id)) else {
+            return cover;
+        };
+        let detail = needs_detail(edge, images.window_scale.unwrap_or(1.0));
+        let ready =
+            detail && images.has_current_remote_variant(kind, id, ImageVariant::Detail, url);
+        if ready {
+            cover.handle = images.get_variant(kind, id, ImageVariant::Detail);
         }
+        let footer = kind == ImageKind::PlaylistCover
+            && images.thumbnail_entry(kind, id).is_some_and(|entry| {
+                entry.processing_version.is_some() && entry.playlist_footer_handle.is_none()
+            });
+        let variants: &'static [ImageVariant] = match (footer, detail && !ready) {
+            (true, true) => &[ImageVariant::Thumbnail, ImageVariant::Detail],
+            (true, false) => &[ImageVariant::Thumbnail],
+            (false, true) => &[ImageVariant::Detail],
+            (false, false) => return cover,
+        };
+        cover.request = Some((
+            images.generation,
+            kind,
+            id,
+            crate::image::source_url_digest(url),
+            variants,
+        ));
         cover
     }
 
     pub fn wrap(self, card: Element<'a, Message>) -> Element<'a, Message> {
         let sensor = iced::widget::Sensor::new(card).key(self.request);
-        if let Some((generation, kind, id, _)) = self.request {
+        if let Some((generation, kind, id, _, variants)) = self.request {
             sensor
-                .on_show(move |_| Message::DiscoverCoverVisible(generation, kind, id))
+                .on_show(move |_| Message::DiscoverCoverVisible(generation, kind, id, variants))
                 .into()
         } else {
             sensor.into()
@@ -164,6 +176,48 @@ mod tests {
         assert!(!super::needs_detail(192.0, 1.5));
         assert!(super::needs_detail(192.0, 2.0));
         assert!(super::needs_detail(298.0, 1.0));
+    }
+
+    #[test]
+    fn visible_playlist_recovers_evicted_footer_without_requesting_detail() {
+        let mut images = ImageState::default();
+        let kind = ImageKind::PlaylistCover;
+        let variant = ImageVariant::Thumbnail;
+        let source = "https://example.invalid/cover.jpg";
+        let entry = crate::image::artwork::prepare(
+            kind,
+            variant,
+            std::env::temp_dir().join("playlist.jpg"),
+            source.into(),
+            image::DynamicImage::new_rgb8(300, 300),
+        );
+        images.known_sources.insert((kind, 0), source.into());
+        images.set_reduced_budget(true);
+        for id in 0..20 {
+            images.insert_prepared(kind, id, variant, entry.clone());
+        }
+        images.set_reduced_budget(false);
+        assert!(images.get(kind, 0).is_some());
+        assert!(images.get_playlist_footer(0).is_none());
+        let cover = DiscoverCover::new(&images, kind, 0, 180.0);
+        assert_eq!(cover.request.unwrap().4, &[ImageVariant::Thumbnail]);
+        let large = DiscoverCover::new(&images, kind, 0, 360.0);
+        assert_eq!(
+            large.request.unwrap().4,
+            &[ImageVariant::Thumbnail, ImageVariant::Detail]
+        );
+        assert!(!images.has_current_remote_variant(kind, 0, variant, source));
+        images.insert_prepared(kind, 0, variant, entry);
+        assert!(images.get_playlist_footer(0).is_some());
+        assert!(matches!(
+            images.get(kind, 0),
+            Some(iced::widget::image::Handle::Path(..))
+        ));
+        assert!(
+            DiscoverCover::new(&images, kind, 0, 180.0)
+                .request
+                .is_none()
+        );
     }
 
     #[test]

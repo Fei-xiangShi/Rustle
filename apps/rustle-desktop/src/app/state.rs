@@ -66,7 +66,10 @@ type ImageStateKey = (crate::image::ImageKind, u64, crate::image::ImageVariant);
 pub struct ImageState {
     pub window_scale: Option<f32>,
     pub failures: StateMap<ImageStateKey, std::time::Instant>,
-    pub song_lru: VecDeque<ImageStateKey>,
+    resident_images: VecDeque<ImageStateKey>,
+    new_song_sources: usize,
+    reduced_budget: bool,
+    pub current_cover: Option<(crate::image::ImageKind, u64)>,
     pub artwork_epoch: u64,
     /// Completion identity is unique even when a source changes within one route.
     next_image_request: u64,
@@ -94,7 +97,6 @@ pub struct ImageEntry {
     /// Actual file used for extraction; distinct from the stable render identity.
     pub backing_file: Option<PathBuf>,
     pub palette: Option<crate::utils::ColorPalette>,
-    pub artwork: Option<std::sync::Arc<image::DynamicImage>>,
     pub path: PathBuf,
     pub handle: iced::widget::image::Handle,
     pub playlist_footer_handle: Option<iced::widget::image::Handle>,
@@ -104,6 +106,20 @@ pub struct ImageEntry {
     pub source_url: Option<String>,
     pub source_url_digest: Option<u64>,
     pub processing_version: Option<u8>,
+}
+
+impl ImageEntry {
+    fn pixel_bytes(&self) -> usize {
+        use iced::widget::image::Handle;
+        std::iter::once(&self.handle)
+            .chain(self.playlist_footer_handle.as_ref())
+            .map(|handle| match handle {
+                Handle::Rgba { pixels, .. } => pixels.len(),
+                Handle::Bytes(_, bytes) => bytes.len(),
+                Handle::Path(..) => 0,
+            })
+            .sum()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +155,95 @@ pub struct ImageInFlight {
 }
 
 impl ImageState {
+    pub fn clear_images(&mut self) {
+        self.entries.clear();
+        self.resident_images.clear();
+    }
+
+    pub fn touch_image(&mut self, key: ImageStateKey) {
+        if let Some(index) = self.resident_images.iter().position(|item| *item == key) {
+            self.resident_images.remove(index);
+            self.resident_images.push_back(key);
+        }
+    }
+
+    pub(crate) fn set_reduced_budget(&mut self, reduced: bool) {
+        if self.reduced_budget && !reduced {
+            self.artwork_epoch = self.artwork_epoch.wrapping_add(1);
+        }
+        self.reduced_budget = reduced;
+        if reduced {
+            self.trim_images();
+            self.prune_image_metadata();
+        }
+    }
+
+    fn prune_image_metadata(&mut self) {
+        use crate::image::{ImageKind, ImageVariant};
+        self.new_song_sources = 0;
+        self.failures
+            .retain(|_, failed| failed.elapsed() < crate::memory::IMAGE_RETRY);
+        self.known_sources.retain(|&(kind, id), _| {
+            !matches!(kind, ImageKind::LocalSongCover | ImageKind::SongCover)
+                || self.current_cover == Some((kind, id))
+                || self.resolving_sources.contains(&(kind, id))
+                || [
+                    ImageVariant::Thumbnail,
+                    ImageVariant::Detail,
+                    ImageVariant::Hero,
+                ]
+                .into_iter()
+                .any(|variant| {
+                    let key = (kind, id, variant);
+                    self.entries.contains_key(&key)
+                        || self.queued.contains(&key)
+                        || self.failures.contains_key(&key)
+                })
+        });
+        self.source_resolution_attempts
+            .retain(|key| Some(*key) == self.current_cover || self.resolving_sources.contains(key));
+    }
+
+    fn trim_images(&mut self) {
+        use crate::image::ImageKind;
+        let budget = if self.reduced_budget {
+            crate::memory::HIDDEN_IMAGE_BYTES
+        } else {
+            crate::memory::IMAGE_CACHE_BYTES
+        };
+        let mut bytes: usize = self
+            .resident_images
+            .iter()
+            .filter_map(|key| self.entries.get(key))
+            .map(ImageEntry::pixel_bytes)
+            .sum();
+        while bytes > budget || self.resident_images.len() > crate::memory::IMAGE_CACHE_ENTRIES {
+            let Some(index) = self
+                .resident_images
+                .iter()
+                .position(|key| self.current_cover != Some((key.0, key.1)))
+            else {
+                break;
+            };
+            let Some(key) = self.resident_images.remove(index) else {
+                break;
+            };
+            let Some(entry) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            bytes -= entry.pixel_bytes();
+            if !matches!(key.0, ImageKind::SongCover | ImageKind::LocalSongCover)
+                && let Some(path) = &entry.backing_file
+                && !crate::domain::formats::is_audio_file(path)
+            {
+                entry.handle = iced::widget::image::Handle::from_path(path.clone());
+                entry.playlist_footer_handle = None;
+            } else {
+                self.entries.remove(&key);
+            }
+        }
+    }
+
     pub fn insert_prepared(
         &mut self,
         kind: crate::image::ImageKind,
@@ -147,6 +252,16 @@ impl ImageState {
         mut entry: ImageEntry,
     ) {
         let key = (kind, id, variant);
+        if kind == crate::image::ImageKind::PlaylistCover
+            && variant == crate::image::ImageVariant::Thumbnail
+            && let Some(previous) = self.entries.get(&key)
+            && previous.playlist_footer_handle.is_none()
+            && previous.backing_file.is_some()
+            && previous.backing_file == entry.backing_file
+            && matches!(previous.handle, iced::widget::image::Handle::Path(..))
+        {
+            entry.handle = previous.handle.clone();
+        }
         // Identical content keeps its GPU handle and prepared background identity.
         if matches!(
             kind,
@@ -157,37 +272,30 @@ impl ImageState {
             .filter(|previous| previous.path == entry.path)
         {
             entry.handle = previous.handle.clone();
-            entry.artwork = previous.artwork.clone();
             entry.palette = previous.palette.clone();
         }
         if matches!(
             kind,
             crate::image::ImageKind::SongCover | crate::image::ImageKind::LocalSongCover
-        ) {
-            if variant == crate::image::ImageVariant::Hero {
-                self.entries.retain(|candidate, _| {
-                    candidate.2 != crate::image::ImageVariant::Hero
-                        || !matches!(
-                            candidate.0,
-                            crate::image::ImageKind::SongCover
-                                | crate::image::ImageKind::LocalSongCover
-                        )
-                        || *candidate == key
-                });
-                self.song_lru.retain(|candidate| {
-                    candidate.2 != crate::image::ImageVariant::Hero || *candidate == key
-                });
-            }
-            self.song_lru.retain(|existing| *existing != key);
-            self.song_lru.push_back(key);
-            while self.song_lru.len() > 128 {
-                if let Some(old) = self.song_lru.pop_front() {
-                    self.entries.remove(&old);
-                }
-            }
+        ) && variant == crate::image::ImageVariant::Hero
+        {
+            self.entries.retain(|candidate, _| {
+                candidate.2 != crate::image::ImageVariant::Hero
+                    || !matches!(
+                        candidate.0,
+                        crate::image::ImageKind::SongCover
+                            | crate::image::ImageKind::LocalSongCover
+                    )
+                    || *candidate == key
+            });
+            self.resident_images
+                .retain(|candidate| self.entries.contains_key(candidate));
         }
+        self.resident_images.retain(|existing| *existing != key);
+        self.resident_images.push_back(key);
         self.failures.remove(&key);
         self.entries.insert(key, entry);
+        self.trim_images();
     }
 
     pub(crate) fn thumbnail_entry(
@@ -309,7 +417,6 @@ impl ImageState {
             ImageEntry {
                 backing_file: Some(path.clone()),
                 palette: None,
-                artwork: None,
                 path,
                 handle,
                 playlist_footer_handle,
@@ -360,6 +467,8 @@ impl ImageState {
     /// Daily Recommend playlist) reuse an application-level ID while their
     /// cover URL changes between refreshes.
     pub fn invalidate(&mut self, kind: crate::image::ImageKind, id: u64) {
+        self.resident_images
+            .retain(|key| (key.0, key.1) != (kind, id));
         self.entries
             .retain(|(entry_kind, entry_id, _), _| (*entry_kind, *entry_id) != (kind, id));
         let mut retained = StateMap::default();
@@ -394,7 +503,7 @@ impl ImageState {
         self.invalidate(kind, id);
         for (key, mut entry) in retained {
             entry.processing_version = None;
-            self.entries.insert(key, entry);
+            self.insert_prepared(key.0, key.1, key.2, entry);
         }
         if let Some(source) = source {
             self.known_sources.insert((kind, id), source);
@@ -498,12 +607,24 @@ impl ImageState {
         if self
             .failures
             .get(&key)
-            .is_some_and(|failed| failed.elapsed() < std::time::Duration::from_secs(30))
+            .is_some_and(|failed| failed.elapsed() < crate::memory::IMAGE_RETRY)
         {
             return false;
         }
-        self.known_sources.insert((kind, id), url.clone());
+        if self.known_sources.get(&(kind, id)) != Some(&url) {
+            if matches!(
+                kind,
+                crate::image::ImageKind::SongCover | crate::image::ImageKind::LocalSongCover
+            ) {
+                if self.new_song_sources >= crate::memory::IMAGE_CACHE_ENTRIES {
+                    self.prune_image_metadata();
+                }
+                self.new_song_sources += 1;
+            }
+            self.known_sources.insert((kind, id), url.clone());
+        }
         if self.has_current_remote_variant(kind, id, variant, &url) {
+            self.touch_image(key);
             return false;
         }
 
@@ -593,6 +714,9 @@ impl ImageState {
         self.entries.get(&(kind, id, variant)).is_some_and(|entry| {
             entry.source_url_digest == Some(crate::image::source_url_digest(source_url))
                 && entry.processing_version == Some(crate::image::IMAGE_PROCESSING_VERSION)
+                && (kind != crate::image::ImageKind::PlaylistCover
+                    || variant != crate::image::ImageVariant::Thumbnail
+                    || entry.playlist_footer_handle.is_some())
         })
     }
 
@@ -701,6 +825,7 @@ impl ImageState {
         self.pending
             .retain(|request| request.scope == ImageRequestScope::Global);
         self.rebuild_queued_keys();
+        self.prune_image_metadata();
         self.generation = self.generation.wrapping_add(1);
         self.viewport_generation = self.viewport_generation.wrapping_add(1);
     }
@@ -726,6 +851,27 @@ impl ImageState {
 #[cfg(test)]
 mod image_state_tests {
     use super::*;
+
+    #[test]
+    fn song_sources_follow_viewport_global_and_current_ownership() {
+        use crate::image::ImageKind;
+        let mut state = ImageState::default();
+        let kind = ImageKind::SongCover;
+        state.current_cover = Some((kind, 1));
+        state.known_sources.insert((kind, 1), "current".into());
+        state
+            .known_sources
+            .insert((ImageKind::PlaylistCover, 2), "collection".into());
+        state.enqueue_with_scope(kind, 3, "pending".into(), ImageRequestScope::Global);
+        for id in 4..1000 {
+            state.enqueue_with_scope(kind, id, id.to_string(), ImageRequestScope::Viewport);
+            state.reconcile_viewport_requests(&Default::default());
+        }
+        assert!(state.known_sources.len() <= crate::memory::IMAGE_CACHE_ENTRIES + 3);
+        state.cancel_pending_and_inflight();
+        assert_eq!(state.known_sources.len(), 3);
+        assert!(state.known_sources.contains_key(&(kind, 3)));
+    }
 
     #[test]
     fn promoted_request_schedules_latest_source_on_completion() {
@@ -813,6 +959,44 @@ mod image_state_tests {
     }
 
     #[test]
+    fn hidden_image_budget_protects_current_artwork_and_expires_failures() {
+        use crate::image::{ImageKind, ImageVariant};
+        let kind = ImageKind::SongCover;
+        let variant = ImageVariant::Thumbnail;
+        let mut state = ImageState {
+            current_cover: Some((kind, 0)),
+            ..Default::default()
+        };
+        let entry = crate::image::artwork::prepare(
+            kind,
+            variant,
+            "artwork://test".into(),
+            "source".into(),
+            image::DynamicImage::new_rgb8(300, 300),
+        );
+        for id in 0..40 {
+            state.insert_prepared(kind, id, variant, entry.clone());
+        }
+        let before = state.entries.len();
+        state.failures.insert(
+            (kind, 42, variant),
+            std::time::Instant::now() - crate::memory::IMAGE_RETRY,
+        );
+        state.set_reduced_budget(true);
+        assert!(state.failures.is_empty());
+        assert!(state.entries.len() < before);
+        assert!(state.get(kind, 0).is_some());
+        state.insert_prepared(kind, 41, variant, entry.clone());
+        assert!(state.entries.len() * entry.pixel_bytes() <= crate::memory::HIDDEN_IMAGE_BYTES);
+        let reduced = state.entries.len();
+        let epoch = state.artwork_epoch;
+        state.set_reduced_budget(false);
+        assert_ne!(state.artwork_epoch, epoch);
+        state.insert_prepared(kind, 42, variant, entry);
+        assert_eq!(state.entries.len(), reduced + 1);
+    }
+
+    #[test]
     fn song_artwork_memory_is_bounded() {
         let mut state = ImageState::default();
         for id in 0..140 {
@@ -830,10 +1014,83 @@ mod image_state_tests {
                 entry,
             );
         }
-        assert_eq!(state.song_lru.len(), 128);
+        assert_eq!(state.resident_images.len(), 128);
         assert_eq!(state.entries.len(), 128);
         assert!(state.get(crate::image::ImageKind::SongCover, 0).is_none());
         assert!(state.get(crate::image::ImageKind::SongCover, 139).is_some());
+    }
+
+    #[test]
+    fn pixel_budget_is_shared_and_keeps_the_current_song() {
+        use crate::image::{ImageKind, ImageVariant};
+        let song = ImageKind::SongCover;
+        let mut state = ImageState {
+            current_cover: Some((song, 0)),
+            ..Default::default()
+        };
+        let variant = ImageVariant::Thumbnail;
+        let mut entry = crate::image::artwork::prepare(
+            song,
+            variant,
+            PathBuf::from("artwork://0"),
+            "source".into(),
+            image::DynamicImage::new_rgb8(300, 300),
+        );
+        assert_eq!(entry.pixel_bytes(), 300 * 300 * 4);
+        state.insert_prepared(song, 0, variant, entry.clone());
+        state.insert_prepared(song, 1, variant, entry.clone());
+        state.insert_prepared(song, 2, variant, entry.clone());
+        state.touch_image((song, 1, variant));
+        let capacity = crate::memory::IMAGE_CACHE_BYTES / entry.pixel_bytes();
+        for id in 3..=capacity as u64 {
+            state.insert_prepared(ImageKind::LocalSongCover, id, variant, entry.clone());
+        }
+        assert!(state.get(song, 0).is_some());
+        assert!(state.get(song, 1).is_some());
+        assert!(state.get(song, 2).is_none());
+        assert_eq!(state.entries.len(), capacity);
+        entry.playlist_footer_handle = Some(iced::widget::image::Handle::from_rgba(
+            160,
+            56,
+            vec![0; 160 * 56 * 4],
+        ));
+        assert_eq!(entry.pixel_bytes(), (300 * 300 + 160 * 56) * 4);
+        state.insert_prepared(ImageKind::PlaylistCover, 9, variant, entry);
+        assert!(
+            state
+                .entries
+                .values()
+                .map(ImageEntry::pixel_bytes)
+                .sum::<usize>()
+                <= crate::memory::IMAGE_CACHE_BYTES
+        );
+        state.invalidate(song, 0);
+        assert!(!state.resident_images.contains(&(song, 0, variant)));
+        state.clear_images();
+        assert!(state.resident_images.is_empty());
+        assert!(state.entries.is_empty());
+    }
+
+    #[test]
+    fn evicted_collection_artwork_keeps_a_file_fallback() {
+        use crate::image::{ImageKind, ImageVariant};
+        let mut state = ImageState::default();
+        let variant = ImageVariant::Detail;
+        let kind = ImageKind::AlbumCover;
+        let mut entry = crate::image::artwork::prepare(
+            kind,
+            variant,
+            PathBuf::from("cover.jpg"),
+            "source".into(),
+            image::DynamicImage::new_rgb8(600, 600),
+        );
+        entry.backing_file = Some(PathBuf::from("cover.jpg"));
+        for id in 0..=crate::memory::IMAGE_CACHE_BYTES / entry.pixel_bytes() {
+            state.insert_prepared(kind, id as u64, variant, entry.clone());
+        }
+        let old = &state.entries[&(kind, 0, variant)];
+        assert_eq!(old.pixel_bytes(), 0);
+        assert!(matches!(old.handle, iced::widget::image::Handle::Path(..)));
     }
 
     #[test]
@@ -1339,6 +1596,7 @@ pub struct App {
 
 /// Core Infrastructure & Services
 pub struct CoreState {
+    pub(crate) memory: crate::memory::Lifecycle,
     pub db: Option<Arc<Database>>,
     pub db_error: Option<String>,
     /// Download manager for offline downloads
@@ -1439,6 +1697,7 @@ impl CoreState {
             global_hotkeys: None,
             window_restore_mode: iced::window::Mode::Windowed,
             window_visibility: WindowVisibilityState::Visible,
+            memory: Default::default(),
             window_focused: true,
             window_maximized: false,
             window_operation_pending: false,
@@ -2064,8 +2323,8 @@ impl App {
     }
 
     /// List all installed font families available for lyrics rendering.
-    pub(crate) fn lyrics_font_families(&self) -> Vec<String> {
-        self.ui.lyrics.font_families.clone()
+    pub(crate) fn lyrics_font_families(&self) -> &[String] {
+        &self.ui.lyrics.font_families
     }
 
     pub(crate) fn audio_policy_revision(&self) -> u32 {
@@ -2689,17 +2948,14 @@ impl UiState {
                 lines: Vec::new(),
                 last_update: None,
                 bg_colors: crate::utils::DominantColors::dark_default(),
+                background_generation: 0,
                 // Initialized directly as requested
                 bg_shader: LyricsBackgroundProgram::new(),
                 textured_bg_shader: TexturedBackgroundProgram::new(),
-                // Engine will be created lazily when FontSystem is ready
-                // This avoids blocking app startup with FontSystem::new()
                 engine: None,
                 shader_elapsed_ms: 0.0,
                 cached_engine_lines: None,
                 cached_shaped_lines: None,
-                // FontSystem will be created asynchronously
-                shared_font_system: None,
                 font_families: Vec::new(),
                 display_font: iced::Font::DEFAULT,
                 // Conservative bootstrap values; the mounted renderer's
@@ -3428,6 +3684,7 @@ pub struct LyricsState {
 
     // Visuals & Shaders
     pub bg_colors: crate::utils::DominantColors,
+    pub background_generation: u64,
     pub bg_shader: LyricsBackgroundProgram,
     pub textured_bg_shader: TexturedBackgroundProgram,
     /// 歌词引擎 (RefCell 用于 view() 中的内部可变性)
@@ -3441,8 +3698,6 @@ pub struct LyricsState {
     /// 文本布局的唯一数据源
     pub cached_shaped_lines:
         Option<std::sync::Arc<Vec<crate::features::lyrics::engine::CachedShapedLine>>>,
-    /// Shared font system for async text shaping (created asynchronously at app startup)
-    pub shared_font_system: Option<crate::features::lyrics::engine::SharedFontSystem>,
     /// Resolved once on initialization or selection, shared by all text modes.
     pub display_font: iced::Font,
     pub font_families: Vec<String>,

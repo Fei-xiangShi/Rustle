@@ -710,7 +710,7 @@ impl LyricsGpuPipeline {
 mod tests {
     use super::*;
     use crate::features::lyrics::engine::{
-        CachedShapedLine, LyricLineData, LyricsLineTraits, TextShaper, WordData, sdf_cache,
+        CachedShapedLine, LyricLineData, LyricsLineTraits, TextShaper, WordData,
         types::ComputedLineStyle,
     };
     use std::sync::Arc;
@@ -723,9 +723,7 @@ mod tests {
         let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
         let format = TextureFormat::Rgba8Unorm;
         let mut pipeline = LyricsGpuPipeline::new(&device, format);
-        let fonts = Arc::new(Mutex::new(cosmic_text::FontSystem::new()));
-        sdf_cache::set_global_font_system(fonts.clone());
-        let shaper = TextShaper::new(fonts);
+        let shaper = TextShaper::default();
         let words = vec![WordData {
             text: "Music".into(),
             start_ms: 5000,

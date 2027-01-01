@@ -1,16 +1,30 @@
 //! Blocking artwork decoding. Audio tags are authoritative; no song JPEG cache.
 use super::{ImageKind, ImageVariant};
 use crate::app::ImageEntry;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 pub fn load(path: &Path) -> Option<image::DynamicImage> {
     if crate::domain::formats::is_audio_file(path) {
         return rustle_media::cover::read_audio_cover(path).ok().flatten();
     }
     image::open(path).ok()
+}
+
+pub fn background_rgb(handle: &iced::widget::image::Handle) -> Option<(Vec<u8>, u32, u32)> {
+    let iced::widget::image::Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    } = handle
+    else {
+        return None;
+    };
+    let source =
+        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(*width, *height, pixels.as_ref())?;
+    let small = image::imageops::resize(&source, 32, 32, image::imageops::FilterType::Nearest);
+    let rgb = image::DynamicImage::ImageRgba8(small).into_rgb8();
+    Some((rgb.into_raw(), 32, 32))
 }
 
 pub fn prepare(
@@ -28,17 +42,7 @@ pub fn prepare(
         image
     };
     let dimensions = Some((image.width(), image.height()));
-    let pixels = image.to_rgba8();
-    if matches!(kind, ImageKind::SongCover | ImageKind::LocalSongCover) {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        dimensions.hash(&mut hash);
-        pixels.as_raw().hash(&mut hash);
-        // A request's cancellation generation is never artwork identity.
-        path = PathBuf::from(format!("{}/content-{:016x}", path.display(), hash.finish()));
-    }
-    let handle =
-        iced::widget::image::Handle::from_rgba(pixels.width(), pixels.height(), pixels.into_raw());
+    let palette = crate::utils::DominantColors::from_image(&image);
     let playlist_footer_handle =
         (kind == ImageKind::PlaylistCover && variant == ImageVariant::Thumbnail).then(|| {
             let processed =
@@ -49,14 +53,24 @@ pub fn prepare(
                 processed.data,
             )
         });
+    let pixels = image.into_rgba8();
+    if matches!(kind, ImageKind::SongCover | ImageKind::LocalSongCover) {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        dimensions.hash(&mut hash);
+        pixels.as_raw().hash(&mut hash);
+        // A request's cancellation generation is never artwork identity.
+        path = PathBuf::from(format!("{}/content-{:016x}", path.display(), hash.finish()));
+    }
+    let handle =
+        iced::widget::image::Handle::from_rgba(pixels.width(), pixels.height(), pixels.into_raw());
     ImageEntry {
         backing_file,
-        palette: Some(crate::utils::DominantColors::from_image(&image)),
+        palette: Some(palette),
         path,
         handle,
         dimensions,
         playlist_footer_handle,
-        artwork: Some(Arc::new(image)),
         source_url_digest: Some(super::source_url_digest(&source)),
         processing_version: Some(super::IMAGE_PROCESSING_VERSION),
         source_url: Some(source),
@@ -87,12 +101,30 @@ mod tests {
     }
 
     #[test]
+    fn background_reuses_the_rendered_pixels_without_alpha() {
+        let image = image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(2, 1, vec![4, 5, 6, 0, 7, 8, 9, 140]).unwrap(),
+        );
+        let expected = image::DynamicImage::ImageRgb8(image.to_rgb8())
+            .resize_exact(32, 32, image::imageops::FilterType::Nearest)
+            .into_rgb8()
+            .into_raw();
+        let prepared = prepare(
+            ImageKind::LocalSongCover,
+            ImageVariant::Thumbnail,
+            "artwork://test".into(),
+            "test".into(),
+            image,
+        );
+        assert_eq!(background_rgb(&prepared.handle), Some((expected, 32, 32)));
+    }
+
+    #[test]
     fn cached_thumbnail_keeps_its_full_palette_when_hero_arrives() {
         let mut state = crate::app::ImageState::default();
         let kind = ImageKind::SongCover;
         let thumbnail = entry(200, "thumbnail");
-        let expected =
-            crate::utils::DominantColors::from_image(thumbnail.artwork.as_ref().unwrap());
+        let expected = thumbnail.palette.clone().unwrap();
         let handle = thumbnail.handle.id();
         state.insert_prepared(kind, 42, ImageVariant::Thumbnail, thumbnail);
         let check = |state: &crate::app::ImageState| {
@@ -179,7 +211,10 @@ mod tests {
             decoded,
         );
         assert_eq!(prepared.dimensions, Some((8, 8)));
-        assert!(prepared.artwork.is_some());
+        assert!(matches!(
+            prepared.handle,
+            iced::widget::image::Handle::Rgba { .. }
+        ));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         let cache_dir = root.join("covers");
         let cache = rustle_media::cover::CoverCache::new(

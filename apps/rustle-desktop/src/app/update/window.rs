@@ -323,6 +323,10 @@ impl App {
                 self.core.window_visibility =
                     finalize_window_visibility(self.current_visible_mode());
                 self.sync_audio_analysis_state();
+                if self.core.is_window_visible() {
+                    self.ui.image_state.set_reduced_budget(false);
+                    return Some(self.resume_lyrics_rendering());
+                }
                 Some(Task::none())
             }
 

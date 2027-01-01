@@ -9,6 +9,7 @@
 //! - 位置使用 cosmic-text 的布局，尺寸使用 SDF 的度量
 
 use crate::features::lyrics::engine::sdf_generator::{SdfBitmap, SdfGenerator};
+use crate::memory::MAX_CACHED_BITMAPS;
 use cosmic_text::{CacheKey, FontSystem, SubpixelBin, SwashCache};
 use iced::wgpu;
 use iced::wgpu::{Device, Queue};
@@ -17,27 +18,43 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
-/// 共享字体系统类型
-pub type SharedFontSystem = Arc<Mutex<FontSystem>>;
+static FONT_JOBS: RwLock<()> = RwLock::new(());
 
-// ---- 全局单例 ----
-
-/// Shared lyrics FontSystem. Iced owns a separate system for ordinary UI text.
-static GLOBAL_FONT_SYSTEM: LazyLock<RwLock<Option<SharedFontSystem>>> =
-    LazyLock::new(|| RwLock::new(None));
-
-/// 注册全局 FontSystem（在 `init_font_system()` 完成后调用）
-pub fn set_global_font_system(fs: SharedFontSystem) {
-    *GLOBAL_FONT_SYSTEM.write() = Some(fs);
+pub(crate) fn active_font_job(
+    cancelled: &AtomicBool,
+) -> Option<parking_lot::RwLockReadGuard<'static, ()>> {
+    let guard = FONT_JOBS.read();
+    (!cancelled.load(Ordering::Relaxed)).then_some(guard)
 }
 
-/// 获取全局 FontSystem
-pub fn global_font_system() -> SharedFontSystem {
-    GLOBAL_FONT_SYSTEM
-        .read()
-        .as_ref()
-        .cloned()
-        .expect("Global FontSystem not initialized. Call set_global_font_system first.")
+pub(crate) fn reset_font_caches() {
+    let _exclusive = FONT_JOBS.write();
+    let mut swash = GLOBAL_SWASH.lock();
+    let mut fonts = iced::advanced::graphics::text::font_system()
+        .write()
+        .expect("lock iced font system");
+    release_font_data(fonts.raw());
+    *swash = SwashCache::new();
+    *GLOBAL_BITMAPS.lock() = GlyphBitmapCache::default();
+}
+
+pub(crate) fn release_glyphs() {
+    let _exclusive = FONT_JOBS.write();
+    *GLOBAL_SWASH.lock() = SwashCache::new();
+    *GLOBAL_BITMAPS.lock() = GlyphBitmapCache::default();
+}
+
+fn release_font_data(fonts: &mut FontSystem) {
+    let mut db = std::mem::take(fonts.db_mut());
+    let mapped: Vec<_> = db
+        .faces()
+        .filter(|face| matches!(face.source, cosmic_text::fontdb::Source::SharedFile(..)))
+        .map(|face| face.id)
+        .collect();
+    for id in mapped {
+        db.make_face_data_unshared(id);
+    }
+    *fonts = FontSystem::new_with_locale_and_db(fonts.locale().to_owned(), db);
 }
 
 /// A completed empty glyph is a cache hit too. Per-key cells prevent a preload
@@ -51,7 +68,6 @@ struct GlyphBitmapCache {
     insertion_order: VecDeque<CacheKey>,
 }
 
-const MAX_CACHED_BITMAPS: usize = 8192;
 static GLOBAL_BITMAPS: LazyLock<Mutex<GlyphBitmapCache>> = LazyLock::new(Mutex::default);
 static GLOBAL_SWASH: LazyLock<Mutex<SwashCache>> = LazyLock::new(|| Mutex::new(SwashCache::new()));
 
@@ -102,8 +118,10 @@ fn generate_bitmap(cache_key: CacheKey) -> GlyphBitmap {
     };
     let image = {
         let mut swash = GLOBAL_SWASH.lock();
-        let font_system = global_font_system();
-        swash.get_image_uncached(&mut font_system.lock(), cache_key)
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("lock iced font system");
+        swash.get_image_uncached(fonts.raw(), cache_key)
     }?;
     generator.generate_from_swash_image(&image).map(Arc::new)
 }
@@ -154,7 +172,6 @@ struct AtlasRow {
 /// SDF 纹理图集
 pub struct SdfAtlas {
     generation: u64,
-    /// GPU 纹理（RGB 格式）
     texture: wgpu::Texture,
     /// 缓存的字形信息
     glyphs: HashMap<SdfGlyphKey, SdfGlyphInfo>,
@@ -170,8 +187,6 @@ pub struct SdfAtlas {
 impl SdfAtlas {
     /// 创建新的 SDF 图集
     pub fn new(device: &Device) -> Self {
-        // 使用 Rgba8Unorm 格式，因为 wgpu 不支持 Rgb8Unorm
-        // 我们会在上传时将 RGB 数据转换为 RGBA
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("SDF Glyph Atlas"),
             size: wgpu::Extent3d {
@@ -182,7 +197,7 @@ impl SdfAtlas {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -227,9 +242,6 @@ impl SdfAtlas {
         // 在图集中分配空间
         let (x, y) = self.allocate(bitmap.width, bitmap.height)?;
 
-        // 将单通道 SDF 数据转换为 RGBA
-        let rgba_data = sdf_to_rgba(&bitmap.data);
-
         // 上传到 GPU
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -238,10 +250,10 @@ impl SdfAtlas {
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba_data,
+            &bitmap.data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bitmap.width * 4),
+                bytes_per_row: Some(bitmap.width),
                 rows_per_image: Some(bitmap.height),
             },
             wgpu::Extent3d {
@@ -314,7 +326,7 @@ impl SdfAtlas {
         self.y_cursor = 0;
 
         // 清空纹理
-        let clear_data = vec![0u8; (self.width * self.height * 4) as usize];
+        let clear_data = vec![0u8; (self.width * self.height) as usize];
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -325,7 +337,7 @@ impl SdfAtlas {
             &clear_data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(self.width * 4),
+                bytes_per_row: Some(self.width),
                 rows_per_image: Some(self.height),
             },
             wgpu::Extent3d {
@@ -335,18 +347,6 @@ impl SdfAtlas {
             },
         );
     }
-}
-
-/// 将单通道 SDF 数据转换为 RGBA（R=G=B=SDF, A=255）
-fn sdf_to_rgba(sdf: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(sdf.len() * 4);
-    for &v in sdf {
-        rgba.push(v); // R
-        rgba.push(v); // G
-        rgba.push(v); // B
-        rgba.push(255); // A (完全不透明)
-    }
-    rgba
 }
 
 /// GPU atlas owner. CPU bitmap generation is shared across all consumers.
@@ -428,13 +428,19 @@ impl SdfCache {
 
 /// Warm shared CPU bitmaps before publishing layout. Stop obsolete work between
 /// glyphs and publish each result immediately for overlapping song preloads.
-pub fn pre_generate_sdf_batch(cache_keys: &[CacheKey], cancelled: &AtomicBool) -> usize {
+pub fn pre_generate_sdf_batch(
+    cache_keys: impl IntoIterator<Item = CacheKey>,
+    cancelled: &AtomicBool,
+) -> usize {
     let mut seen = HashSet::new();
     let mut generated = 0;
-    for &key in cache_keys {
-        if cancelled.load(Ordering::Relaxed) {
+    for key in cache_keys {
+        if seen.len() >= MAX_CACHED_BITMAPS {
             break;
         }
+        let Some(_job) = active_font_job(cancelled) else {
+            break;
+        };
         let key = base_sdf_cache_key(key);
         if !seen.insert(key) {
             continue;
@@ -452,6 +458,94 @@ pub fn pre_generate_sdf_batch(cache_keys: &[CacheKey], cancelled: &AtomicBool) -
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires installed CJK fonts and isolated process memory sampling"]
+    fn font_switch_memory_probe() {
+        use crate::features::lyrics::engine::{FontConfig, TextShaper};
+        let families = [
+            "Noto Sans CJK SC",
+            "Noto Serif CJK SC",
+            "Source Han Sans CN",
+            "Source Han Serif CN",
+            "Microsoft JhengHei",
+            "DengXian",
+            "KaiTi",
+            "SimSun",
+            "FangSong",
+        ];
+        for reset in [false, true] {
+            reset_font_caches();
+            let mut first = None;
+            for family in families.into_iter().chain([families[0]]) {
+                if reset {
+                    reset_font_caches();
+                }
+                let shaper = TextShaper::with_config(FontConfig::with_family(family));
+                let shaped = shaper.shape_simple("中文歌词测试 Rustle", 48.0, 800.0);
+                let keys: Vec<_> = shaped.glyphs.iter().map(|glyph| glyph.cache_key).collect();
+                assert!(!keys.is_empty());
+                pre_generate_sdf_batch(keys.iter().copied(), &AtomicBool::new(false));
+                if family == families[0] {
+                    assert_eq!(first.get_or_insert_with(|| keys.clone()), &keys);
+                }
+                let mut font_file = false;
+                let mut resident = 0;
+                let mut mappings = 0;
+                for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
+                    if line
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|token| token.contains('-'))
+                    {
+                        font_file = [".ttc", ".ttf", ".otf"]
+                            .iter()
+                            .any(|suffix| line.ends_with(suffix));
+                        mappings += usize::from(font_file);
+                    } else if font_file && line.starts_with("Rss:") {
+                        resident += line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap()
+                            .parse::<usize>()
+                            .unwrap();
+                    }
+                }
+                eprintln!("reset={reset} {family}: {mappings} mappings, {resident} KiB");
+            }
+        }
+    }
+
+    #[test]
+    fn reset_releases_mappings_and_preserves_face_ids() {
+        use cosmic_text::fontdb::{Database, Source};
+        let mut db = Database::new();
+        db.load_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fonts/RustleSdfTest.ttf"
+        ))
+        .unwrap();
+        let id = db.faces().next().unwrap().id;
+        let mut fonts = FontSystem::new_with_locale_and_db("zh-CN".into(), db);
+        for _ in 0..5 {
+            let font = fonts.get_font(id, cosmic_text::Weight::NORMAL).unwrap();
+            let weak = Arc::downgrade(&font);
+            drop(font);
+            let Source::SharedFile(_, data) = &fonts.db().face(id).unwrap().source else {
+                panic!("expected mapped font")
+            };
+            let mapping = Arc::downgrade(data);
+            release_font_data(&mut fonts);
+            assert_eq!(fonts.locale(), "zh-CN");
+            assert!(weak.upgrade().is_none());
+            assert!(mapping.upgrade().is_none());
+            assert!(matches!(
+                fonts.db().face(id).unwrap().source,
+                Source::File(_)
+            ));
+        }
+    }
 
     fn key(glyph_id: u16) -> CacheKey {
         CacheKey::new(
@@ -557,6 +651,6 @@ mod tests {
 
     #[test]
     fn cancelled_batch_does_not_initialize_fonts_or_rasterize() {
-        assert_eq!(pre_generate_sdf_batch(&[key(0)], &AtomicBool::new(true)), 0);
+        assert_eq!(pre_generate_sdf_batch([key(0)], &AtomicBool::new(true)), 0);
     }
 }

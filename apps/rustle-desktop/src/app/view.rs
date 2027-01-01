@@ -119,7 +119,6 @@ impl App {
             && self.playback.current_song.is_some()
             && !lyrics_animating
             && lyrics_progress >= 1.0
-            && !self.ui.lyrics.textured_bg_shader.is_transitioning()
             && !self.ui.smooth_scroll.is_animating()
             && !self.ui.sidebar_dragging;
         self.view_layers(context, lyrics_overlay, covered)

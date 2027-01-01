@@ -361,11 +361,13 @@ impl App {
                     self.core.settings.lyrics.lyrics_font_family.as_deref() != family.as_deref();
                 if changed {
                     self.core.settings.lyrics.lyrics_font_family = family.clone();
-                    self.refresh_lyrics_display_font();
-
-                    // Keep parsed lines; cancel old font jobs before scheduling replacements.
                     self.ui.lyrics.cached_shaped_lines = None;
                     self.playback.lyrics_render_manager.invalidate_shaping();
+                    if let Some(engine) = &self.ui.lyrics.engine {
+                        engine.borrow_mut().set_cached_shaped_lines(Vec::new());
+                    }
+                    crate::features::lyrics::engine::sdf_cache::reset_font_caches();
+                    self.refresh_lyrics_display_font();
                     let reshape_task = self.request_lyrics_shaping_for_current_viewport();
 
                     tracing::info!("Lyrics font family changed to {:?}", family);
@@ -396,7 +398,7 @@ impl App {
                     }
                     self.flush_pending_lyrics_viewport_after_animation()
                 } else {
-                    self.request_lyrics_shaping_for_current_viewport()
+                    self.resume_lyrics_rendering()
                 };
 
                 Some(Task::batch([
@@ -456,7 +458,7 @@ impl App {
                 // Disk cache removal invalidates every in-memory image handle and
                 // forces the discovery page to fetch its data and images again.
                 self.ui.image_state.cancel_pending_and_inflight();
-                self.ui.image_state.entries.clear();
+                self.ui.image_state.clear_images();
                 self.ui.image_state.failures.clear();
                 self.ui.image_state.resolving_sources.clear();
                 self.ui.image_state.source_resolution_attempts.clear();

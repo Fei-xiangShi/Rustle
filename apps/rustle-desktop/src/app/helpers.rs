@@ -229,65 +229,15 @@ pub async fn init_cover_cache() -> anyhow::Result<CoverCache> {
     Ok(CoverCache::new(cache_dir, crate::cache::cache_publisher())?)
 }
 
-/// Initialize font system for lyrics text shaping
-/// We do it in a background thread
-pub async fn init_font_system() -> crate::features::lyrics::engine::SharedFontSystem {
+pub async fn lyrics_font_families() -> Vec<String> {
     tokio::task::spawn_blocking(|| {
-        tracing::info!("Initializing FontSystem for lyrics...");
-        let start = std::time::Instant::now();
-        let mut font_system = cosmic_text::FontSystem::new();
-        crate::platform::theme::configure_cosmic_font_system(&mut font_system);
-        tracing::info!("FontSystem initialized in {:?}", start.elapsed());
-
-        // Warm up font cache with common character sets
-        // This pre-loads font fallback information for CJK and Latin characters
-        let font_system: crate::features::lyrics::engine::SharedFontSystem =
-            std::sync::Arc::new(parking_lot::Mutex::new(font_system));
-        warm_up_font_cache(&font_system);
-
-        // Register as the global singleton — all font consumers use this single instance
-        crate::features::lyrics::engine::sdf_cache::set_global_font_system(font_system.clone());
-
-        font_system
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("lock iced font system");
+        crate::platform::theme::list_installed_font_families(fonts.raw().db())
     })
     .await
-    .expect("FontSystem initialization should not panic")
-}
-
-/// Warm up font cache with common character sets
-/// This pre-loads font fallback information to avoid lag when switching between languages
-fn warm_up_font_cache(font_system: &crate::features::lyrics::engine::SharedFontSystem) {
-    use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
-
-    let start = std::time::Instant::now();
-
-    // Sample text covering common character sets
-    let warmup_texts = [
-        // Latin (English)
-        "The quick brown fox jumps over the lazy dog",
-        // CJK (Chinese)
-        "你好世界，这是一段中文歌词测试",
-        // CJK (Japanese)
-        "こんにちは世界、日本語のテスト",
-        // CJK (Korean)
-        "안녕하세요 세계, 한국어 테스트",
-        // Numbers and punctuation
-        "0123456789 !@#$%^&*()[]{}",
-    ];
-
-    let mut fs = font_system.lock();
-    let metrics = Metrics::new(48.0, 48.0 * 1.4);
-    let mut buffer = Buffer::new(&mut fs, metrics);
-    buffer.set_size(Some(800.0), None);
-
-    let attrs = Attrs::new().family(Family::SansSerif);
-
-    for text in warmup_texts {
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut fs, false);
-    }
-
-    tracing::info!("Font cache warmed up in {:?}", start.elapsed());
+    .expect("font enumeration should not panic")
 }
 
 /// Get the global tray handle

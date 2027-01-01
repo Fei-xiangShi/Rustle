@@ -42,6 +42,8 @@ pub enum WindowChange {
 /// Per-song background/cover preload readiness (with cached data for instant install)
 #[derive(Debug, Clone)]
 pub struct BackgroundSlot {
+    pending: Option<u64>,
+    task: Option<iced::task::Handle>,
     pub cover_path: Option<String>,
     pub colors_ready: bool,
     pub texture_ready: bool,
@@ -85,6 +87,7 @@ pub struct LyricsSlot {
 /// (current / next / prev). All preload consumers read from this single window.
 #[derive(Debug, Default)]
 pub struct PreloadCoordinator {
+    next_background: u64,
     window: PreloadWindow,
     /// Background preload state keyed by song_id (at most 3 entries)
     background_slots: HashMap<i64, BackgroundSlot>,
@@ -165,6 +168,8 @@ impl PreloadCoordinator {
             .background_slots
             .entry(song_id)
             .or_insert_with(|| BackgroundSlot {
+                pending: None,
+                task: None,
                 cover_path: cover_path.clone(),
                 colors_ready: false,
                 texture_ready: false,
@@ -181,7 +186,73 @@ impl PreloadCoordinator {
             slot.cover_path = cover_path;
             slot.colors_ready = false;
             slot.texture_ready = false;
+            slot.pending = None;
+            slot.task = None;
+            slot.image_data = None;
+            slot.image_width = 0;
+            slot.image_height = 0;
         }
+    }
+
+    pub fn begin_background(&mut self, song_id: i64) -> Option<u64> {
+        let slot = self.background_slots.get_mut(&song_id)?;
+        if slot.pending.is_some() || (slot.colors_ready && slot.texture_ready) {
+            return None;
+        }
+        self.next_background = self.next_background.wrapping_add(1);
+        slot.pending = Some(self.next_background);
+        slot.pending
+    }
+
+    pub fn attach_background_task(
+        &mut self,
+        song_id: i64,
+        generation: u64,
+        handle: iced::task::Handle,
+    ) {
+        let handle = handle.abort_on_drop();
+        if let Some(slot) = self.background_slots.get_mut(&song_id)
+            && slot.pending == Some(generation)
+        {
+            slot.task = Some(handle);
+        }
+    }
+
+    pub fn finish_background(
+        &mut self,
+        song_id: i64,
+        generation: u64,
+        result: Option<&PreparedBackground>,
+    ) -> bool {
+        let Some(slot) = self.background_slots.get_mut(&song_id) else {
+            return false;
+        };
+        if slot.pending != Some(generation) {
+            return false;
+        }
+        slot.pending = None;
+        slot.task = None;
+        let Some(item) = result.filter(|item| item.cover_path == slot.cover_path) else {
+            return false;
+        };
+        let Some(path) = &item.cover_path else {
+            return false;
+        };
+        self.store_background_colors(
+            song_id,
+            path.clone(),
+            item.primary,
+            item.secondary,
+            item.tertiary,
+        );
+        self.store_background_texture(
+            song_id,
+            path.clone(),
+            item.image_data.clone(),
+            item.image_width,
+            item.image_height,
+        );
+        true
     }
 
     /// Store cached dominant colors for a song.
@@ -313,6 +384,24 @@ impl PreloadCoordinator {
 #[cfg(test)]
 mod tests {
     use super::{PreloadCoordinator, WindowChange};
+
+    #[test]
+    fn background_jobs_coalesce_and_stale_completions_cannot_clear_retries() {
+        let mut coordinator = PreloadCoordinator::default();
+        coordinator.ensure_background_slot(1, Some("first".into()));
+        let first = coordinator.begin_background(1).unwrap();
+        let (_, handle) = iced::Task::<()>::none().abortable();
+        coordinator.attach_background_task(1, first, handle.clone());
+        assert!(!handle.is_aborted());
+        assert!(coordinator.begin_background(1).is_none());
+        coordinator.ensure_background_slot(1, Some("next".into()));
+        assert!(handle.is_aborted());
+        let next = coordinator.begin_background(1).unwrap();
+        assert!(!coordinator.finish_background(1, first, None));
+        assert!(coordinator.begin_background(1).is_none());
+        assert!(!coordinator.finish_background(1, next, None));
+        assert!(coordinator.begin_background(1).is_some());
+    }
 
     #[test]
     fn replacing_adjacent_song_at_same_index_evicts_old_resources() {

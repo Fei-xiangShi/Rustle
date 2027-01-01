@@ -58,6 +58,21 @@ impl App {
                 Task::none()
             };
         }
+        if let Message::ReclaimIdleResources(generation) = message {
+            if self.core.memory.idle(generation) {
+                self.ui
+                    .image_state
+                    .set_reduced_budget(self.core.is_window_hidden());
+                self.ui.lyrics.textured_bg_shader.release_cover();
+                self.ui.lyrics.cached_shaped_lines = None;
+                self.playback.lyrics_render_manager.invalidate_shaping();
+                if let Some(engine) = &self.ui.lyrics.engine {
+                    engine.borrow_mut().set_cached_shaped_lines(Vec::new());
+                }
+                crate::features::lyrics::engine::sdf_cache::release_glyphs();
+            }
+            return Task::none();
+        }
         if let Message::LocalQualitiesReady(results) = message {
             for result in results {
                 result.publish();
@@ -118,6 +133,16 @@ impl App {
         self.ui
             .playlist_page
             .sync_gradient_animation(self.core.settings.display.power_saving_mode);
+        let hidden = self.core.is_window_hidden();
+        let active =
+            !hidden && self.ui.lyrics.is_open && !self.core.settings.display.power_saving_mode;
+        if let Some(generation) = self.core.memory.transition(hidden, active) {
+            let cleanup = Task::perform(
+                async { tokio::time::sleep(crate::memory::IDLE_GRACE).await },
+                move |_| Message::ReclaimIdleResources(generation),
+            );
+            return Task::batch([task, image_tasks, source_task, cleanup]);
+        }
         Task::batch([task, image_tasks, source_task])
     }
 }
