@@ -55,23 +55,56 @@ pub async fn record_play(
 /// Get recently played songs (unique songs ordered by most recent play)
 /// For NCM songs (file_path starts with "ncm://"), the ID is converted to negative
 pub async fn get_recently_played(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<DbSong>> {
-    let mut songs = sqlx::query_as::<_, DbSong>(
-        r#"
-        SELECT s.* FROM songs s
-        INNER JOIN (
-            SELECT song_id, MAX(played_at) as last_played_at
-            FROM play_history
-            GROUP BY song_id
-            ORDER BY last_played_at DESC
-            LIMIT ?
-        ) ph ON s.id = ph.song_id
-        WHERE s.is_missing = 0
-        ORDER BY ph.last_played_at DESC
-        "#,
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+    const PAGE: usize = 256;
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut transaction = pool.begin().await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    let mut cursor = (i64::MAX, i64::MAX);
+    while ids.len() < limit {
+        let rows = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT h.played_at, h.id, h.song_id FROM play_history h
+             JOIN songs s ON s.id = h.song_id
+             WHERE (h.played_at, h.id) < (?, ?) AND s.is_missing = 0
+             ORDER BY h.played_at DESC, h.id DESC LIMIT ?",
+        )
+        .bind(cursor.0)
+        .bind(cursor.1)
+        .bind(PAGE as i64)
+        .fetch_all(&mut *transaction)
+        .await?;
+        let exhausted = rows.len() < PAGE;
+        for (played_at, row_id, song_id) in rows {
+            cursor = (played_at, row_id);
+            if seen.insert(song_id) {
+                ids.push(song_id);
+                if ids.len() == limit {
+                    break;
+                }
+            }
+        }
+        if exhausted {
+            break;
+        }
+    }
+    let mut songs = Vec::with_capacity(ids.len());
+    for batch in ids.chunks(PAGE) {
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new("WITH recent(pos, song_id) AS (");
+        query.push_values(batch.iter().enumerate(), |mut row, (pos, id)| {
+            row.push_bind(pos as i64).push_bind(*id);
+        });
+        query.push(
+            ") SELECT s.* FROM recent JOIN songs s ON s.id = recent.song_id ORDER BY recent.pos",
+        );
+        songs.extend(
+            query
+                .build_query_as::<DbSong>()
+                .persistent(batch.len() == PAGE)
+                .fetch_all(&mut *transaction)
+                .await?,
+        );
+    }
+    transaction.commit().await?;
 
     // Convert NCM song IDs to negative for consistency with the app
     for song in &mut songs {

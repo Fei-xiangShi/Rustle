@@ -80,6 +80,13 @@ pub async fn get_queue(
             row.position == state.queue_position
                 && state.current_song_id.is_none_or(|id| row.song.id == id)
         });
+        let index = index.or_else(|| {
+            let saved_id = state.current_song_id?;
+            if state.playback_origin.is_some() {
+                return None;
+            }
+            rows.iter().position(|row| row.song.id == saved_id)
+        });
         state.queue_position = index.map_or(-1, |index| index as i64);
         if !state.queue_matches_storage
             && let Some(encoded) = state.queue_origins.as_deref()

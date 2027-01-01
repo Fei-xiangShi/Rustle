@@ -210,6 +210,41 @@ pub async fn get_song_by_path(pool: &Pool<Sqlite>, path: &str) -> Result<Option<
     Ok(song)
 }
 
+pub async fn get_local_songs(pool: &Pool<Sqlite>) -> Result<Vec<DbSong>> {
+    Ok(sqlx::query_as::<_, DbSong>(
+        "SELECT * FROM songs WHERE is_missing = 0 AND file_path NOT GLOB 'ncm://*'
+         ORDER BY artist, album, track_number",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn prune_unused_ncm_songs(pool: &Pool<Sqlite>) -> Result<u64> {
+    let cutoff = current_timestamp() - 30 * 24 * 60 * 60;
+    let result = sqlx::query(
+        "DELETE FROM songs WHERE id IN (
+            SELECT id FROM songs
+            WHERE file_path GLOB 'ncm://[1-9]*'
+              AND substr(file_path, 7) NOT GLOB '*[^0-9]*'
+              AND created_at < ? AND last_modified < ?
+              AND play_count = 0 AND last_played IS NULL
+              AND id NOT IN (SELECT song_id FROM queue)
+              AND id NOT IN (SELECT song_id FROM playlist_songs)
+              AND id NOT IN (SELECT current_song_id FROM playback_state WHERE current_song_id IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM play_history WHERE song_id = songs.id)
+              AND id NOT IN (SELECT song_id FROM downloads)
+              AND CAST(substr(file_path, 7) AS INTEGER) NOT IN (SELECT ncm_id FROM downloads)
+              AND -CAST(substr(file_path, 7) AS INTEGER) NOT IN (SELECT song_id FROM downloads)
+            LIMIT 128
+        )",
+    )
+    .bind(cutoff)
+    .bind(cutoff)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Get all songs
 pub async fn get_all_songs(pool: &Pool<Sqlite>) -> Result<Vec<DbSong>> {
     let songs = sqlx::query_as::<_, DbSong>(

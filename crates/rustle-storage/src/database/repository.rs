@@ -49,6 +49,14 @@ impl Database {
         ops::get_all_songs(&self.pool).await
     }
 
+    pub async fn get_local_songs(&self) -> Result<Vec<DbSong>> {
+        ops::get_local_songs(&self.pool).await
+    }
+
+    pub async fn prune_unused_ncm_songs(&self) -> Result<u64> {
+        ops::prune_unused_ncm_songs(&self.pool).await
+    }
+
     pub async fn local_song_states(&self, queued: bool) -> Result<Vec<LocalSongState>> {
         ops::local_song_states(&self.pool, queued).await
     }
@@ -388,6 +396,76 @@ impl Database {
 #[cfg(test)]
 mod playback_snapshot_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_library_and_cleanup_preserve_online_references_and_legacy_restore() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrations::initialize(pool.clone(), PathBuf::from(":memory:"))
+            .await
+            .unwrap();
+        let db = Database { pool };
+        for statement in [
+            "WITH RECURSIVE ids(num) AS (VALUES(1) UNION ALL SELECT num+1 FROM ids WHERE num<140)
+             INSERT INTO songs (id,file_path,title,last_modified,created_at)
+             SELECT num,'ncm://'||(1000+num),'song',1,1 FROM ids",
+            "INSERT INTO songs(file_path,title,last_modified,created_at,is_missing) VALUES
+             ('local','local',1,1,0),('missing','missing',1,1,1),('ncm://invalid','invalid',1,1,0)",
+            "INSERT INTO queue(song_id,position) VALUES(1,0)",
+            "UPDATE playback_state SET current_song_id=1,queue_position=90,position_secs=15",
+            "INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'list',1,1)",
+            "INSERT INTO playlist_songs(playlist_id,song_id,position,added_at) VALUES(1,2,0,1)",
+            "INSERT INTO play_history(song_id,played_at) VALUES(3,1)",
+            "INSERT INTO downloads(song_id,ncm_id,title,file_path,downloaded_at) VALUES
+             (4,1005,'test','download',1),(-1006,0,'legacy','legacy',1)",
+            "UPDATE songs SET last_modified=unixepoch() WHERE id=7",
+            "UPDATE songs SET created_at=unixepoch() WHERE id=8",
+            "UPDATE songs SET play_count=1 WHERE id=9",
+            "UPDATE songs SET last_played=1 WHERE id=10",
+        ] {
+            sqlx::query(statement).execute(&db.pool).await.unwrap();
+        }
+        let local = db.get_local_songs().await.unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].file_path, "local");
+        let (state, queue) = db.restore_playback().await.unwrap();
+        assert_eq!(state.queue_position, 0);
+        assert_eq!(state.position_secs, 15.0);
+        assert_eq!(queue[0].id, -1001);
+        sqlx::query("UPDATE playback_state SET current_song_id=11,playback_origin='normal'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(db.restore_playback().await.unwrap().0.queue_position, -1);
+        assert_eq!(db.prune_unused_ncm_songs().await.unwrap(), 128);
+        assert_eq!(db.prune_unused_ncm_songs().await.unwrap(), 1);
+        assert_eq!(db.prune_unused_ncm_songs().await.unwrap(), 0);
+        let remaining = sqlx::query_scalar::<_, i64>("SELECT id FROM songs ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 141, 142, 143]
+        );
+        assert_eq!(db.get_recently_played(200).await.unwrap()[0].id, -1003);
+        sqlx::query("WITH RECURSIVE events(num) AS (VALUES(1) UNION ALL SELECT num+1 FROM events WHERE num<300)
+            INSERT INTO play_history(song_id,played_at) SELECT 1,2 FROM events")
+            .execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO play_history(song_id,played_at) VALUES(2,2),(142,3)")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let recent = db.get_recently_played(3).await.unwrap();
+        assert_eq!(
+            recent.iter().map(|song| song.id).collect::<Vec<_>>(),
+            [-1002, -1001, -1003]
+        );
+        assert!(db.get_recently_played(0).await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn availability_batches_skip_cloud_and_stale_rows_and_roll_back_on_error() {
